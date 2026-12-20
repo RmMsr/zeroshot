@@ -7,6 +7,6 @@ Stored samples are not used yet. The baseline is what mainline recently did; exp
 - The baseline is the baseline samples of the same scenario digest within the last 7 days; `--window DAYS` changes that. Experiment samples are never part of it.
 - When the window holds no baseline sample, the command says that the baseline is stale and names the `bench run` command that renews it, instead of comparing.
 - The comparison lists the starting conditions that differ between the compared samples and the baseline.
-- Single values and their range are shown. With fewer than three samples on a side the output says that the difference cannot be judged yet.
+- Single values and their range are shown. With fewer than three samples on a side the comparison is still shown in full, with a warning that it rests on few samples.
 - Grading results are compared only between samples graded with the same grader configuration.
 - Both commands support text and JSON output.
