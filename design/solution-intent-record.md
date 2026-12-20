@@ -70,6 +70,12 @@ Most important data:
   merge
 - Active Memory: lessons carried across runs
 - Organization and lane (platform): shared providers, profiles and capacity
+- Benchmark scenario: a repeatable task for measuring a factory, made of a
+  repository at a fixed commit, the run input and an optional grader; replaying
+  a historic change of the project is the typical scenario
+- Benchmark sample: the record of one benchmark run with its scenario, starting
+  conditions, measurements and outcome. A baseline sample represents current
+  mainline behaviour; an experiment sample belongs to a named, deliberate change
 
 Most important processing flows:
 
@@ -85,6 +91,9 @@ Most important processing flows:
   team profile
 - Recovery: a stopped run resumes from a checkpoint
 - Learning: lessons from a run are kept in Active Memory for later runs
+- Benchmarking: a scenario runs through the project's graph like any other run
+  and is recorded as a sample; samples are compared with the recent baseline to
+  show the effect of an experiment or drift over time
 
 State over time:
 
@@ -132,6 +141,26 @@ Measurable aspects that the solution needs to contain or avoid.
 - Configuration: graphs and saved profiles define the process; the runtime
   plan picks harness, provider and model per node; delivery can be local edits
   or a pull request.
+- Benchmarking:
+  - Time and tokens are the cost units. A sample records wall time and its
+    split into agent, tool and waiting time, token usage, retries and the
+    outcome, in total and per node. Cost is recorded where it is available. A
+    failed run is a result, not a missing sample.
+  - Every sample records its starting conditions, so a difference between
+    samples can be attributed: the Zeroshot version, target, graph and runtime
+    plan, and per node the harness with its version, the model and the effort.
+    Tags cover what cannot be detected.
+  - A benchmark run behaves like a normal run but leaves nothing behind in the
+    project: Active Memory is read but not updated, the resulting change stays
+    on a recognisable branch, and a pull request is opened only on explicit
+    request. Samples are stored outside the repository.
+  - The baseline is formed from recent baseline samples only. Experiments are
+    measured the same way and never influence it.
+  - A grader is optional and is configured apart from the benchmarked run. Its
+    full configuration is recorded with the sample, so quality results are only
+    compared under the same grader and a grading can be reproduced later.
+  - Runs take long, so a single sample must already be useful; repetition is
+    never required.
 
 ## General principles
 
