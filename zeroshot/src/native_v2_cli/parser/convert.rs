@@ -64,6 +64,7 @@ impl CliCommand {
     fn into_command(self) -> Result<NativeV2CliCommand, NativeV2CliError> {
         match self {
             Self::Effect { command } => Ok(NativeV2CliCommand::Effect(command)),
+            Self::Bench { command } => Ok(NativeV2CliCommand::Bench(command)),
             Self::Memory { command } => Ok(NativeV2CliCommand::Memory(command)),
             Self::Schema { command } => Ok(NativeV2CliCommand::Schema(command)),
             Self::Interface(command) => command.into_command(),
@@ -726,7 +727,9 @@ fn selection_shape(args: &RunSelectionArgs<'_>) -> (bool, bool, bool) {
     )
 }
 
-fn parse_profile_reference(value: String) -> Result<ProfileReference, NativeV2CliError> {
+pub(in crate::native_v2_cli) fn parse_profile_reference(
+    value: String,
+) -> Result<ProfileReference, NativeV2CliError> {
     let (qualifier, name) = match value.split_once(':') {
         Some(("local", name)) => (Some(ProfileQualifier::Local), name),
         Some(("user", name)) => (Some(ProfileQualifier::User), name),

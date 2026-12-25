@@ -20,6 +20,9 @@ macro_rules! exhaustive_values {
 const HELP_PATHS: &[&[&str]] = &[
     &[],
     &["update"],
+    &["bench"],
+    &["bench", "add"],
+    &["bench", "list"],
     &["target"],
     &["target", "add"],
     &["target", "login"],

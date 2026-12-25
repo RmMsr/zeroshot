@@ -56,6 +56,7 @@ pub use submission::{
     try_execute_native_v2_preflight, try_execute_native_v2_static,
     try_execute_native_v2_static_with_terminal,
 };
+pub(super) use submission::read_json;
 use submission::{
     GitHubTokenScope, RunSubmission, read_github_token, select_connection_requirements, submit_run,
 };

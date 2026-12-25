@@ -16,6 +16,8 @@ use super::*;
 
 #[path = "tests/attach.rs"]
 mod attach_tests;
+#[path = "tests/bench.rs"]
+mod bench_tests;
 #[path = "tests/checkpoints.rs"]
 mod checkpoint_tests;
 #[path = "tests/connections.rs"]
