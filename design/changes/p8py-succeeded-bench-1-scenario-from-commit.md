@@ -1,15 +1,15 @@
 ---
-started_at:        # ISO UTC timestamp of started work
-updated_at:        # ISO UTC timestamp of last action
-issue_url:         # Optional link to a source issue
-requested_reviews: # full, code-quality, end-to-end or none; empty takes the configured default
-merge_url:         # Optional link to the delivery's merge request / pull request
-runner_type:       # Runner type (e.g. zeroshot)
-runner_instance:   # Optional runner-internal identifier (never a plain host name)
-runner_reference:  # Unique identifier inside the runner
-runner_attempts:   # How often the change was handed to a runner
-runner_seconds:    # Sum of duration the runners worked from start to finish
-runner_stats:      # Runner and version, token usage in total and per attempt
+started_at: 2026-12-25T00:48:26Z
+updated_at: 2026-12-25T15:06:05Z
+issue_url:
+requested_reviews:
+merge_url:
+runner_type: zeroshot
+runner_instance:
+runner_reference: zeroshot:01a2ad37-3c8e-74b3-857d-6d864a5a6603
+runner_attempts: 5
+runner_seconds: 16924
+runner_stats:
 ---
 `zeroshot bench add` creates a benchmark scenario from a historic commit (1/7)
 
@@ -20,3 +20,11 @@ Benchmarking needs repeatable tasks, and replaying a change the project already 
 - A scenario may name a graph or profile and a runtime plan. Without them the benchmark uses what a normal run in this project would use.
 - The scenario format is versioned and closed: unknown fields and a start commit that does not exist are rejected with a recovery hint.
 - `zeroshot bench list` shows the scenarios of the checkout with name, start commit and validity.
+
+<!-- intent-factory:runner-feedback -->
+## Runner feedback
+
+Unexpected errors and edge cases reported by the reviewers, none attributed to this change:
+- 6 local steer/suspend unit tests fail when run inside a Zeroshot node. The reviewers attribute this to the engine refusing steering from inside a node; not confirmed by a run outside a node or on the base revision.
+- 3 of 194 `npm test` tests fail on this runner, where `jq` is not installed.
+- commitlint rejects the commit type `change` that the factory prescribes; the repository's PR policy applies it to pull requests to `main`.
