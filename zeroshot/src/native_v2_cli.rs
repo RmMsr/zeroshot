@@ -457,6 +457,7 @@ pub enum SchemaCommand {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NativeV2CliCommand {
     File(FileCommand),
+    Bench(BenchCommand),
     Memory(MemoryCommand),
     Help(String),
     Version,
@@ -1241,6 +1242,8 @@ impl NativeV2CliError {
     }
 }
 
+mod bench;
+pub use bench::BenchCommand;
 mod memory;
 pub use memory::MemoryCommand;
 

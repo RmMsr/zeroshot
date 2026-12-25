@@ -55,6 +55,14 @@ enum CliCommand {
         #[command(subcommand)]
         command: FileCliCommand,
     },
+    /// Create and list the benchmark scenarios of this checkout.
+    ///
+    /// A scenario is a repeatable task: a start commit and a run input, stored as one JSON file in
+    /// .zeroshot/benchmarks.
+    Bench {
+        #[command(subcommand)]
+        command: super::BenchCommand,
+    },
     /// Initialize local Active Memory through the canonical skill.
     Memory {
         #[command(subcommand)]
@@ -1174,6 +1182,7 @@ mod convert;
 mod profiles;
 use profiles::{ProfileCommand, ProfileNameArgs, ProfileScopeArg};
 pub use convert::parse_native_v2_args;
+pub(super) use convert::parse_profile_reference;
 
 #[derive(Debug, Args)]
 struct RunAnswerArgs {

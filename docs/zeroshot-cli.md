@@ -17,6 +17,7 @@ Commands:
   cleanup            Explicitly remove managed publications and discardable checkpoint lineages retained for at least 60 days. Logs, ledgers, library files and live local outputs are kept
   effect             Inspect and reconcile durable local script effects
   file               Manage files and named directory trees on the selected target. Bytes stream outside graph JSON
+  bench              Create and list the benchmark scenarios of this checkout
   memory             Initialize local Active Memory through the canonical skill
   acp                Serve one local Zeroshot profile as an experimental ACP agent over stdio
   ui                 Serve the local profile editor and live or recorded run history
@@ -356,6 +357,75 @@ Commands:
   download  Download a file or complete directory to a new local destination
   remove    Remove one whole reusable path. Run publications are read-only
   help      Print this message or the help of the given subcommand(s)
+```
+
+### `zeroshot bench`
+
+```text
+Create and list the benchmark scenarios of this checkout.
+
+A scenario is a repeatable task: a start commit and a run input, stored as one JSON file in .zeroshot/benchmarks.
+
+Usage: zeroshot bench <COMMAND>
+
+Commands:
+  add   Create a benchmark scenario from a commit of this checkout
+  list  List the benchmark scenarios of this checkout with name, start commit and validity
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### `zeroshot bench add`
+
+```text
+Create a benchmark scenario from a commit of this checkout.
+
+Writes .zeroshot/benchmarks/NAME.json below the root of the invoking Git checkout and prints its name, path and commits as JSON. The scenario holds the credential-free remote URL if there is one, the commit as reference, its parent as start commit and the run input. For a merge commit the first parent is the start commit. An existing scenario is never overwritten. No credentials, controller or network access are needed.
+
+Usage: zeroshot bench add [OPTIONS] --from-commit <SHA>
+
+Options:
+      --from-commit <SHA>
+          Commit to replay. Abbreviated hashes work; the scenario stores the full hash
+
+      --name <NAME>
+          Scenario name: 1-64 letters, digits, `_` or `-`, starting with a letter or digit. Defaults to `commit-` and the first 12 characters of the commit hash
+
+      --input <FILE>
+          JSON file whose content becomes the run input. Defaults to the full commit message as {"task": "MESSAGE"}, the input of the built-in templates
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### `zeroshot bench list`
+
+```text
+List the benchmark scenarios of this checkout with name, start commit and validity.
+
+Reads .zeroshot/benchmarks/*.json below the root of the invoking Git checkout and prints JSON sorted by name. An invalid scenario carries its problem and how to fix it; it does not hide the others or fail the command.
+
+Usage: zeroshot bench list
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### `zeroshot bench help`
+
+```text
+Print this message or the help of the given subcommand(s)
+
+Usage: zeroshot bench help [COMMAND]
+
+Commands:
+  add   Create a benchmark scenario from a commit of this checkout
+  list  List the benchmark scenarios of this checkout with name, start commit and validity
+  help  Print this message or the help of the given subcommand(s)
 ```
 
 ### `zeroshot memory`
@@ -2322,6 +2392,7 @@ Commands:
   cleanup            Explicitly remove managed publications and discardable checkpoint lineages retained for at least 60 days. Logs, ledgers, library files and live local outputs are kept
   effect             Inspect and reconcile durable local script effects
   file               Manage files and named directory trees on the selected target. Bytes stream outside graph JSON
+  bench              Create and list the benchmark scenarios of this checkout
   memory             Initialize local Active Memory through the canonical skill
   acp                Serve one local Zeroshot profile as an experimental ACP agent over stdio
   ui                 Serve the local profile editor and live or recorded run history

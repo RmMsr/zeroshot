@@ -74,6 +74,11 @@ where
     if matches!(command, NativeV2CliCommand::Update) {
         return super::super::update::execute(output).await.map(Some);
     }
+    if let NativeV2CliCommand::Bench(command) = command {
+        let result = super::super::bench::execute(command).await?;
+        write_json(output, &result)?;
+        return Ok(Some(CliOutcome::Completed));
+    }
     if let NativeV2CliCommand::Memory(command) = command {
         let result = super::super::memory::execute(command).await?;
         write_json(output, &result)?;
@@ -953,7 +958,10 @@ fn validate_graph_profile(graph: &GraphSpec) -> Result<(), NativeV2CliError> {
     ))
 }
 
-pub(super) fn read_json<T>(kind: &'static str, path: &Path) -> Result<T, NativeV2CliError>
+pub(in crate::native_v2_cli) fn read_json<T>(
+    kind: &'static str,
+    path: &Path,
+) -> Result<T, NativeV2CliError>
 where
     T: serde::de::DeserializeOwned,
 {

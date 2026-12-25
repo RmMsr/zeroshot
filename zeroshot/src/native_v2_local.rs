@@ -377,6 +377,23 @@ pub(crate) fn local_memory_remote(
     source::select_remote(workspace, Path::new("git"), None).ok()
 }
 
+/// Remote of the checkout under the local source rule: the attached branch's upstream remote,
+/// otherwise the only eligible one. `None` means that this rule finds no eligible remote.
+pub(crate) fn local_checkout_remote(
+    workspace: &Path,
+) -> Result<Option<openengine_cluster_protocol::GitRemoteUrl>, LocalCompositionError> {
+    let git_program = Path::new("git");
+    let upstream = source::attached_branch(workspace, git_program)
+        .ok()
+        .and_then(|branch| source::branch_upstream(workspace, git_program, &branch));
+    let preferred = upstream.as_ref().map(|(remote, _)| remote.as_str());
+    match source::select_remote(workspace, git_program, preferred) {
+        Ok(remote) => Ok(Some(remote)),
+        Err(LocalCompositionError::RepositoryIdentity) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn local_resolved_source(
     current_directory: &Path,
     git_program: &Path,
