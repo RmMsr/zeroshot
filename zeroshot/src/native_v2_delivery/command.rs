@@ -547,6 +547,21 @@ pub(crate) fn remove_repository_environment(command: &mut std::process::Command)
     }
 }
 
+/// Makes history lookups repeatable in another clone: replacement refs and grafts exist only in
+/// one clone, and a lazy fetch needs its remote. Call this before adding the subcommand, because
+/// it adds a global Git option.
+pub(crate) fn ignore_local_history_overrides(command: &mut std::process::Command) {
+    command
+        // Git prints a deprecation hint on stderr for any graft file, even the null device.
+        .args(["-c", "advice.graftFileDeprecated=false"])
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env(
+            "GIT_GRAFT_FILE",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        );
+}
+
 /// Trusted subprocess context shared by local workspace and transport Git commands.
 #[derive(Clone, Copy)]
 pub(crate) struct GitCommandContext<'a> {

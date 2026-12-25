@@ -9,7 +9,8 @@ use openengine_cluster_protocol::SourceRevisionId;
 use super::super::NativeV2CliError;
 use super::super::support::invalid;
 use crate::native_v2_delivery::command::{
-    GitCommandOutput, capture_sensitive_with_stdout_limit, remove_repository_environment,
+    GitCommandOutput, capture_sensitive_with_stdout_limit, ignore_local_history_overrides,
+    remove_repository_environment,
 };
 
 const DEADLINE: Duration = Duration::from_secs(10);
@@ -129,15 +130,12 @@ fn reported(output: &GitCommandOutput) -> String {
 async fn git(directory: &Path, arguments: &[&str]) -> Result<GitCommandOutput, NativeV2CliError> {
     let mut command = tokio::process::Command::new("git");
     remove_repository_environment(command.as_std_mut());
+    ignore_local_history_overrides(command.as_std_mut());
     command
         .current_dir(directory)
         .args(["-c", "core.hooksPath=/dev/null"])
         .args(arguments)
         .env("GIT_TERMINAL_PROMPT", "0")
-        // A partial clone would otherwise contact its remote for a commit it does not have.
-        .env("GIT_NO_LAZY_FETCH", "1")
-        // Replacement refs are local, so another clone could not repeat what they show.
-        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .stdin(Stdio::null());
     capture_sensitive_with_stdout_limit(&mut command, DEADLINE, &[], MAX_OUTPUT_BYTES)
         .await

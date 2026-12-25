@@ -241,14 +241,9 @@ async fn head(workspace: &Path, deadline: Instant) -> Option<String> {
 async fn git(workspace: &Path, args: &[&str], deadline: Instant) -> Option<GitCommandOutput> {
     let remaining = deadline.checked_duration_since(Instant::now())?;
     let mut command = command::local_git_command(Path::new("git"), workspace);
+    command::ignore_local_history_overrides(command.as_std_mut());
     command
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .env("GIT_NO_REPLACE_OBJECTS", "1")
-        .env(
-            "GIT_GRAFT_FILE",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-        )
         .args([
             "-c",
             "core.fsmonitor=false",

@@ -136,7 +136,28 @@ impl Repository {
     }
 }
 
+/// Variables that would point a fixture at the caller's repository or configuration.
+const CALLER_VARIABLES: [&str; 13] = [
+    "ZEROSHOT_API_KEY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_NAMESPACE",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG",
+];
+
+/// A test that needs one of the removed variables sets it on the returned command.
 fn isolated(command: &mut Command) -> &mut Command {
+    for variable in CALLER_VARIABLES {
+        command.env_remove(variable);
+    }
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env(
@@ -273,6 +294,41 @@ fn a_merge_commit_starts_from_its_first_parent() {
     let added = repository.add(&["HEAD", "--name", "merge"]);
 
     assert_eq!(added["startCommit"], first_parent.as_str());
+}
+
+#[test]
+fn local_history_overrides_do_not_change_the_start_commit() {
+    let repository = Repository::new();
+    let grandparent = repository.commit("grandparent");
+    let parent = repository.commit("parent");
+    let change = repository.commit("change");
+
+    let grafts = repository.root.join(".git/info/grafts");
+    fs::write(&grafts, format!("{change} {grandparent}\n")).assert_value();
+    let added = repository.add(&["HEAD", "--name", "graft"]);
+    assert_eq!(added["startCommit"], parent.as_str());
+    fs::remove_file(grafts).assert_value();
+
+    repository.git(&["replace", "--graft", &change, &grandparent]);
+    let added = repository.add(&["HEAD", "--name", "replacement"]);
+    assert_eq!(added["startCommit"], parent.as_str());
+}
+
+#[test]
+fn an_inherited_git_dir_does_not_select_another_repository() {
+    let (repository, start, change) = Repository::with_change("change");
+    let (foreign, _, _) = Repository::with_change("foreign change");
+
+    let output = isolated(&mut Command::new(env!("CARGO_BIN_EXE_zeroshot")))
+        .current_dir(&repository.root)
+        .env("GIT_DIR", foreign.root.join(".git"))
+        .args(["bench", "add", "--from-commit", "HEAD", "--name", "own"])
+        .output()
+        .assert_value();
+
+    let added = succeeded(&output);
+    assert_eq!(added["referenceCommit"], change.as_str());
+    assert_eq!(added["startCommit"], start.as_str());
 }
 
 #[test]
