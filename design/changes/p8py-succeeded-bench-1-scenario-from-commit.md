@@ -3,13 +3,21 @@ started_at: 2026-12-25T00:48:26Z
 updated_at: 2026-12-25T15:06:05Z
 issue_url:
 requested_reviews:
-merge_url:
+merge_url: https://github.com/RmMsr/zeroshot/pull/1
 runner_type: zeroshot
 runner_instance:
 runner_reference: zeroshot:01a2ad37-3c8e-74b3-857d-6d864a5a6603
 runner_attempts: 5
 runner_seconds: 16924
 runner_stats:
+  runner: zeroshot 17.7.0
+  tokens: {input: 318174, output: 179053, cache_read: 26253628, cache_creation: 1259711, incomplete: true}
+  attempts:
+    - {seconds: 3, tokens: unknown}
+    - {seconds: 3, after: "failed to start: could not create the run worktree .worktrees/p8py: git worktree add -b intent-factory/p8py .worktrees/p8py fork/intent-factory failed: Preparing worktree (new branch 'intent-factory/p8py') fatal: cannot lock ref 'refs/heads/intent-factory/p8py': 'refs/heads/intent-factory' exists...", tokens: unknown}
+    - {seconds: 8146, after: "failed to resume: could not create the run worktree .worktrees/p8py: git worktree add -b intent-factory/p8py .worktrees/p8py fork/intent-factory failed: Preparing worktree (new branch 'intent-factory/p8py') fatal: cannot lock ref 'refs/heads/intent-factory/p8py': 'refs/heads/intent-factory' exist...", tokens: {input: 317936, output: 62016, cache_read: 9938308, cache_creation: 0}}
+    - {seconds: 12, after: stopped by user, tokens: unknown}
+    - {seconds: 8760, after: stopped by user, tokens: {input: 238, output: 117037, cache_read: 16315320, cache_creation: 1259711}}
 ---
 `zeroshot bench add` creates a benchmark scenario from a historic commit (1/7)
 
