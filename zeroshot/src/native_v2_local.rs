@@ -377,21 +377,22 @@ pub(crate) fn local_memory_remote(
     source::select_remote(workspace, Path::new("git"), None).ok()
 }
 
-/// Remote of the checkout under the local source rule: the attached branch's upstream remote,
-/// otherwise the only eligible one. `None` means that this rule finds no eligible remote.
+/// Remote that identifies the checkout where naming one is optional: the remote of the attached
+/// branch's upstream if it is eligible, otherwise the only eligible remote. `None` means that no
+/// remote is eligible or that several are and no upstream decides between them. A run reports
+/// these cases as errors instead, see [`source::resolved_git_source`].
 pub(crate) fn local_checkout_remote(
     workspace: &Path,
-) -> Result<Option<openengine_cluster_protocol::GitRemoteUrl>, LocalCompositionError> {
+) -> Option<openengine_cluster_protocol::GitRemoteUrl> {
     let git_program = Path::new("git");
-    let upstream = source::attached_branch(workspace, git_program)
-        .ok()
-        .and_then(|branch| source::branch_upstream(workspace, git_program, &branch));
-    let preferred = upstream.as_ref().map(|(remote, _)| remote.as_str());
-    match source::select_remote(workspace, git_program, preferred) {
-        Ok(remote) => Ok(Some(remote)),
-        Err(LocalCompositionError::RepositoryIdentity) => Ok(None),
-        Err(error) => Err(error),
-    }
+    let head = git_line(git_program, workspace, &["symbolic-ref", "--quiet", "HEAD"]).ok();
+    let upstream = head
+        .as_deref()
+        .and_then(|reference| reference.strip_prefix("refs/heads/"))
+        .and_then(|branch| source::branch_upstream(workspace, git_program, branch));
+    upstream
+        .and_then(|(remote, _)| source::select_remote(workspace, git_program, Some(&remote)).ok())
+        .or_else(|| source::select_remote(workspace, git_program, None).ok())
 }
 
 pub(crate) fn local_resolved_source(

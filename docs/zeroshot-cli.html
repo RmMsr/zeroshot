@@ -433,7 +433,7 @@ Options:
 <section id="zeroshot-bench-add"><h4><code>zeroshot bench add</code></h4>
 <pre><code>Create a benchmark scenario from a commit of this checkout.
 
-Writes .zeroshot/benchmarks/NAME.json below the root of the invoking Git checkout and prints its name, path and commits as JSON. The scenario holds the credential-free remote URL if there is one, the commit as reference, its parent as start commit and the run input. For a merge commit the first parent is the start commit. An existing scenario is never overwritten. No credentials, controller or network access are needed.
+Writes .zeroshot/benchmarks/NAME.json below the root of the invoking Git checkout and prints its name, path, repository and commits as JSON. The scenario holds the commit as reference, its parent as start commit and the run input. For a merge commit the first parent is the start commit. The repository is the credential-free URL of the branch&#39;s upstream remote, or of the only usable remote. If neither exists, the scenario has no repository and the output shows null. An existing scenario is never overwritten. No credentials, controller or network access are needed.
 
 Usage: zeroshot bench add [OPTIONS] --from-commit &lt;SHA&gt;
 

@@ -61,7 +61,7 @@ impl Scenario {
 pub(super) enum LoadError {
     /// This scenario is unusable; the message says why and how to fix it.
     Invalid(String),
-    /// The check itself could not run, which says nothing about the scenario.
+    /// Git could not run, which says nothing about the scenario.
     Command(NativeV2CliError),
 }
 
@@ -178,6 +178,7 @@ fn check_files(root: &Path, scenario: &Scenario) -> Result<(), LoadError> {
     Ok(())
 }
 
+/// Path of a named file, which must not leave the checkout, not even through a symbolic link.
 fn checkout_file(root: &Path, field: &str, path: &Path) -> Result<PathBuf, LoadError> {
     let inside = path
         .components()
@@ -188,7 +189,18 @@ fn checkout_file(root: &Path, field: &str, path: &Path) -> Result<PathBuf, LoadE
             "use a path relative to the checkout root",
         ));
     }
-    Ok(root.join(path))
+    let path = root.join(path);
+    // A file that does not resolve cannot be read either, and reading it reports the reason.
+    let Ok(real) = std::fs::canonicalize(&path) else {
+        return Ok(path);
+    };
+    if !std::fs::canonicalize(root).is_ok_and(|root| real.starts_with(root)) {
+        return Err(rejected(
+            format!("`{field}` leads outside the checkout through a symbolic link"),
+            "store the file in the checkout and use a path relative to the checkout root",
+        ));
+    }
+    Ok(path)
 }
 
 /// Decodes only. Admission, and whether a profile exists, belong to a run and its user.
@@ -207,9 +219,13 @@ fn read_named<T: serde::de::DeserializeOwned + JsonSchema>(
 }
 
 async fn check_start_commit(root: &Path, start: &SourceRevisionId) -> Result<(), LoadError> {
-    let resolved = git::resolve_commit(root, start.as_str())
-        .await
-        .map_err(LoadError::Command)?;
+    let resolved =
+        git::resolve_commit(root, start.as_str())
+            .await
+            .map_err(|error| match error {
+                git::LookupError::Failed(problem) => LoadError::Invalid(problem),
+                git::LookupError::Command(error) => LoadError::Command(error),
+            })?;
     match resolved {
         Some(commit) if commit == *start => Ok(()),
         Some(commit) => Err(rejected(

@@ -18,7 +18,7 @@ zeroshot bench add --from-commit 3f9c2ab --name status-json
 ```
 
 This writes `.zeroshot/benchmarks/status-json.json` and prints the scenario's `name`, `path`,
-`startCommit` and `referenceCommit`.
+`repository`, `startCommit` and `referenceCommit`. `repository` is `null` when the scenario has none.
 
 - The start commit is the parent of the named commit. For a merge commit it is the first parent. A
   commit without a parent cannot be replayed.
@@ -49,7 +49,7 @@ them with `git add -f`.
 | Field             | Required | Content                                                                        |
 | ----------------- | -------- | ------------------------------------------------------------------------------ |
 | `schema`          | yes      | Format version, exactly `zeroshot.benchmark-scenario/v1`                       |
-| `repository`      | no       | Remote URL without credentials; omitted when the checkout has no usable remote |
+| `repository`      | no       | Remote URL without credentials; left out when no single remote can be selected |
 | `startCommit`     | yes      | Full hash of the commit to start from                                          |
 | `referenceCommit` | no       | Full hash of the historic change                                               |
 | `input`           | yes      | Run input as embedded JSON                                                     |
@@ -59,8 +59,10 @@ them with `git add -f`.
 
 The file name without `.json` is the scenario name. Unknown fields are rejected.
 
-`repository` is the remote of the checked-out branch's upstream, otherwise the only usable remote.
-With several usable remotes, configure an upstream before you run `bench add`.
+`bench add` stores the remote of the checked-out branch's upstream as `repository`. If the branch has
+no upstream, or its remote is not usable, for example because the URL holds credentials, the only
+usable remote is stored. With none or several, the field is left out. To record a specific remote,
+configure an upstream before you run `bench add` or edit the file.
 
 ## Choose a graph, profile or runtime plan
 
@@ -77,8 +79,8 @@ normal run uses: your default profile. Edit the file to choose something else:
 
 `graph` cannot be combined with `profile`, and it needs a `runtimePlan` because a graph file has no
 default runtime. Both paths are relative to the checkout root and must stay inside it: absolute
-paths and `..` are rejected. See the [RuntimePlan reference](../reference/runtime-plan.md) for the
-exact runtime format.
+paths, `..` and symbolic links that lead outside the checkout are rejected. See the
+[RuntimePlan reference](../reference/runtime-plan.md) for the exact runtime format.
 
 ## List scenarios
 

@@ -25,10 +25,12 @@ pub enum BenchCommand {
     /// Create a benchmark scenario from a commit of this checkout.
     ///
     /// Writes .zeroshot/benchmarks/NAME.json below the root of the invoking Git checkout and prints
-    /// its name, path and commits as JSON. The scenario holds the credential-free remote URL if
-    /// there is one, the commit as reference, its parent as start commit and the run input. For a
-    /// merge commit the first parent is the start commit. An existing scenario is never
-    /// overwritten. No credentials, controller or network access are needed.
+    /// its name, path, repository and commits as JSON. The scenario holds the commit as reference,
+    /// its parent as start commit and the run input. For a merge commit the first parent is the
+    /// start commit. The repository is the credential-free URL of the branch's upstream remote, or
+    /// of the only usable remote. If neither exists, the scenario has no repository and the output
+    /// shows null. An existing scenario is never overwritten. No credentials, controller or
+    /// network access are needed.
     Add {
         /// Commit to replay. Abbreviated hashes work; the scenario stores the full hash.
         #[arg(long, value_name = "SHA")]
@@ -103,14 +105,13 @@ async fn add(root: &Path, request: AddRequest<'_>) -> Result<Value, NativeV2CliE
         Some(path) => super::execution::read_json("input", path)?,
         None => json!({ "task": git::commit_message(root, &reference).await? }),
     };
-    let repository = crate::native_v2_local::local_checkout_remote(root)
-        .map_err(|error| invalid(&error.to_string()))?;
+    let repository = crate::native_v2_local::local_checkout_remote(root);
     let name = request.name.map_or_else(
         || format!("commit-{}", &reference.as_str()[..12]),
         str::to_owned,
     );
     let scenario = Scenario::from_commit(scenario::CommitScenario {
-        repository,
+        repository: repository.clone(),
         start_commit: start.clone(),
         reference_commit: reference.clone(),
         input,
@@ -120,6 +121,7 @@ async fn add(root: &Path, request: AddRequest<'_>) -> Result<Value, NativeV2CliE
     Ok(json!({
         "name": name,
         "path": path,
+        "repository": repository,
         "startCommit": start,
         "referenceCommit": reference,
     }))

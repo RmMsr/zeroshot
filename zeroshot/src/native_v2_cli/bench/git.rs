@@ -1,4 +1,4 @@
-//! Read-only Git calls for scenarios. A call that could not run is an error of its own and never
+//! Read-only Git calls for scenarios. Neither a call that could not run nor a lookup that failed
 //! reads as a missing commit.
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -36,11 +36,27 @@ pub(super) async fn checkout_root(directory: &Path) -> Result<PathBuf, NativeV2C
     Ok(PathBuf::from(root))
 }
 
+pub(super) enum LookupError {
+    /// Git ran but could not read this commit; the message says why and how to continue.
+    Failed(String),
+    /// Git itself could not run, which says nothing about the commit.
+    Command(NativeV2CliError),
+}
+
+impl From<LookupError> for NativeV2CliError {
+    fn from(error: LookupError) -> Self {
+        match error {
+            LookupError::Failed(problem) => invalid(&problem),
+            LookupError::Command(error) => error,
+        }
+    }
+}
+
 /// Full hash of the one commit that `revision` names, or `None` when it names no commit.
 pub(super) async fn resolve_commit(
     root: &Path,
     revision: &str,
-) -> Result<Option<SourceRevisionId>, NativeV2CliError> {
+) -> Result<Option<SourceRevisionId>, LookupError> {
     let commit = format!("{revision}^{{commit}}");
     let output = git(
         root,
@@ -52,12 +68,16 @@ pub(super) async fn resolve_commit(
             &commit,
         ],
     )
-    .await?;
-    match output.diagnostic().exit_status {
+    .await
+    .map_err(LookupError::Command)?;
+    let diagnostic = output.diagnostic();
+    match diagnostic.exit_status {
         Some(0) => Ok(SourceRevisionId::new(output.stdout().trim_end()).ok()),
-        // `--quiet` reserves this status for a name that does not resolve.
+        // With `--quiet` a name that does not resolve ends with status 1, or silently with 128
+        // for a reflog entry that is too old. A failed lookup explains itself on stderr.
         Some(1) => Ok(None),
-        _ => Err(invalid(&format!(
+        Some(128) if diagnostic.stderr.trim().is_empty() => Ok(None),
+        _ => Err(LookupError::Failed(format!(
             "Git could not look up commit {revision:?}{}; check the repository with `git fsck`",
             reported(&output)
         ))),

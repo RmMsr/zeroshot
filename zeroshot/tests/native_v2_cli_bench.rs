@@ -74,6 +74,24 @@ impl Repository {
         listed["scenarios"].as_array().assert_value().clone()
     }
 
+    fn set_upstream(&self, remote: &str) {
+        self.git(&["config", "branch.main.remote", remote]);
+        self.git(&["config", "branch.main.merge", "refs/heads/main"]);
+    }
+
+    /// Adds a scenario and checks the repository it prints and stores.
+    fn assert_repository(&self, change: &str, name: &str, expected: Option<&str>) {
+        let added = self.add(&[change, "--name", name]);
+        assert_eq!(added.get("repository"), Some(&json!(expected)), "{name}");
+        let scenario = self.scenario(name);
+        let stored = scenario.get("repository").and_then(Value::as_str);
+        assert_eq!(stored, expected, "{name}");
+        assert_eq!(scenario.get("repository").is_some(), expected.is_some());
+        for text in [added, scenario] {
+            assert!(!text.to_string().contains("hunter2"), "{name}: {text}");
+        }
+    }
+
     fn scenario_path(&self, name: &str) -> PathBuf {
         self.root
             .join(".zeroshot/benchmarks")
@@ -157,6 +175,19 @@ fn bench(directory: &Path, arguments: &[&str]) -> Output {
         .assert_value()
 }
 
+/// Writes a decodable `runtime.json` and `graph.json` into `folder`.
+fn write_definitions(folder: &Path) {
+    let runtime = json!({
+        "harness": "codex", "provider": "openai", "nodes": {"wait": {"kind": "request"}}
+    });
+    fs::write(folder.join("runtime.json"), runtime.to_string()).assert_value();
+    let graph = Command::new(env!("CARGO_BIN_EXE_zeroshot"))
+        .args(["template", "show", "single-worker"])
+        .output()
+        .assert_value();
+    fs::write(folder.join("graph.json"), graph.stdout).assert_value();
+}
+
 fn succeeded(output: &Output) -> Value {
     assert!(
         output.status.success(),
@@ -191,7 +222,13 @@ fn add_writes_a_listed_scenario_and_nothing_else() {
     let path = repository.scenario_path("fix");
     assert_eq!(
         added,
-        json!({"name": "fix", "path": path, "startCommit": start, "referenceCommit": change})
+        json!({
+            "name": "fix",
+            "path": path,
+            "repository": null,
+            "startCommit": start,
+            "referenceCommit": change,
+        })
     );
     let contents = fs::read_to_string(&path).assert_value();
     assert!(contents.starts_with("{\n  \"schema\""), "{contents}");
@@ -275,6 +312,7 @@ fn a_revision_that_is_not_one_commit_is_refused_with_a_hint() {
     for revision in [
         MISSING_COMMIT,
         "unknown",
+        "HEAD@{50}",
         "HEAD^{tree}",
         "--all",
         "^HEAD",
@@ -397,37 +435,50 @@ fn subfolders_and_linked_worktrees_use_their_checkout_root() {
 }
 
 #[test]
-fn the_repository_follows_the_local_remote_rule_and_never_holds_credentials() {
+fn the_repository_is_the_upstream_remote_or_the_only_usable_one() {
     let (repository, _, change) = Repository::with_change("change");
     let first = "https://example.invalid/team/first.git";
     let second = "git@example.invalid:team/second.git";
 
-    let secret = "https://user:hunter2@example.invalid/team/first.git";
-    repository.git(&["remote", "add", "origin", secret]);
-    repository.add(&[&change, "--name", "secret"]);
-    let contents = fs::read_to_string(repository.scenario_path("secret")).assert_value();
-    assert!(!contents.contains("repository"), "{contents}");
-    assert!(!contents.contains("hunter2"), "{contents}");
-
-    repository.git(&["remote", "set-url", "origin", first]);
-    repository.add(&[&change, "--name", "single"]);
-    assert_eq!(repository.scenario("single")["repository"], first);
+    repository.git(&["remote", "add", "origin", first]);
+    repository.assert_repository(&change, "single", Some(first));
 
     repository.git(&["remote", "add", "fork", second]);
-    let error = repository.refused(&[&change, "--name", "several"]);
-    assert_contains(
-        &error,
-        &[
-            "multiple eligible Git remotes",
-            "configure a branch upstream",
-        ],
-    );
-    assert!(!repository.scenario_path("several").exists());
+    repository.assert_repository(&change, "several", None);
 
-    repository.git(&["config", "branch.main.remote", "fork"]);
-    repository.git(&["config", "branch.main.merge", "refs/heads/main"]);
-    repository.add(&[&change, "--name", "upstream"]);
-    assert_eq!(repository.scenario("upstream")["repository"], second);
+    repository.set_upstream("fork");
+    repository.assert_repository(&change, "upstream", Some(second));
+
+    repository.git(&["switch", "--quiet", "--detach"]);
+    repository.assert_repository(&change, "detached", None);
+}
+
+#[test]
+fn an_unusable_upstream_remote_falls_back_and_never_reveals_credentials() {
+    let (repository, _, change) = Repository::with_change("change");
+    let secret = "https://user:hunter2@example.invalid/team/first.git";
+    let usable = "https://example.invalid/team/second.git";
+    repository.git(&["remote", "add", "origin", secret]);
+    repository.set_upstream("origin");
+    repository.assert_repository(&change, "secret-only", None);
+
+    repository.git(&["remote", "add", "fork", usable]);
+    for (name, upstream) in [
+        ("secret", "origin"),
+        ("removed", "gone"),
+        ("secret-url", secret),
+    ] {
+        repository.set_upstream(upstream);
+        repository.assert_repository(&change, name, Some(usable));
+    }
+
+    repository.git(&[
+        "remote",
+        "add",
+        "third",
+        "https://example.invalid/third.git",
+    ]);
+    repository.assert_repository(&change, "undecided", None);
 }
 
 #[test]
@@ -546,6 +597,40 @@ fn list_reports_every_broken_scenario_beside_the_valid_ones() {
 }
 
 #[test]
+fn an_unreadable_start_commit_is_the_problem_of_its_scenario_alone() {
+    let (repository, start, change) = Repository::with_change("change");
+    repository.commit("later");
+    repository.write_variant("corrupt", &change, json!({}));
+    repository.write_variant("valid", &start, json!({}));
+    let object = repository
+        .root
+        .join(".git/objects")
+        .join(&change[..2])
+        .join(&change[2..]);
+    // Git stores loose objects read-only.
+    fs::remove_file(&object).assert_value();
+    fs::write(&object, "not an object").assert_value();
+
+    let scenarios = repository.list();
+
+    assert_eq!(scenarios.len(), 2, "{scenarios:?}");
+    assert_eq!(scenarios[0]["name"], "corrupt");
+    assert_eq!(scenarios[0]["startCommit"], change.as_str());
+    assert_eq!(scenarios[0]["valid"], false);
+    let problem = scenarios[0]["problem"].as_str().assert_value();
+    let expected = ["could not look up", "Git reported", "`git fsck`"];
+    assert_contains(problem, &expected);
+    assert!(!problem.contains("not a commit"), "{problem}");
+    assert_eq!(
+        scenarios[1],
+        json!({"name": "valid", "startCommit": start, "valid": true})
+    );
+
+    let error = repository.refused(&[&change]);
+    assert_contains(&error, &expected);
+}
+
+#[test]
 fn field_values_are_checked_with_a_hint() {
     let (repository, start, _) = Repository::with_change("change");
     let recreate = "recreate the scenario with `zeroshot bench add`";
@@ -609,15 +694,7 @@ fn named_files_must_be_decodable_files_of_the_checkout() {
         &["missing field", hint],
     );
 
-    let contents = json!({
-        "harness": "codex", "provider": "openai", "nodes": {"wait": {"kind": "request"}}
-    });
-    fs::write(&runtime, contents.to_string()).assert_value();
-    let graph = Command::new(env!("CARGO_BIN_EXE_zeroshot"))
-        .args(["template", "show", "single-worker"])
-        .output()
-        .assert_value();
-    fs::write(repository.root.join("bench/graph.json"), graph.stdout).assert_value();
+    write_definitions(&repository.root.join("bench"));
     for fields in [
         plan,
         json!({"runtimePlan": "./bench/runtime.json", "profile": "org:team"}),
@@ -630,4 +707,57 @@ fn named_files_must_be_decodable_files_of_the_checkout() {
 
     let swapped = json!({"runtimePlan": "bench/runtime.json", "graph": "bench/runtime.json"});
     assert_contains(&repository.problem(&start, swapped), &["graph file", hint]);
+}
+
+#[cfg(unix)]
+#[test]
+fn named_files_must_not_leave_the_checkout_through_a_symbolic_link() {
+    use std::os::unix::fs::symlink;
+
+    let (repository, start, _) = Repository::with_change("change");
+    let root = &repository.root;
+    // The sibling's name starts with the checkout's, which a text comparison would accept.
+    let outside = root.with_file_name("checkout-outside");
+    let inside = root.join("inside");
+    for folder in [&outside, &inside] {
+        fs::create_dir(folder).assert_value();
+        write_definitions(folder);
+    }
+    for (target, folder) in [(&outside, "out"), (&inside, "in")] {
+        symlink(target, root.join(folder)).assert_value();
+        for file in ["runtime.json", "graph.json"] {
+            symlink(target.join(file), root.join(format!("{folder}-{file}"))).assert_value();
+        }
+    }
+
+    for (field, fields) in [
+        ("runtimePlan", json!({"runtimePlan": "out-runtime.json"})),
+        ("runtimePlan", json!({"runtimePlan": "out/runtime.json"})),
+        (
+            "graph",
+            json!({"graph": "out-graph.json", "runtimePlan": "inside/runtime.json"}),
+        ),
+        (
+            "graph",
+            json!({"graph": "out/graph.json", "runtimePlan": "inside/runtime.json"}),
+        ),
+    ] {
+        assert_contains(
+            &repository.problem(&start, fields),
+            &[
+                &format!("`{field}` leads outside the checkout"),
+                "store the file in the checkout",
+                "relative to the checkout root",
+            ],
+        );
+    }
+
+    for fields in [
+        json!({"runtimePlan": "in-runtime.json", "graph": "in-graph.json"}),
+        json!({"runtimePlan": "in/runtime.json", "graph": "in/graph.json"}),
+    ] {
+        repository.write_variant("variant", &start, fields);
+        let scenarios = repository.list();
+        assert_eq!(scenarios[0]["valid"], true, "{scenarios:?}");
+    }
 }
