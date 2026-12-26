@@ -204,8 +204,9 @@ The reason of a failed outcome is the one that the run reports, with three addit
 
 All final files that Git does not ignore become one commit on the start commit, also when the agent
 made commits itself or left a merge unfinished. If the agent created repositories or worktrees inside
-the checkout, their files are recorded as ordinary files, without their Git history. Changes in
-submodules and in Git LFS files cannot be recorded; see
+the checkout, their files are recorded as ordinary files, without their Git history. A submodule that
+the run moves without changing its content stays a submodule at its new path. Changes in submodules
+and in Git LFS files cannot be recorded; see
 [When the result cannot be collected](#when-the-result-cannot-be-collected). Compare the result with
 the change your project made:
 
@@ -247,7 +248,8 @@ complete sample.
 
 The message names the reason, the run and the path of the checkout:
 
-- A submodule folder has new or changed files, or the submodule is at another commit.
+- A submodule folder has new or changed files, or a submodule is at a commit that the start commit
+  does not use for a submodule. This holds regardless of the submodule's `ignore` setting.
 - The run created or changed the content of Git LFS files. A commit holds only pointers to it.
 - Git cannot read the checkout, for example because the agent damaged its `.git` folder.
 - The command could not confirm that the run has stopped. The run may still write to the checkout,

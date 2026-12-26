@@ -145,6 +145,21 @@ fn work_in_a_submodule_keeps_the_checkout() {
             "lib/deep/made",
             "submodule lib/deep cannot",
         ),
+        (
+            "$POPULATE git mv lib vendor; echo made > vendor/made",
+            "vendor/made",
+            "submodule vendor cannot",
+        ),
+        (
+            "$POPULATE git mv lib vendor; echo made > vendor/made; commit vendor",
+            "vendor/made",
+            "folder vendor is a repository at commit",
+        ),
+        (
+            "mkdir u; git update-index --add --cacheinfo \"160000,$(git rev-parse HEAD),u\"",
+            "u",
+            "folder u is a repository at commit",
+        ),
     ] {
         let fixture = with_submodule();
         let commands = commands.replace("$POPULATE ", POPULATE);
@@ -157,6 +172,28 @@ fn work_in_a_submodule_keeps_the_checkout() {
         let errors = &stored.errors;
         assert!(errors.contains(problem), "{commands}: {errors}");
     }
+}
+
+/// `git add` leaves the commits of such a submodule out without a word.
+#[test]
+fn commits_in_a_submodule_that_git_ignores_keep_the_checkout() {
+    let fixture = with_submodule();
+    // Git applies `ignore` only to an entry with the path of the submodule.
+    fixture.agent(&format!(
+        "{IDENTITY}{POPULATE}
+        git config -f .gitmodules submodule.lib.path lib
+        git config -f .gitmodules submodule.lib.url ./library
+        git config -f .gitmodules submodule.lib.ignore all
+        echo made > lib/made; commit lib"
+    ));
+
+    let stored = Stored::incomplete(&fixture.bench_run(&["fix"]));
+
+    let checkout = assert_uncollected(&fixture, &stored);
+    assert!(checkout.join("lib/made").exists());
+    let errors = &stored.errors;
+    let problem = "submodule lib cannot be recorded: it is at commit";
+    assert!(errors.contains(problem), "{errors}");
 }
 
 #[test]
@@ -184,5 +221,31 @@ fn submodules_without_new_work_do_not_get_in_the_way() {
         assert_eq!(files, ["added.txt", "later.txt", expected, "seed.txt"]);
         assert_patch_gives_branch(&fixture, &stored);
         assert_eq!(fixture.checkouts(), Vec::<PathBuf>::new());
+    }
+}
+
+#[test]
+fn a_moved_submodule_stays_a_submodule() {
+    let fixture = with_submodule();
+    let commit = fixture.git(&["rev-parse", &format!("{}:lib", fixture.start)]);
+    for (commands, path) in [
+        ("git mv lib vendor".to_owned(), "vendor"),
+        ("mkdir v; git mv lib v/lib".to_owned(), "v/lib"),
+        (format!("{POPULATE}git mv lib vendor"), "vendor"),
+    ] {
+        fixture.agent(&commands);
+
+        let stored = fixture.sampled(&[]);
+
+        assert_eq!(stored.sample["outcome"]["status"], "succeeded");
+        let branch = stored.text("branch");
+        assert_eq!(files(&fixture, branch), ["later.txt", "seed.txt", path]);
+        assert_eq!(
+            fixture.git(&["ls-tree", branch, path]),
+            format!("160000 commit {commit}\t{path}"),
+            "{commands}"
+        );
+        assert_patch_gives_branch(&fixture, &stored);
+        assert_eq!(fixture.checkouts(), Vec::<PathBuf>::new(), "{commands}");
     }
 }

@@ -73,16 +73,31 @@ impl Checkout {
 
     /// Prepares the copied index so that `git add` records the files of repositories that the run
     /// created. An index entry below a folder makes Git descend into it instead of linking it.
+    ///
+    /// A link to a commit of the start commit's `submodules` is such a submodule at another path
+    /// and stays. So does any link without files behind it: `git add` drops it when its folder is
+    /// gone, and [`Self::refuse_unrecorded_submodules`] judges the others.
     pub(super) async fn open_new_repositories(
         &self,
         submodules: &Gitlinks,
     ) -> Result<(), NativeV2CliError> {
         let mut index = self.collecting();
         index.args(["diff-index", "--cached"]);
+        let mut kept = submodules.clone();
         for entry in self.list(index, None).await? {
-            let linked = entry.mode == GITLINK
-                || (entry.mode == UNMERGED && self.path.join(&entry.path).is_dir());
-            if linked && !submodules.contains_key(&entry.path) {
+            if submodules.contains_key(&entry.path) {
+                continue;
+            }
+            let opened = match entry.mode.as_str() {
+                GITLINK if links_to(submodules, &entry.object) => {
+                    kept.insert(entry.path, entry.object);
+                    continue;
+                }
+                GITLINK => self.has_content(&entry.path)?,
+                UNMERGED => self.path.join(&entry.path).is_dir(),
+                _ => false,
+            };
+            if opened {
                 let mut remove = self.collecting();
                 remove
                     .args(["update-index", "--force-remove", "--"])
@@ -90,7 +105,7 @@ impl Checkout {
                 run(remove, "take a new repository out of the index").await?;
             }
         }
-        let repositories = self.new_repositories(submodules).await?;
+        let repositories = self.new_repositories(&kept).await?;
         if repositories.is_empty() {
             return Ok(());
         }
@@ -136,6 +151,16 @@ impl Checkout {
         Ok(found)
     }
 
+    /// Whether something is at `path` other than an empty folder. Fails when that is unknown.
+    fn has_content(&self, path: &Path) -> Result<bool, NativeV2CliError> {
+        match std::fs::read_dir(self.path.join(path)) {
+            Ok(mut entries) => Ok(entries.next().is_some()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Err(error) if error.kind() == ErrorKind::NotADirectory => Ok(true),
+            Err(error) => Err(self.unreadable(path, &error)),
+        }
+    }
+
     fn unreadable(&self, folder: &Path, error: &std::io::Error) -> NativeV2CliError {
         invalid(&format!(
             "could not read the folder {}: {error}",
@@ -161,9 +186,10 @@ impl Checkout {
         }
     }
 
-    /// Fails when `tree` leaves out work in a submodule: another commit, which may exist only
-    /// here, or files, which Git does not look at. Files that the submodule ignores may be lost
-    /// like all ignored files.
+    /// Fails when `tree` leaves out work in a submodule: a commit that the start commit does not
+    /// link at any path, which may exist only here, or files, which Git does not look at. The
+    /// checked out commit is compared too, because `git add` skips a submodule with the setting
+    /// `ignore = all`. Files that the submodule ignores may be lost like all ignored files.
     pub(super) async fn refuse_unrecorded_submodules(
         &self,
         start: Gitlinks,
@@ -171,7 +197,7 @@ impl Checkout {
     ) -> Result<(), NativeV2CliError> {
         let links = self.gitlinks(tree).await?;
         for (path, commit) in &links {
-            if start.get(path) != Some(commit) {
+            if !links_to(&start, commit) {
                 return Err(invalid(&format!(
                     "the folder {} is a repository at commit {commit}, which only this checkout \
                      may have",
@@ -179,29 +205,51 @@ impl Checkout {
                 )));
             }
         }
-        let mut folders: Vec<PathBuf> = links.into_keys().collect();
-        while let Some(folder) = folders.pop() {
+        let mut folders: Vec<(PathBuf, String)> = links.into_iter().collect();
+        while let Some((folder, commit)) = folders.pop() {
             if self.is_populated(&folder).await? {
+                self.refuse_another_commit(&folder, &commit).await?;
                 let nested = self
                     .gitlinks_of(self.inside(&folder), "HEAD")
                     .await
                     .map_err(|error| unrecorded(&folder, &error.to_string()))?;
-                folders.extend(nested.into_keys().map(|path| folder.join(path)));
+                folders.extend(
+                    nested
+                        .into_iter()
+                        .map(|(path, commit)| (folder.join(path), commit)),
+                );
             }
         }
         Ok(())
     }
 
+    /// Fails when the submodule in `folder` is not at the `linked` commit.
+    async fn refuse_another_commit(
+        &self,
+        folder: &Path,
+        linked: &str,
+    ) -> Result<(), NativeV2CliError> {
+        let mut head = self.inside(folder);
+        head.args(["rev-parse", "--verify", "HEAD"]);
+        let head = answer(head, "read its commit")
+            .await
+            .map_err(|error| unrecorded(folder, &error.to_string()))?;
+        if head == linked {
+            return Ok(());
+        }
+        Err(unrecorded(
+            folder,
+            &format!("it is at commit {head} instead of {linked}"),
+        ))
+    }
+
     /// Whether the submodule in `folder` is checked out. Fails when it holds unrecorded files.
     async fn is_populated(&self, folder: &Path) -> Result<bool, NativeV2CliError> {
-        let path = self.path.join(folder);
-        match std::fs::read_dir(&path).map(|mut entries| entries.next().is_none()) {
-            Ok(false) => {}
-            Ok(true) => return Ok(false),
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(self.unreadable(folder, &error)),
+        if !self.has_content(folder)? {
+            return Ok(false);
         }
-        if path.join(".git").symlink_metadata().is_err() {
+        let git_folder = self.path.join(folder).join(".git");
+        if git_folder.symlink_metadata().is_err() {
             return Err(unrecorded(folder, "it is not checked out but has files"));
         }
         let mut status = self.inside(folder);
@@ -225,6 +273,11 @@ impl Checkout {
             .args(["-c", "core.fsmonitor=false"]);
         command
     }
+}
+
+/// Whether `commit` is one of the linked commits, at any path.
+fn links_to(links: &Gitlinks, commit: &str) -> bool {
+    links.values().any(|linked| linked == commit)
 }
 
 fn unrecorded(folder: &Path, problem: &str) -> NativeV2CliError {
