@@ -3,13 +3,17 @@ started_at: 2026-12-26T15:20:00Z
 updated_at: 2026-12-26T19:52:14Z
 issue_url:
 requested_reviews:
-merge_url:
+merge_url: https://github.com/RmMsr/zeroshot/pull/4
 runner_type: zeroshot
 runner_instance:
 runner_reference: zeroshot:01a2b2f0-013c-7223-b282-59657681e7b2
 runner_attempts: 1
 runner_seconds: 16334
 runner_stats:
+  runner: zeroshot 17.7.0
+  tokens: {input: 6596, output: 340872, cache_read: 41826765, cache_creation: 2992220}
+  attempts:
+    - {seconds: 16334, tokens: {input: 6596, output: 340872, cache_read: 41826765, cache_creation: 2992220}}
 ---
 Benchmark samples break down time, usage and cost (4/7)
 
