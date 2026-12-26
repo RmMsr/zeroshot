@@ -3,13 +3,18 @@ started_at: 2026-12-26T13:56:08Z
 updated_at: 2026-12-26T16:46:55Z
 issue_url:
 requested_reviews:
-merge_url:
+merge_url: https://github.com/RmMsr/zeroshot/pull/3
 runner_type: zeroshot
 runner_instance:
 runner_reference: zeroshot:01a2b2f2-8936-7b63-917e-142f57939f5b
 runner_attempts: 2
 runner_seconds: 10077
 runner_stats:
+  runner: zeroshot 17.7.0
+  tokens: {input: 301, output: 173313, cache_read: 19842342, cache_creation: 1778454}
+  attempts:
+    - {seconds: 5028, tokens: {input: 93, output: 79745, cache_read: 9427412, cache_creation: 505210}}
+    - {seconds: 5049, after: force_stopped, tokens: {input: 208, output: 93568, cache_read: 10414930, cache_creation: 1273244}}
 ---
 Benchmark samples record their starting conditions (3/7)
 
