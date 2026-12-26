@@ -165,6 +165,21 @@ pub(crate) async fn prepare_branch_source(
     Ok(())
 }
 
+/// Parent of the checkouts that Zeroshot creates for local runs, beside the private state.
+fn worktrees_folder(state_root: &Path) -> Result<PathBuf, LocalCompositionError> {
+    let name = state_root
+        .file_name()
+        .ok_or(LocalCompositionError::Storage)?
+        .to_string_lossy();
+    Ok(state_root.with_file_name(format!("{name}-worktrees")))
+}
+
+/// Parent of the temporary checkouts of benchmark runs. A folder of their own identifies these
+/// runs, also where only the recorded workspace of a run is known.
+pub(crate) fn benchmark_checkouts(state_root: &Path) -> Result<PathBuf, LocalCompositionError> {
+    Ok(worktrees_folder(state_root)?.join("benchmarks"))
+}
+
 /// Add a committed-files-only worktree. It remains user-owned after every outcome.
 pub(crate) async fn create_run_worktree(
     prepared: &mut super::PreparedLocalRun,
@@ -175,11 +190,7 @@ pub(crate) async fn create_run_worktree(
         .workspace_revision
         .as_ref()
         .ok_or(LocalCompositionError::ResolvedSource)?;
-    let name = state_root
-        .file_name()
-        .ok_or(LocalCompositionError::Storage)?
-        .to_string_lossy();
-    let root = state_root.with_file_name(format!("{name}-worktrees"));
+    let root = worktrees_folder(state_root)?;
     validate_workspace_state(&prepared.workspace, &root)?;
     super::prepare_private_directory(&root)?;
     let workspace = root.join(prepared.run_id.as_str());

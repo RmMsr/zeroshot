@@ -477,6 +477,7 @@ impl LocalCliBackend {
         // Keep recovery inspection off the native CLI's bounded stack, before constructing
         // the large prepared run (including its graph, environment and native configuration).
         Ok(PreparedLocalRun {
+            memory_identity: None,
             original_input: recovery.original_input.clone(),
             local_branch: recovery.local_branch.clone(),
             invoking_workspace: recovery.invoking_workspace.clone(),
@@ -790,6 +791,18 @@ impl NativeV2CliBackend for LocalCliBackend {
         let mut result = result.into();
         self.project_control(&lineage, &mut result).await?;
         Ok(result)
+    }
+
+    async fn local_run_released(&self, run_id: &RunId) -> Result<bool, NativeV2CliError> {
+        self.released(run_id).await
+    }
+
+    async fn local_run_retries(&self, run_id: &RunId) -> Result<Option<u64>, NativeV2CliError> {
+        let ledger = self.history_ledger(run_id)?;
+        Ok(
+            crate::native_v2_observability::history::retries::loop_retries(ledger.as_ref(), run_id)
+                .await,
+        )
     }
 
     async fn validate_resume_selection(

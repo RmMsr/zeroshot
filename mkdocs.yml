@@ -73,7 +73,7 @@ nav:
       - Submit a stack: guides/stacks.md
       - Observe and control runs: guides/observe-and-control.md
       - Start runs from a scheduler: guides/schedulers.md
-      - Create benchmark scenarios: guides/benchmarking.md
+      - Benchmark a workflow: guides/benchmarking.md
       - Use a local graph as an ACP agent: guides/acp.md
       - Python SDK: guides/python-sdk.md
   - Reference:

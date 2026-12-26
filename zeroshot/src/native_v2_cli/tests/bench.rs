@@ -63,3 +63,64 @@ fn bench_list_takes_no_options() {
     );
     assert!(parse_native_v2_args(args(&["bench", "list", "--json"])).is_err());
 }
+
+fn bench_run(values: &[&str]) -> Result<BenchRunArgs, String> {
+    let mut arguments = vec!["bench", "run"];
+    arguments.extend(values);
+    match parse_native_v2_args(args(&arguments)) {
+        Ok(NativeV2CliCommand::Bench(BenchCommand::Run(run))) => Ok(run),
+        Ok(command) => panic!("{command:?}"),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[test]
+fn bench_run_takes_a_scenario_and_optional_labels() {
+    assert_eq!(
+        bench_run(&["fix"]).assert_value(),
+        BenchRunArgs {
+            scenario: "fix".to_owned(),
+            experiment: None,
+            tags: Vec::new(),
+            warmup: false,
+        }
+    );
+    let arguments = [
+        "fix",
+        "--experiment",
+        "terser prompt",
+        "--tag",
+        "model=a=b",
+        "--tag",
+        "empty=",
+        "--warmup",
+    ];
+    assert_eq!(
+        bench_run(&arguments).assert_value(),
+        BenchRunArgs {
+            scenario: "fix".to_owned(),
+            experiment: Some("terser prompt".to_owned()),
+            tags: vec![
+                ("model".to_owned(), "a=b".to_owned()),
+                ("empty".to_owned(), String::new()),
+            ],
+            warmup: true,
+        }
+    );
+}
+
+#[test]
+fn bench_run_rejects_malformed_names_and_labels() {
+    for (arguments, option) in [
+        (&[][..], "<SCENARIO>"),
+        (&["a/b"], "<SCENARIO>"),
+        (&["fix", "--experiment="], "--experiment"),
+        (&["fix", "--experiment", "two\nlines"], "--experiment"),
+        (&["fix", "--tag", "key"], "--tag"),
+        (&["fix", "--tag", "=value"], "--tag"),
+        (&["fix", "--push"], "--push"),
+    ] {
+        let error = bench_run(arguments).assert_error();
+        assert!(error.contains(option), "{arguments:?}: {error}");
+    }
+}

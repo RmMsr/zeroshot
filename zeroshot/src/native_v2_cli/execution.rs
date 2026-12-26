@@ -19,6 +19,8 @@ mod answer;
 use answer::execute_answer;
 #[path = "execution/attach.rs"]
 mod attach;
+#[path = "execution/benchmark.rs"]
+mod benchmark;
 #[path = "execution/connections.rs"]
 mod connections;
 #[path = "execution/context.rs"]
@@ -56,7 +58,9 @@ pub use submission::{
     try_execute_native_v2_preflight, try_execute_native_v2_static,
     try_execute_native_v2_static_with_terminal,
 };
+pub(super) use benchmark::{RunEnd, wait_for_run_end};
 pub(super) use submission::read_json;
+pub(super) use submission::benchmark::{BenchmarkSubmission, another_run, prepare_benchmark};
 use submission::{
     GitHubTokenScope, RunSubmission, read_github_token, select_connection_requirements, submit_run,
 };
@@ -104,6 +108,9 @@ where
     }
     match command {
         NativeV2CliCommand::Run(run) => execute_run(*run, context, signal, output).await,
+        NativeV2CliCommand::Bench(super::BenchCommand::Run(arguments)) => {
+            super::bench::run(arguments, context, signal, output).await
+        }
         NativeV2CliCommand::File(_)
         | NativeV2CliCommand::Update
         | NativeV2CliCommand::TargetServe(_)

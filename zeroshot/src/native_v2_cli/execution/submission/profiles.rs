@@ -186,14 +186,14 @@ fn select_profile(
     })
 }
 
-fn profile_not_found(reference: Option<&ProfileReference>) -> NativeV2CliError {
+pub(super) fn profile_not_found(reference: Option<&ProfileReference>) -> NativeV2CliError {
     NativeV2CliError::Usage(match reference {
         Some(reference) => format!("profile {} was not found", reference.name),
         None => "no default run profile is configured".to_owned(),
     })
 }
 
-fn from_profile(
+pub(super) fn from_profile(
     profile: RunProfile,
     remote_selector: Option<RunProfileSelector>,
 ) -> ResolvedRunProfile {

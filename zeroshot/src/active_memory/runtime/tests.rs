@@ -488,6 +488,7 @@ fn preparation_requires_host_storage_and_rejects_invalid_or_checkout_owned_paths
     let mut admitted = crate::native_v2_runner::test_support::admitted();
     assert!(
         PreparedActiveMemory::prepare(MemoryPreparation {
+            identity: None,
             admitted: &admitted,
             workspace: &workspace,
             storage: None
@@ -502,6 +503,7 @@ fn preparation_requires_host_storage_and_rejects_invalid_or_checkout_owned_paths
         admitted.runtime.active_memory_mut().node_injection_tokens = limit;
         assert!(
             PreparedActiveMemory::prepare(MemoryPreparation {
+                identity: None,
                 admitted: &admitted,
                 workspace: &workspace,
                 storage: Some(&storage),
@@ -512,6 +514,7 @@ fn preparation_requires_host_storage_and_rejects_invalid_or_checkout_owned_paths
         admitted.runtime.active_memory_mut().hook_injection_tokens = limit;
         assert!(
             PreparedActiveMemory::prepare(MemoryPreparation {
+                identity: None,
                 admitted: &admitted,
                 workspace: &workspace,
                 storage: Some(&storage),
@@ -523,6 +526,7 @@ fn preparation_requires_host_storage_and_rejects_invalid_or_checkout_owned_paths
     let unsafe_path = workspace.join("memory.sqlite3");
     assert!(matches!(
         PreparedActiveMemory::prepare(MemoryPreparation {
+            identity: None,
             admitted: &admitted,
             workspace: &workspace,
             storage: Some(&unsafe_path)
@@ -533,6 +537,7 @@ fn preparation_requires_host_storage_and_rejects_invalid_or_checkout_owned_paths
     admitted.runtime.active_memory_mut().graph = false;
     assert!(
         PreparedActiveMemory::prepare(MemoryPreparation {
+            identity: None,
             admitted: &admitted,
             workspace: &workspace,
             storage: Some(&storage)
@@ -563,6 +568,7 @@ fn prepared_memory_keeps_a_frozen_snapshot_after_another_run_updates_the_store()
         }])
         .unwrap();
     let first = PreparedActiveMemory::prepare(MemoryPreparation {
+        identity: None,
         admitted: &admitted,
         workspace: &workspace,
         storage: Some(&storage),
@@ -578,6 +584,7 @@ fn prepared_memory_keeps_a_frozen_snapshot_after_another_run_updates_the_store()
         }])
         .unwrap();
     let next = PreparedActiveMemory::prepare(MemoryPreparation {
+        identity: None,
         admitted: &admitted,
         workspace: &workspace,
         storage: Some(&storage),
@@ -633,6 +640,7 @@ fn workspace_memory_recalls_graph_lessons_without_inventing_a_repository_scope()
         )
         .unwrap();
     let prepared = PreparedActiveMemory::prepare(MemoryPreparation {
+        identity: None,
         admitted: &admitted,
         workspace: &workspace,
         storage: Some(&storage),
@@ -735,6 +743,7 @@ async fn wrappers_preserve_runner_admission_and_postmortem_opt_out_without_model
         let mut admitted = crate::native_v2_runner::test_support::admitted();
         admitted.runtime.global_agents_mut().postmortem.enabled = enabled;
         let prepared = PreparedActiveMemory::prepare(MemoryPreparation {
+            identity: None,
             admitted: &admitted,
             workspace: &workspace,
             storage: Some(&storage),

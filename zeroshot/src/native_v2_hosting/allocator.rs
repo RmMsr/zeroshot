@@ -466,6 +466,7 @@ impl ProductionCapsuleAllocator {
         } = prepared;
         let memory = crate::active_memory::runtime::PreparedActiveMemory::prepare_hosted(
             crate::active_memory::runtime::MemoryPreparation {
+                identity: None,
                 admitted: request.admitted,
                 workspace: &filesystem.workspace,
                 storage: self.config.memory_storage.as_deref(),

@@ -14,6 +14,7 @@ pub(crate) mod control;
 pub(crate) mod legacy_v1_definition;
 pub mod parts;
 pub mod public;
+pub(crate) mod retries;
 pub(crate) mod status;
 pub mod timeline;
 mod wire;

@@ -17,7 +17,7 @@ Commands:
   cleanup            Explicitly remove managed publications and discardable checkpoint lineages retained for at least 60 days. Logs, ledgers, library files and live local outputs are kept
   effect             Inspect and reconcile durable local script effects
   file               Manage files and named directory trees on the selected target. Bytes stream outside graph JSON
-  bench              Create and list the benchmark scenarios of this checkout
+  bench              Create, list and run the benchmark scenarios of this checkout
   memory             Initialize local Active Memory through the canonical skill
   acp                Serve one local Zeroshot profile as an experimental ACP agent over stdio
   ui                 Serve the local profile editor and live or recorded run history
@@ -362,15 +362,16 @@ Commands:
 ### `zeroshot bench`
 
 ```text
-Create and list the benchmark scenarios of this checkout.
+Create, list and run the benchmark scenarios of this checkout.
 
-A scenario is a repeatable task: a start commit and a run input, stored as one JSON file in .zeroshot/benchmarks.
+A scenario is a repeatable task: a start commit and a run input, stored as one JSON file in .zeroshot/benchmarks. Each measured run of a scenario is stored as a sample.
 
 Usage: zeroshot bench <COMMAND>
 
 Commands:
   add   Create a benchmark scenario from a commit of this checkout
   list  List the benchmark scenarios of this checkout with name, start commit and validity
+  run   Run a benchmark scenario locally, measure it and store the sample
   help  Print this message or the help of the given subcommand(s)
 
 Options:
@@ -415,6 +416,37 @@ Options:
           Print help (see a summary with '-h')
 ```
 
+#### `zeroshot bench run`
+
+```text
+Run a benchmark scenario locally, measure it and store the sample.
+
+Runs the task of .zeroshot/benchmarks/SCENARIO.json with your default profile, or with the profile, graph or runtime plan named in the scenario. The run works in a temporary checkout that holds the start commit and its history: no later commit, tag, remote or uncommitted file of your repository. Your files, index, current branch and remotes stay unchanged. A graph that delivers to a repository, comment or issue, or a script with a declared external effect, is refused before anything starts.
+
+The final files become one commit on the start commit, on the new local branch zeroshot-bench/SCENARIO/SAMPLE-ID. The sample and a patch of the same change are stored in benchmarks/SCENARIO/SAMPLE-ID of the Zeroshot state folder. Prints one JSON document with this path and the sample: outcome, wall time, token usage and loop retries. Progress is written to stderr.
+
+The exit code is 0 once the complete sample is stored, also when the run itself failed: its outcome is part of the result. Any other exit code means that there is no complete sample. Ctrl-C stops the measured run and stores its sample; before that run it stores nothing.
+
+Usage: zeroshot bench run [OPTIONS] <SCENARIO>
+
+Arguments:
+  <SCENARIO>
+          Name of the scenario in .zeroshot/benchmarks, as `bench list` shows it
+
+Options:
+      --experiment <NAME>
+          Records the sample as part of this experiment. Without it the sample is a baseline
+
+      --tag <KEY=VALUE>
+          Label to store with the sample. Repeat for several; each key may occur once
+
+      --warmup
+          First run the scenario once without measuring it, for example to fill caches
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
 #### `zeroshot bench help`
 
 ```text
@@ -425,6 +457,7 @@ Usage: zeroshot bench help [COMMAND]
 Commands:
   add   Create a benchmark scenario from a commit of this checkout
   list  List the benchmark scenarios of this checkout with name, start commit and validity
+  run   Run a benchmark scenario locally, measure it and store the sample
   help  Print this message or the help of the given subcommand(s)
 ```
 
@@ -2392,7 +2425,7 @@ Commands:
   cleanup            Explicitly remove managed publications and discardable checkpoint lineages retained for at least 60 days. Logs, ledgers, library files and live local outputs are kept
   effect             Inspect and reconcile durable local script effects
   file               Manage files and named directory trees on the selected target. Bytes stream outside graph JSON
-  bench              Create and list the benchmark scenarios of this checkout
+  bench              Create, list and run the benchmark scenarios of this checkout
   memory             Initialize local Active Memory through the canonical skill
   acp                Serve one local Zeroshot profile as an experimental ACP agent over stdio
   ui                 Serve the local profile editor and live or recorded run history

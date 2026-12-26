@@ -38,7 +38,25 @@ impl Engine<'_> {
         })
     }
 
+    /// Confirms the loop work of an execution or of a completed branch.
     pub(super) fn confirm_work(
+        &mut self,
+        context: &Context,
+        node: &NodeName,
+    ) -> Result<(), ReducerError> {
+        self.observe_started_rounds(context);
+        self.reserve_work(context, node)
+    }
+
+    pub(super) fn observe_started_rounds(&mut self, context: &Context) {
+        if let Some(rounds) = &mut self.started_rounds {
+            // These rounds are a part of `loop_entries`, whose limit is enforced there.
+            let _ = rounds.merge(&context.work);
+        }
+    }
+
+    /// Accounts for a loop round on entry, before anything in it has started.
+    pub(super) fn reserve_work(
         &mut self,
         context: &Context,
         node: &NodeName,
@@ -183,6 +201,15 @@ impl LoopWork {
         self.total = total;
         Ok(())
     }
+
+    /// One span is one visit of a loop, so its first round is the only one that is no repeat.
+    pub(super) fn repeated(&self) -> u64 {
+        self.spans
+            .values()
+            .map(|rounds| rounds.saturating_sub(1))
+            .sum()
+    }
+
     pub(super) fn retain_scope(&mut self, scope: &[u64]) {
         self.spans
             .retain(|(_, indices, _), _| indices.starts_with(scope));

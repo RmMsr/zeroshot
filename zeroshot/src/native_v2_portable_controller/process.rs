@@ -77,6 +77,8 @@ struct PortableBootstrapDocument {
     checkpoint_repository: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     memory_storage: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    memory_identity: Option<PathBuf>,
     storage: PathBuf,
     delivery_policy: DeliveryPolicy,
 }
@@ -138,6 +140,7 @@ impl PortableBootstrapDocument {
             workspace_lease: self.workspace_lease,
             checkpoint_repository: self.checkpoint_repository,
             memory_storage: self.memory_storage,
+            memory_identity: self.memory_identity,
             storage: self.storage,
             delivery_policy: self.delivery_policy,
         })
@@ -267,6 +270,7 @@ async fn start_controller_process(
     let git_credentials = bootstrap.git_credentials.clone();
     let native_environment = bootstrap.native_environment.clone();
     let memory_storage = bootstrap.memory_storage.clone();
+    let memory_identity = bootstrap.memory_identity.clone();
     let controller = Arc::new(
         PortableRunController::start_with_shutdown(
             bootstrap,
@@ -289,6 +293,7 @@ async fn start_controller_process(
                         workspace: &workspace,
                         storage: &storage,
                         memory_storage: memory_storage.as_deref(),
+                        memory_identity: memory_identity.as_deref(),
                         github_token,
                         github_token_file,
                         delivery_validator,
@@ -446,6 +451,7 @@ fn encode_bootstrap(
         workspace_lease: bootstrap.workspace_lease.clone(),
         checkpoint_repository: bootstrap.checkpoint_repository.clone(),
         memory_storage: bootstrap.memory_storage.clone(),
+        memory_identity: bootstrap.memory_identity.clone(),
         storage: bootstrap.storage.clone(),
         delivery_policy: bootstrap.delivery_policy,
     };

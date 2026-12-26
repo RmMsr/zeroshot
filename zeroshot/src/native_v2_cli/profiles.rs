@@ -83,6 +83,16 @@ impl LocalRunProfileStore {
         &self,
         name: Option<&RunProfileName>,
     ) -> Result<Option<RunProfile>, NativeV2CliError> {
+        self.expanded_with_runtime(name, None)
+    }
+
+    /// The profile's graph with `runtime` in place of the saved plan. A plan names the nodes of
+    /// the authored graph, so it is exchanged before imports are expanded.
+    pub(super) fn expanded_with_runtime(
+        &self,
+        name: Option<&RunProfileName>,
+        runtime: Option<RuntimePlan>,
+    ) -> Result<Option<RunProfile>, NativeV2CliError> {
         let stored = self.snapshot()?;
         let Some(name) = name.or(stored.default.as_ref()) else {
             return Ok(None);
@@ -90,6 +100,9 @@ impl LocalRunProfileStore {
         let Some(mut profile) = profile(&stored, name)? else {
             return Ok(None);
         };
+        if let Some(runtime) = runtime {
+            profile.runtime = runtime;
+        }
         if Self::has_imports(&profile.graph) {
             (profile.graph, profile.runtime) =
                 expansion::expand(&stored, profile.graph, profile.runtime, Some(name))?;

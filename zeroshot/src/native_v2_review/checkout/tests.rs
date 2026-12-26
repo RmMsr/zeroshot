@@ -153,6 +153,7 @@ mod local_auth {
         }
         let environment = RunEnvironment::exact_for_admitted(admitted, values).assert_value();
         PortableControllerBootstrap {
+            memory_identity: None,
             public_run_id: None,
             original_input: None,
             predecessor: None,

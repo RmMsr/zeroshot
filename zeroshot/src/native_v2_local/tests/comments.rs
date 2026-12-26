@@ -41,6 +41,7 @@ async fn source_less_comment_composes_with_only_the_provider_program() {
     check_delivery_executables(&submission, &environment, &workspace).assert_value();
     for owner in [false, true] {
         let request = LocalProcessCandidateRequest {
+            memory_identity: None,
             delivery_receipt: None,
             local_branch: None,
             admitted: &admitted,
@@ -187,6 +188,7 @@ async fn software_change_pr_composition_checks_source_and_programs_without_dispa
     };
     let admitted = NativeV2Admission.admit(submission).await.assert_value();
     let request = || LocalProcessCandidateRequest {
+        memory_identity: None,
         delivery_receipt: None,
         local_branch: None,
         admitted: &admitted,
@@ -205,6 +207,7 @@ async fn software_change_pr_composition_checks_source_and_programs_without_dispa
     missing_source.source = None;
     assert!(matches!(
         build_local_process_candidate(LocalProcessCandidateRequest {
+            memory_identity: None,
             local_branch: None,
             admitted: &missing_source,
             ..request()

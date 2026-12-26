@@ -132,6 +132,11 @@ impl<'history> Engine<'history> {
             state_type.materialize_missing_fields(&mut state);
         }
         let mut local = Context::new(state);
+        if self.started_rounds.is_some() {
+            // Work inside the profile proves that the rounds around it have started. Decisions
+            // and work limits need no such link, so only the observation carries them inside.
+            local.work = context.work.clone();
+        }
         let result = self.eval(
             body,
             &mut local,
@@ -271,6 +276,9 @@ impl<'history> Engine<'history> {
                     position: body_position,
                 } => {
                     position = position.max(body_position);
+                    if traversal.is_open() {
+                        self.observe_started_rounds(&local);
+                    }
                 }
                 other => {
                     merge_runtime_facts(&local, context)?;
@@ -325,7 +333,7 @@ impl<'history> Engine<'history> {
                 }
             })?;
         if traversal.is_open() {
-            self.confirm_work(context, &group.name)?;
+            self.reserve_work(context, &group.name)?;
         }
         Ok(())
     }

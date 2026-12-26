@@ -137,6 +137,14 @@ pub struct FullV1Reducer<'a> {
     dispatch_limit: usize,
 }
 
+/// What an evaluation records besides its decisions.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Observation {
+    None,
+    Trace,
+    LoopRounds,
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum ExecutionMode {
     LegacyAttempts,
@@ -171,7 +179,8 @@ impl<'a> FullV1Reducer<'a> {
     }
 
     pub fn reduce(&self, input: ReductionInput<'_>) -> Result<Reduction, ReducerError> {
-        self.evaluate(input, false).map(|result| result.reduction)
+        self.evaluate(input, Observation::None)
+            .map(|result| result.reduction)
     }
 
     /// Observe the canonical traversal without applying any dispatch or cancellation decisions.
@@ -180,19 +189,29 @@ impl<'a> FullV1Reducer<'a> {
         &self,
         input: ReductionInput<'_>,
     ) -> Result<TracedReduction, ReducerError> {
-        self.evaluate(input, true)
+        self.evaluate(input, Observation::Trace)
+    }
+
+    /// Loop rounds after the first one, summed over every loop and each of its visits. A round
+    /// counts once it started work or completed, so one that a stopped run only would have entered
+    /// next does not. This observes the traversal and takes no part in its decisions.
+    pub fn loop_retries(&self, input: ReductionInput<'_>) -> Result<u64, ReducerError> {
+        self.evaluate(input, Observation::LoopRounds)
+            .map(|result| result.loop_retries)
     }
 
     fn evaluate(
         &self,
         input: ReductionInput<'_>,
-        trace: bool,
+        observation: Observation,
     ) -> Result<TracedReduction, ReducerError> {
         let mut initial_state = input.initial_input.clone();
         if let Some(state) = self.graph.compiled_ir.root.state() {
             state.materialize_missing_fields(&mut initial_state);
         }
         let mut engine = Engine::new(input, &self.graph.compiled_ir.root, self.execution_mode)?;
+        let trace = observation == Observation::Trace;
+        engine.started_rounds = (observation == Observation::LoopRounds).then(LoopWork::default);
         engine.dispatch_remaining = self.dispatch_limit;
         engine.frontier_limit = if trace && self.dispatch_limit == 0 {
             1024
@@ -230,6 +249,7 @@ impl<'a> FullV1Reducer<'a> {
             engine.decisions.push(Decision::Terminal { projection });
         }
         Ok(TracedReduction {
+            loop_retries: engine.started_rounds.map_or(0, |rounds| rounds.repeated()),
             reduction: Reduction {
                 boundary: engine.boundary,
                 decisions: engine.decisions,
@@ -445,6 +465,9 @@ struct Engine<'a> {
     pending_frontier: BTreeSet<(NodeName, Vec<u64>, Vec<u64>)>,
     logical_visits: u64,
     loop_entries: LoopWork,
+    /// Rounds that started work or completed. Unlike `loop_entries`, without a round that was only
+    /// entered. Kept for [`Observation::LoopRounds`] alone.
+    started_rounds: Option<LoopWork>,
     executions: &'a [DurableExecution],
     next_node_instance: u64,
     next_execution: u64,
@@ -521,6 +544,7 @@ impl<'a> Engine<'a> {
                 .filter(|execution| execution.attempt.get() == 1)
                 .count() as u64,
             loop_entries: LoopWork::default(),
+            started_rounds: None,
             executions: input.executions,
             next_node_instance: input.next_node_instance,
             next_execution: input.next_execution,

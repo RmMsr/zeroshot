@@ -184,6 +184,7 @@ pub(super) fn bootstrap(
     )
     .assert_value_with("exact empty environment");
     PortableControllerBootstrap {
+        memory_identity: None,
         public_run_id: None,
         original_input: None,
         predecessor: None,
@@ -528,6 +529,28 @@ fn bootstrap_is_private_bounded_consumed_and_exact() {
         bootstrap.wait_in_place_threshold
     );
     assert!(!path.exists(), "bootstrap must be consumed exactly once");
+    assert_eq!(loaded.memory_identity, None);
+    bootstrap.memory_identity = Some(root.child("original"));
+    write_bootstrap_file(&path, &bootstrap).assert_value_with("write memory identity");
+    let loaded = load_bootstrap_file(&path).assert_value_with("load memory identity");
+    assert_eq!(loaded.memory_identity, bootstrap.memory_identity);
+}
+
+/// The CLI and an already installed controller may differ in version during an update.
+#[test]
+fn bootstrap_without_memory_identity_still_loads() {
+    let root = TestDirectory::new("bootstrap-identity");
+    let workspace = root.child("workspace");
+    std::fs::create_dir(&workspace).assert_value_with("workspace");
+    let path = root.child("controller.bootstrap.json");
+    let run_id = RunId::new("run-portable-identity");
+    let request = submission("portable-identity");
+    let bootstrap = bootstrap(run_id, request, workspace, root.child("state"));
+    write_bootstrap_file(&path, &bootstrap).assert_value_with("write bootstrap");
+    let document = std::fs::read_to_string(&path).assert_value_with("read bootstrap");
+    assert!(!document.contains("memoryIdentity"), "{document}");
+    let loaded = load_bootstrap_file(&path).assert_value_with("load bootstrap");
+    assert_eq!(loaded.memory_identity, None);
 }
 
 #[test]

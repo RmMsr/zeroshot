@@ -528,6 +528,7 @@ impl LocalCliBackend {
                         .join("active-memory")
                         .join("lessons.sqlite3"),
                 ),
+                memory_identity: prepared.memory_identity,
                 checkpoint,
                 preparation_timeout: self.preparation_timeout,
                 wait_in_place_threshold: self.wait_in_place_threshold,

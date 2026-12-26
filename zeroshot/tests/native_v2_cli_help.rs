@@ -23,6 +23,7 @@ const HELP_PATHS: &[&[&str]] = &[
     &["bench"],
     &["bench", "add"],
     &["bench", "list"],
+    &["bench", "run"],
     &["target"],
     &["target", "add"],
     &["target", "login"],

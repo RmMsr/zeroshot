@@ -381,6 +381,9 @@ async fn qualify(
             .join(loaded.run_id.as_str())
             .join("workspace-recovery.json"),
     )?;
+    if is_benchmark(context.root, &projection.workspace) {
+        return Err(invalid("benchmark runs are not learned from"));
+    }
     let config = admitted.runtime.active_memory();
     if admitted.workspace.is_some() {
         if !projection.workspace.is_absolute() {
@@ -415,6 +418,15 @@ async fn qualify(
         repository_enabled: config.repository,
         graph_enabled: config.graph,
         tasks: Vec::new(),
+    })
+}
+
+/// Learning from repeated runs of one task would change what later benchmark runs measure. Their
+/// checkout normally disappears with the run, but it stays when its result was not collected.
+fn is_benchmark(root: &Path, workspace: &Path) -> bool {
+    crate::native_v2_local::benchmark_checkouts(root).is_ok_and(|folder| {
+        let folder = fs::canonicalize(&folder).unwrap_or(folder);
+        workspace.starts_with(folder)
     })
 }
 

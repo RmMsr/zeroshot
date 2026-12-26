@@ -1,0 +1,127 @@
+//! The stored record of one measured benchmark run.
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use openengine_cluster_protocol::{
+    RunId, Sha256Digest, SourceRevisionId, TokenUsage, UnixTimestampMillis,
+};
+use serde::{Deserialize, Serialize};
+
+use super::super::NativeV2CliError;
+use super::super::support::{CommitPaths, cleanup_temporary, invalid, write_and_commit};
+use crate::execution::platform::{FileAccess, private_directory, private_file};
+
+pub(super) const SCHEMA: &str = "zeroshot.benchmark-sample/v1";
+const FOLDER: &str = "benchmarks";
+const RECORD: &str = "sample.json";
+const PATCH: &str = "result.patch";
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct Sample {
+    pub(super) schema: String,
+    pub(super) id: String,
+    pub(super) scenario: SampledScenario,
+    pub(super) started_at: UnixTimestampMillis,
+    pub(super) role: Role,
+    /// Name of the experiment, only for that role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) experiment: Option<String>,
+    pub(super) tags: BTreeMap<String, String>,
+    pub(super) outcome: Outcome,
+    pub(super) wall_time_ms: u64,
+    /// Null when the run reported no usage, which differs from zero tokens.
+    pub(super) token_usage: Option<TokenUsage>,
+    /// Loop rounds after the first one, over all loops and visits. Null when unknown.
+    pub(super) retries: Option<u64>,
+    pub(super) run_id: RunId,
+    /// Null together with `head_commit` when the result could not be collected.
+    pub(super) branch: Option<String>,
+    pub(super) head_commit: Option<SourceRevisionId>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct SampledScenario {
+    pub(super) name: String,
+    /// See [`super::scenario::Scenario::digest`].
+    pub(super) digest: Sha256Digest,
+    pub(super) start_commit: SourceRevisionId,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Role {
+    Baseline,
+    Experiment,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case", tag = "status")]
+pub(super) enum Outcome {
+    Succeeded {},
+    Failed { reason: String },
+}
+
+/// The private folder of one sample. It counts as a sample once the record is in it.
+pub(super) struct SampleFolder {
+    path: PathBuf,
+}
+
+impl SampleFolder {
+    pub(super) fn create(
+        state_root: &Path,
+        scenario: &str,
+        id: &str,
+    ) -> Result<Self, NativeV2CliError> {
+        let path = state_root.join(FOLDER).join(scenario).join(id);
+        private_directory(&path).map_err(|error| {
+            invalid(&format!(
+                "could not create the sample folder {}: {error}; check the folder's permissions \
+                 and free space",
+                path.display()
+            ))
+        })?;
+        Ok(Self { path })
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(super) fn patch(&self) -> PathBuf {
+        self.path.join(PATCH)
+    }
+
+    /// Writes the record last and at once, so a folder with a record is complete.
+    pub(super) fn store(&self, sample: &Sample) -> Result<(), NativeV2CliError> {
+        let mut contents = serde_json::to_vec_pretty(sample)?;
+        contents.push(b'\n');
+        let destination = self.path.join(RECORD);
+        let temporary = self.path.join(format!("{RECORD}.tmp"));
+        let written = private_file(&temporary, FileAccess::CreateNew)
+            .map_err(NativeV2CliError::Output)
+            .and_then(|file| {
+                write_and_commit(
+                    file,
+                    &contents,
+                    CommitPaths {
+                        temporary: &temporary,
+                        destination: &destination,
+                        parent: &self.path,
+                    },
+                )
+            });
+        cleanup_temporary(written, &temporary).map_err(|error| {
+            invalid(&format!(
+                "could not store the sample {}: {error}; check the folder's permissions and free \
+                 space",
+                destination.display()
+            ))
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "sample/tests.rs"]
+mod tests;

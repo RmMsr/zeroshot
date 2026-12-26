@@ -1,0 +1,655 @@
+//! One measured run of a scenario, from early refusals to the stored sample.
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::time::{Duration, Instant};
+
+use openengine_cluster_protocol::{
+    RunForceParams, RunId, RunStatus, RunStatusParams, RunTitle, SourceRevisionId, TerminalResult,
+    TokenUsage, UnixTimestampMillis,
+};
+use serde_json::json;
+
+use super::checkout::{Checkout, ResultRequest};
+use super::sample::{self, Outcome, Role, Sample, SampleFolder, SampledScenario};
+use super::scenario::{self, LoadError};
+use super::{SCENARIO_FOLDER, git};
+use crate::native_v2_cli::execution::{
+    BenchmarkSubmission, CliExecutionContext, RunEnd, another_run, prepare_benchmark,
+    wait_for_run_end,
+};
+use crate::native_v2_cli::support::{default_local_state_root, invalid};
+use crate::native_v2_cli::{
+    CliOutcome, CliRunStatus, DetachSignal, NamedRunSource, NativeV2CliBackend, NativeV2CliError,
+    PreparedRunRequest,
+};
+use crate::native_v2_local::{
+    benchmark_checkouts, capture_local_native_environment, check_lane_executables,
+    local_resolved_source, validate_workspace_state,
+};
+use crate::v2_run_ledger::RunLedgerError;
+
+/// Parent of all result branches: `zeroshot-bench/SCENARIO/SAMPLE-ID`.
+const BRANCH_ROOT: &str = "zeroshot-bench";
+const STOP_ATTEMPTS: usize = 3;
+const STOP_RETRY_DELAY: Duration = Duration::from_secs(2);
+/// The reason that the engine records for a force-stopped run.
+const FORCE_STOPPED: &str = "force_stopped";
+const CONTROLLER_LOST: &str = "controller_lost";
+
+#[derive(Clone, Debug, Eq, PartialEq, clap::Args)]
+pub struct BenchRunArgs {
+    /// Name of the scenario in .zeroshot/benchmarks, as `bench list` shows it.
+    #[arg(value_name = "SCENARIO", value_parser = scenario::parse_name)]
+    pub scenario: String,
+    /// Records the sample as part of this experiment. Without it the sample is a baseline.
+    #[arg(long, value_name = "NAME", value_parser = parse_experiment)]
+    pub experiment: Option<String>,
+    /// Label to store with the sample. Repeat for several; each key may occur once.
+    #[arg(long = "tag", value_name = "KEY=VALUE", value_parser = parse_tag)]
+    pub tags: Vec<(String, String)>,
+    /// First run the scenario once without measuring it, for example to fill caches.
+    #[arg(long)]
+    pub warmup: bool,
+}
+
+fn parse_experiment(value: &str) -> Result<String, String> {
+    if value.trim().is_empty() || value.chars().any(char::is_control) {
+        return Err("an experiment name is not empty and has no control characters".to_owned());
+    }
+    Ok(value.to_owned())
+}
+
+fn parse_tag(value: &str) -> Result<(String, String), String> {
+    match value.split_once('=') {
+        Some((key, value)) if !key.is_empty() => Ok((key.to_owned(), value.to_owned())),
+        _ => Err("a tag has the form KEY=VALUE with a key that is not empty".to_owned()),
+    }
+}
+
+impl BenchRunArgs {
+    fn unique_tags(&self) -> Result<BTreeMap<String, String>, NativeV2CliError> {
+        let mut tags = BTreeMap::new();
+        for (key, value) in &self.tags {
+            if tags.insert(key.clone(), value.clone()).is_some() {
+                return Err(invalid(&format!(
+                    "--tag {key:?} is given more than once; use each key once"
+                )));
+            }
+        }
+        Ok(tags)
+    }
+}
+
+/// The caller's interrupt signal. It arrives once and stays received.
+struct Interrupt<'a> {
+    signal: Option<Pin<Box<dyn Future<Output = ()> + Send + 'a>>>,
+}
+
+impl<'a> Interrupt<'a> {
+    fn new(signal: &'a mut impl DetachSignal) -> Self {
+        Self {
+            signal: Some(signal.wait()),
+        }
+    }
+
+    async fn wait(&mut self) {
+        if let Some(signal) = &mut self.signal {
+            signal.await;
+            self.signal = None;
+        }
+    }
+
+    /// Work that may be dropped at any point.
+    async fn or<T>(
+        &mut self,
+        work: impl Future<Output = Result<T, NativeV2CliError>>,
+    ) -> Result<T, NativeV2CliError> {
+        tokio::select! {
+            biased;
+            () = self.wait() => Err(interrupted()),
+            result = work => result,
+        }
+    }
+
+    fn check(&self) -> Result<(), NativeV2CliError> {
+        self.signal.as_ref().map(drop).ok_or_else(interrupted)
+    }
+}
+
+fn interrupted() -> NativeV2CliError {
+    NativeV2CliError::Local(
+        "interrupted before the measured run was submitted; no sample was stored".to_owned(),
+    )
+}
+
+/// Everything that is fixed before the first run starts.
+struct Benchmark {
+    root: PathBuf,
+    state_root: PathBuf,
+    checkouts: PathBuf,
+    scenario: SampledScenario,
+    request: PreparedRunRequest,
+}
+
+/// Creates the large future in a frame of its own. In the dispatcher it would take native stack from
+/// every other command.
+pub(in crate::native_v2_cli) fn run<'a, B, S, W>(
+    arguments: BenchRunArgs,
+    context: &'a CliExecutionContext<'_, B>,
+    signal: &'a mut S,
+    output: &'a mut W,
+) -> Pin<Box<dyn Future<Output = Result<CliOutcome, NativeV2CliError>> + 'a>>
+where
+    B: NativeV2CliBackend,
+    S: DetachSignal,
+    W: Write,
+{
+    Box::pin(run_benchmark(arguments, context, signal, output))
+}
+
+async fn run_benchmark<B, S, W>(
+    arguments: BenchRunArgs,
+    context: &CliExecutionContext<'_, B>,
+    signal: &mut S,
+    output: &mut W,
+) -> Result<CliOutcome, NativeV2CliError>
+where
+    B: NativeV2CliBackend,
+    S: DetachSignal,
+    W: Write,
+{
+    let tags = arguments.unique_tags()?;
+    let mut interrupt = Interrupt::new(signal);
+    let benchmark = interrupt.or(prepare(&arguments.scenario, context)).await?;
+    if arguments.warmup {
+        eprintln!("zeroshot: warm-up run, not measured");
+        benchmark.warm_up(context.backend, &mut interrupt).await?;
+    }
+    eprintln!("zeroshot: measured run");
+    let run = benchmark.perform(context.backend, &mut interrupt).await?;
+    let id = uuid::Uuid::now_v7().to_string();
+    let sample = Sample {
+        schema: sample::SCHEMA.to_owned(),
+        id,
+        scenario: benchmark.scenario.clone(),
+        started_at: run.started_at,
+        role: match arguments.experiment {
+            Some(_) => Role::Experiment,
+            None => Role::Baseline,
+        },
+        experiment: arguments.experiment,
+        tags,
+        outcome: run.end.outcome.clone(),
+        wall_time_ms: u64::try_from(run.wall_time.as_millis()).unwrap_or(u64::MAX),
+        token_usage: run.end.token_usage.clone(),
+        retries: run.end.retries,
+        run_id: run.run_id.clone(),
+        branch: None,
+        head_commit: None,
+    };
+    benchmark.conclude(run, sample, output).await?;
+    Ok(CliOutcome::Finished)
+}
+
+async fn prepare<B: NativeV2CliBackend>(
+    name: &str,
+    context: &CliExecutionContext<'_, B>,
+) -> Result<Benchmark, NativeV2CliError> {
+    let directory = super::current_directory()?;
+    let root = git::checkout_root(&directory).await?;
+    let path = root.join(SCENARIO_FOLDER).join(format!("{name}.json"));
+    if !path.exists() {
+        return Err(invalid(&format!(
+            "scenario {name} does not exist: there is no {}; `zeroshot bench list` shows the \
+             scenarios of this checkout",
+            path.display()
+        )));
+    }
+    let scenario = scenario::load(&root, &path)
+        .await
+        .map_err(|error| match error {
+            LoadError::Invalid(problem) => invalid(&format!("scenario {name}: {problem}")),
+            LoadError::Command(error) => error,
+        })?;
+    refuse_blocking_branch(&root, name).await?;
+    let state_root = default_local_state_root()?;
+    let checkouts = benchmark_checkouts(&state_root).map_err(unusable)?;
+    for folder in [&state_root, &checkouts] {
+        validate_workspace_state(&root, folder).map_err(unusable)?;
+    }
+    let digest = scenario.digest()?;
+    let submission = BenchmarkSubmission {
+        title: RunTitle::new(format!("Benchmark {name}")).map_err(unusable)?,
+        input: scenario.input.clone(),
+        graph: scenario.graph(&root),
+        runtime_plan: scenario.runtime_plan(&root),
+        profile: scenario.profile()?,
+    };
+    let mut request = prepare_benchmark(submission, context).await?;
+    let environment = capture_local_native_environment(&directory).map_err(unusable)?;
+    check_lane_executables(&request.intent.runtime, &environment, &root).map_err(unusable)?;
+    identify_source(&mut request, &root, &scenario.start_commit)?;
+    Ok(Benchmark {
+        root,
+        state_root,
+        checkouts,
+        scenario: SampledScenario {
+            name: name.to_owned(),
+            digest,
+            start_commit: scenario.start_commit,
+        },
+        request,
+    })
+}
+
+fn unusable(error: impl std::fmt::Display) -> NativeV2CliError {
+    invalid(&error.to_string())
+}
+
+/// A branch of either name occupies the path that Git needs as a folder for the result branches.
+async fn refuse_blocking_branch(root: &Path, name: &str) -> Result<(), NativeV2CliError> {
+    let candidates = [BRANCH_ROOT.to_owned(), format!("{BRANCH_ROOT}/{name}")];
+    match git::existing_branch(root, candidates).await? {
+        None => Ok(()),
+        Some(branch) => Err(invalid(&format!(
+            "branch {branch} prevents result branches named {BRANCH_ROOT}/{name}/SAMPLE-ID; \
+             rename it with `git branch -m {branch} NEW-NAME` and retry"
+        ))),
+    }
+}
+
+/// The run works in a checkout without a remote, but it is a run of the user's repository. The
+/// source, or the checkout's path when a normal run has none, selects the same Active Memory.
+fn identify_source(
+    request: &mut PreparedRunRequest,
+    root: &Path,
+    start: &SourceRevisionId,
+) -> Result<(), NativeV2CliError> {
+    let (workspace, source) = local_resolved_source(root, Path::new("git")).map_err(unusable)?;
+    match source {
+        Some(mut resolved) => {
+            resolved.revision = start.clone();
+            request.source = Some(NamedRunSource {
+                resolved,
+                dirty: false,
+            });
+        }
+        None => request.memory_identity = Some(workspace),
+    }
+    Ok(())
+}
+
+/// One run that was admitted and has ended, as far as that could be confirmed.
+struct EndedRun {
+    checkout: Checkout,
+    run_id: RunId,
+    started_at: UnixTimestampMillis,
+    wall_time: Duration,
+    end: End,
+}
+
+struct End {
+    outcome: Outcome,
+    token_usage: Option<TokenUsage>,
+    retries: Option<u64>,
+    /// Nothing can write to the checkout any more.
+    stopped: bool,
+}
+
+impl Benchmark {
+    /// The warm-up leaves no branch, patch or sample. Only an interrupt keeps the measured run
+    /// from taking place.
+    async fn warm_up<B: NativeV2CliBackend>(
+        &self,
+        backend: &B,
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<(), NativeV2CliError> {
+        let run = self.perform(backend, interrupt).await;
+        match &run {
+            Ok(run) => {
+                if let Outcome::Failed { reason } = &run.end.outcome {
+                    eprintln!(
+                        "zeroshot: warm-up run {} failed: {reason}",
+                        run.run_id.as_str()
+                    );
+                }
+                if run.end.stopped {
+                    remove(&run.checkout);
+                } else {
+                    eprintln!(
+                        "zeroshot: warm-up run {} may still be active; its checkout stays at {}",
+                        run.run_id.as_str(),
+                        run.checkout.path().display()
+                    );
+                }
+            }
+            Err(error) => eprintln!("zeroshot: warm-up run failed: {error}"),
+        }
+        interrupt.check()
+    }
+
+    /// Runs the scenario once in a checkout of its own. An error means that certainly no run was
+    /// admitted, and then the checkout is gone. A run that may exist is followed like any other.
+    async fn perform<B: NativeV2CliBackend>(
+        &self,
+        backend: &B,
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<EndedRun, NativeV2CliError> {
+        let checkout = Checkout::reserve(&self.checkouts)?;
+        let filled = checkout.fill(&self.root, &self.scenario.start_commit);
+        if let Err(error) = interrupt.or(filled).await {
+            remove(&checkout);
+            return Err(error);
+        }
+        let submitted = self.submit(&checkout, backend, interrupt).await;
+        let (run_id, started_at, clock) = match submitted {
+            Ok(submitted) => submitted,
+            Err(error) => {
+                remove(&checkout);
+                return Err(error);
+            }
+        };
+        let observed = {
+            let signal = interrupt.wait();
+            tokio::pin!(signal);
+            wait_for_run_end(backend, &run_id, signal).await
+        };
+        let mut wall_time = clock.elapsed();
+        if observed == RunEnd::Interrupted {
+            eprintln!("zeroshot: interrupted; stopping run {}", run_id.as_str());
+        }
+        let status = settle(backend, &run_id, observed).await;
+        if observed == RunEnd::Interrupted {
+            wall_time = clock.elapsed();
+        }
+        Ok(EndedRun {
+            end: End::read(backend, &run_id, status).await,
+            checkout,
+            run_id,
+            started_at,
+            wall_time,
+        })
+    }
+
+    /// An error means that certainly no run was admitted. When that is open after a failed
+    /// submission, the run counts as admitted: it may be working in the checkout.
+    async fn submit<B: NativeV2CliBackend>(
+        &self,
+        checkout: &Checkout,
+        backend: &B,
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<(RunId, UnixTimestampMillis, Instant), NativeV2CliError> {
+        let mut request = another_run(&self.request)?;
+        request.cwd = Some(checkout.path().to_path_buf());
+        let run_id = request.run_id.clone();
+        // An interrupt from here on stops an admitted run, so the submission itself must finish:
+        // dropping it could leave a run behind that nobody knows.
+        interrupt.or(std::future::ready(Ok(()))).await?;
+        let started_at = crate::native_v2_runner::current_timestamp();
+        let clock = Instant::now();
+        let submitted = backend.run_submit(None, request).await;
+        let id = run_id.as_str();
+        match submitted {
+            Ok(receipt) => {
+                let id = receipt.run_id.as_str();
+                eprintln!("zeroshot: run {id} started; follow it with `zeroshot watch {id}`");
+                Ok((receipt.run_id, started_at, clock))
+            }
+            Err(error) if is_absent(backend, &run_id).await => Err(error),
+            Err(error) => {
+                eprintln!(
+                    "zeroshot: {error}; run {id} may have started all the same, so the benchmark \
+                     waits for it; follow it with `zeroshot watch {id}`"
+                );
+                Ok((run_id, started_at, clock))
+            }
+        }
+    }
+
+    /// Collects the result, stores the sample and prints it. The checkout stays when the result
+    /// could not be collected completely, or when the run may still write to it.
+    async fn conclude(
+        &self,
+        run: EndedRun,
+        mut sample: Sample,
+        output: &mut impl Write,
+    ) -> Result<(), NativeV2CliError> {
+        let kept = |problem: String| {
+            NativeV2CliError::Local(format!(
+                "{problem}; the checkout with the files of run {} stays at {}",
+                run.run_id.as_str(),
+                run.checkout.path().display()
+            ))
+        };
+        let folder = SampleFolder::create(&self.state_root, &sample.scenario.name, &sample.id)
+            .map_err(|error| kept(error.to_string()))?;
+        let collected = if run.end.stopped {
+            let branch = format!("{BRANCH_ROOT}/{}/{}", sample.scenario.name, sample.id);
+            let message = format!(
+                "Benchmark {} sample {}\n\nFinal files of run {}.",
+                sample.scenario.name,
+                sample.id,
+                run.run_id.as_str()
+            );
+            let request = ResultRequest {
+                repository: &self.root,
+                start: &self.scenario.start_commit,
+                branch: &branch,
+                message: &message,
+                patch: &folder.patch(),
+            };
+            run.checkout
+                .collect(request)
+                .await
+                .map(|head| (branch.clone(), head))
+                .map_err(|error| error.to_string())
+        } else {
+            Err(format!(
+                "could not confirm that the run has stopped; stop it with `zeroshot force-stop {}`",
+                run.run_id.as_str()
+            ))
+        };
+        if let Ok((branch, head)) = &collected {
+            sample.branch = Some(branch.clone());
+            sample.head_commit = Some(head.clone());
+        }
+        folder
+            .store(&sample)
+            .map_err(|error| kept(error.to_string()))?;
+        if collected.is_ok() {
+            remove(&run.checkout);
+        }
+        serde_json::to_writer(
+            &mut *output,
+            &json!({ "path": folder.path(), "sample": sample }),
+        )?;
+        writeln!(output)?;
+        output.flush()?;
+        collected.map(drop).map_err(|problem| {
+            kept(format!(
+                "stored sample {} without its result: {problem}",
+                sample.id
+            ))
+        })
+    }
+}
+
+fn remove(checkout: &Checkout) {
+    if let Err(error) = checkout.remove() {
+        eprintln!(
+            "zeroshot: could not remove the checkout {}: {error}; delete this folder yourself",
+            checkout.path().display()
+        );
+    }
+}
+
+/// Whether it is certain that a failed submission left no run behind. A status that cannot be read
+/// proves nothing, and neither does a missing run while a controller may still admit it.
+async fn is_absent<B: NativeV2CliBackend>(backend: &B, run_id: &RunId) -> bool {
+    if !is_unrecorded(backend, run_id).await {
+        return false;
+    }
+    match backend.local_run_released(run_id).await {
+        // The controller may have admitted the run before it exited.
+        Ok(true) => is_unrecorded(backend, run_id).await,
+        Ok(false) => false,
+        // The storage of the run is already removed.
+        Err(error) => is_not_found(&error),
+    }
+}
+
+async fn is_unrecorded<B: NativeV2CliBackend>(backend: &B, run_id: &RunId) -> bool {
+    let status = RunStatusParams::new(run_id.clone());
+    matches!(backend.run_status(None, status).await, Err(error) if is_not_found(&error))
+}
+
+fn is_not_found(error: &NativeV2CliError) -> bool {
+    matches!(
+        error,
+        NativeV2CliError::RunNotFound { .. }
+            | NativeV2CliError::Ledger(RunLedgerError::RunNotFound)
+    )
+}
+
+/// How a run ended: its last known status, and why this command had to stop it, if that is known.
+struct Settled {
+    status: Option<RunStatus>,
+    cause: Option<&'static str>,
+}
+
+impl Settled {
+    /// The cause explains only a failure that stopping the run itself has recorded. A run that
+    /// ended before the stop took effect keeps its own result.
+    fn reason<'a>(&self, recorded: &'a str) -> &'a str {
+        match (self.cause, recorded) {
+            (Some(cause), FORCE_STOPPED) => cause,
+            // Stopping a run without a controller first records that the controller is gone.
+            (Some(CONTROLLER_LOST), "runtime_lost") => CONTROLLER_LOST,
+            _ => recorded,
+        }
+    }
+}
+
+/// Brings the run to a durable end. A run that is suspended, abandoned by its controller or
+/// interrupted never gets there by itself.
+async fn settle<B: NativeV2CliBackend>(backend: &B, run_id: &RunId, observed: RunEnd) -> Settled {
+    let status = last_status(backend, run_id, observed).await;
+    let cause = match &status {
+        Some(RunStatus::Finished { .. }) => {
+            return Settled {
+                status,
+                cause: None,
+            };
+        }
+        Some(RunStatus::Suspended { .. }) => Some("suspended"),
+        _ if observed == RunEnd::ControllerLost => Some(CONTROLLER_LOST),
+        _ => None,
+    };
+    Settled {
+        status: force_stop(backend, run_id).await.or(status),
+        cause,
+    }
+}
+
+/// Reads the status again when that fails, and when it does not show an end that was observed.
+async fn last_status<B: NativeV2CliBackend>(
+    backend: &B,
+    run_id: &RunId,
+    observed: RunEnd,
+) -> Option<RunStatus> {
+    let mut last = None;
+    for attempt in 1..=STOP_ATTEMPTS {
+        if attempt > 1 {
+            tokio::time::sleep(STOP_RETRY_DELAY).await;
+        }
+        let params = RunStatusParams::new(run_id.clone());
+        let Ok(result) = backend.run_status(None, params).await else {
+            continue;
+        };
+        last = target_status(result.status);
+        let ended = matches!(
+            last,
+            Some(RunStatus::Finished { .. } | RunStatus::Suspended { .. })
+        );
+        if ended || observed != RunEnd::Recorded {
+            break;
+        }
+    }
+    last
+}
+
+async fn force_stop<B: NativeV2CliBackend>(backend: &B, run_id: &RunId) -> Option<RunStatus> {
+    let mut problem = String::new();
+    for attempt in 1..=STOP_ATTEMPTS {
+        if attempt > 1 {
+            tokio::time::sleep(STOP_RETRY_DELAY).await;
+        }
+        let params = RunForceParams::new(run_id.clone());
+        match backend.run_force(None, params).await {
+            Ok(result) => {
+                let status = target_status(result.status);
+                if matches!(status, Some(RunStatus::Finished { .. })) {
+                    return status;
+                }
+                problem = "it has not finished yet".to_owned();
+            }
+            Err(error) => problem = error.to_string(),
+        }
+    }
+    eprintln!(
+        "zeroshot: could not stop run {}: {problem}",
+        run_id.as_str()
+    );
+    None
+}
+
+fn target_status(status: CliRunStatus) -> Option<RunStatus> {
+    match status {
+        CliRunStatus::Target(status) => Some(status),
+        _ => None,
+    }
+}
+
+impl End {
+    async fn read<B: NativeV2CliBackend>(backend: &B, run_id: &RunId, settled: Settled) -> Self {
+        let Some(RunStatus::Finished {
+            terminal_result,
+            metadata,
+        }) = &settled.status
+        else {
+            let token_usage = match settled.status {
+                Some(RunStatus::Suspended { metadata, .. }) => metadata.token_usage,
+                _ => None,
+            };
+            return Self {
+                outcome: Outcome::Failed {
+                    reason: settled.cause.unwrap_or("stop_unconfirmed").to_owned(),
+                },
+                token_usage,
+                retries: None,
+                stopped: false,
+            };
+        };
+        let outcome = match terminal_result {
+            TerminalResult::Failed { reason, .. } => Outcome::Failed {
+                reason: settled.reason(reason.as_str()).to_owned(),
+            },
+            TerminalResult::Succeeded { .. } => Outcome::Succeeded {},
+        };
+        // The end is durable moments before the controller exits. The ledger is complete and the
+        // files are final only then.
+        let stopped = backend.local_run_released(run_id).await.unwrap_or(false);
+        Self {
+            outcome,
+            token_usage: metadata.token_usage.clone(),
+            retries: backend.local_run_retries(run_id).await.ok().flatten(),
+            stopped,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "run/tests.rs"]
+mod tests;

@@ -381,6 +381,7 @@ async fn native_candidate_runs_a_decision_without_starting_a_harness() {
     let memory_path = state.path().join("memory.sqlite");
     let memory = crate::active_memory::runtime::PreparedActiveMemory::prepare(
         crate::active_memory::runtime::MemoryPreparation {
+            identity: None,
             admitted: &admitted,
             workspace: directory.path(),
             storage: Some(&memory_path),
