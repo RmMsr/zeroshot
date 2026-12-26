@@ -1,15 +1,15 @@
 ---
-started_at:        # ISO UTC timestamp of started work
-updated_at:        # ISO UTC timestamp of last action
-issue_url:         # Optional link to a source issue
-requested_reviews: # full, code-quality, end-to-end or none; empty takes the configured default
-merge_url:         # Optional link to the delivery's merge request / pull request
-runner_type:       # Runner type (e.g. zeroshot)
-runner_instance:   # Optional runner-internal identifier (never a plain host name)
-runner_reference:  # Unique identifier inside the runner
-runner_attempts:   # How often the change was handed to a runner
-runner_seconds:    # Sum of duration the runners worked from start to finish
-runner_stats:      # Runner and version, token usage in total and per attempt
+started_at: 2026-12-25T22:16:36Z
+updated_at: 2026-12-26T09:52:40Z
+issue_url:
+requested_reviews:
+merge_url:
+runner_type: zeroshot
+runner_instance:
+runner_reference: zeroshot:01a2b14b-9892-7872-993c-68a0e95e1bbc
+runner_attempts: 3
+runner_seconds: 41740
+runner_stats:
 ---
 `zeroshot bench run` runs a scenario and stores a sample (2/7)
 
@@ -24,3 +24,9 @@ A scenario can be described but not measured yet. See the Benchmarking flow and 
 - Without options the sample has the role baseline. `--experiment "NAME"` makes it an experiment sample with that name. `--tag KEY=VALUE` can be repeated.
 - `--warmup` runs the scenario once before the measured run and discards that result. It is off by default.
 - Tests cover a succeeded run, a failed run and unchanged Active Memory.
+
+<!-- intent-factory:runner-feedback -->
+## Runner feedback
+
+- Drift between the docs (review finding F54, optional, still open): the benchmark guide says one sample says little and advises several runs, while the Solution Intent Record says a single sample must already be useful and repetition is never required.
+- Unexpected errors: 6 engine and 9 native_v2_cli_local steering and authority tests fail when run inside a Zeroshot node, because the CLI refuses `steer` there. Commit 3e74d36f records the same failures on the target revision. They need a rerun outside a run.
