@@ -11,10 +11,13 @@ use crate::native_v2_capsule::{
     provider_json_lines::{ProviderJsonLine, ProviderJsonLines, parse_provider_json},
     provider_process::{
         text::ProviderText, turn::ProviderTranscript, ProviderProcessFailure,
-        ProviderProcessFailureKind,
+        ProviderProcessFailureKind, StatedCost, stated_cost,
     },
 };
+use std::time::Duration;
+
 use serde_json::Value;
+use tokio::time::Instant;
 
 use openengine_cluster_protocol::TokenCount;
 
@@ -44,6 +47,10 @@ pub(crate) struct PiTranscript {
     current_usage: Option<TokenUsageDelta>,
     /// Malformed counts or overflow make the turn total permanently incomplete.
     usage_invalid: bool,
+    /// Sum of the costs Pi states on the assistant messages that have ended.
+    cost: StatedCost,
+    /// An assistant message has started and not ended, so its cost is not stated yet.
+    message_open: bool,
     output: ProviderText,
     tools: ToolActivity,
     /// Receives the text of each user message Pi puts into the conversation: the prompt, and
@@ -60,6 +67,8 @@ impl PiTranscript {
             usage: None,
             current_usage: None,
             usage_invalid: false,
+            cost: StatedCost::default(),
+            message_open: false,
             output: ProviderText::new(&redactions),
             tools: ToolActivity::default(),
             user_messages: None,
@@ -99,6 +108,14 @@ impl ProviderTranscript for PiTranscript {
             (Some(total), None) => Some(total),
             (None, current) => current,
         }
+    }
+
+    fn tool_time(&self, ended: Instant) -> Option<Duration> {
+        self.tools.time(ended)
+    }
+
+    fn cost_nano_usd(&self) -> Option<u64> {
+        self.cost.total().filter(|_| !self.message_open)
     }
 
     /// True only when the provider reported a usable answer. A failed or aborted model response is
@@ -184,6 +201,7 @@ impl PiTranscript {
         for record in records {
             let ProviderJsonLine::Record(bytes) = record else {
                 // Drop the oversized record; a later valid terminal message can still settle the turn.
+                self.tools.lose_record();
                 continue;
             };
             if bytes.iter().all(u8::is_ascii_whitespace) {
@@ -219,8 +237,11 @@ impl PiTranscript {
                 // normally commits it already; this also covers a stream that omitted one.
                 if role == Some("assistant") {
                     self.commit_usage();
+                    if std::mem::replace(&mut self.message_open, true) {
+                        self.cost.add(None);
+                    }
                     // Pi may reuse native tool IDs in a later model step.
-                    self.tools = ToolActivity::default();
+                    self.tools.forget_ids();
                     // The last assistant message is the node's answer, so a message that starts
                     // after one already settled must not leave that earlier text in place.
                     self.terminal = None;
@@ -307,6 +328,8 @@ impl PiTranscript {
         // any streaming value with it before committing the message to the turn total.
         self.record_usage(message.get("usage"));
         self.commit_usage();
+        self.cost.add(message.get("usage").and_then(message_cost));
+        self.message_open = false;
         match message.get("stopReason").and_then(Value::as_str) {
             // An error or aborted stop reason means the turn produced no usable answer, even
             // though Pi exits successfully and reports it only in the event stream.
@@ -393,6 +416,13 @@ fn parse_usage(value: &Value) -> Option<TokenUsageDelta> {
         cache_read_input_tokens: optional("cacheRead")?,
         cache_creation_input_tokens: optional("cacheWrite")?,
     })
+}
+
+/// The cost of one model request in US dollars. Pi sets it from its own price list, or to zero for
+/// a model without a price. See earendil-works/pi at 4a080252f06caf63a525d7873c5d94d3c23887e0:
+/// packages/ai/src/types.ts (`Usage.cost.total`) and packages/ai/src/models.ts (`calculateCost`).
+fn message_cost(usage: &Value) -> Option<u64> {
+    stated_cost(usage.pointer("/cost/total"), parse_usage(usage))
 }
 
 /// Live assistant text of one message, concatenated in content order.

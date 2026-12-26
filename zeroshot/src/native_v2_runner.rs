@@ -21,7 +21,7 @@ use crate::execution::SessionScope;
 use crate::full_v1_reducer::{ExecutionId, NodeInstanceId};
 use crate::native_v2_contract::{
     AdmittedRun, EnvironmentVariableName, ExecutionRef, NodeCompletion, NodeInvocation,
-    NodeRuntimeBinding, TokenUsageDelta,
+    InvocationMeasurement, NodeRuntimeBinding, TokenUsageDelta,
 };
 
 const LIVE_OUTPUT_CAPACITY: usize = 256;
@@ -138,6 +138,8 @@ pub enum DurableNodeEvent {
         timestamp: UnixTimestampMillis,
     },
     TokenUsage(Option<TokenUsageDelta>),
+    /// One harness invocation has ended. `None` means that its measurement was lost.
+    InvocationMeasured(Option<InvocationMeasurement>),
     DeliveryState(crate::native_v2_contract::DeliveryCheckpoint),
 }
 
@@ -461,6 +463,18 @@ impl DriverControl {
                 self.cancellation.clone(),
             )
             .await
+    }
+
+    /// Records the end of one harness invocation, also after cancellation. This is observation
+    /// only: a measurement that cannot be queued becomes a `None` event and never fails the node.
+    pub async fn record_invocation(&self, measurement: Option<InvocationMeasurement>) {
+        let _ = self
+            .durable_output
+            .send_terminal(
+                DurableNodeEvent::InvocationMeasured(measurement),
+                self.cancellation.clone(),
+            )
+            .await;
     }
 
     async fn send_durable(&self, event: DurableNodeEvent) -> Result<(), NodeRunnerError> {

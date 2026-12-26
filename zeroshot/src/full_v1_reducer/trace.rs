@@ -38,7 +38,7 @@ pub struct TracedReduction {
     pub trace: Vec<StructuralTrace>,
     pub(crate) evaluations: usize,
     /// Set for [`Observation::LoopRounds`] only.
-    pub(super) loop_retries: u64,
+    pub(super) loop_retries: BTreeMap<NodeName, LoopRounds>,
 }
 
 #[derive(Default)]

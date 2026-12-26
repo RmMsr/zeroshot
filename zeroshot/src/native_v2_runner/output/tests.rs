@@ -177,7 +177,7 @@ async fn diagnostic_overflow_is_explicit_without_marking_token_usage_incomplete(
 }
 
 #[tokio::test]
-async fn usage_and_diagnostic_overflow_each_keep_their_own_marker() {
+async fn usage_measurement_and_diagnostic_overflow_each_keep_their_own_marker() {
     let (sender, mut output) = durable_event_channel_with_capacity(1);
     sender
         .terminal_overflow
@@ -187,8 +187,16 @@ async fn usage_and_diagnostic_overflow_each_keep_their_own_marker() {
         .terminal_overflow
         .diagnostics
         .store(true, Ordering::Release);
+    sender
+        .terminal_overflow
+        .measurement
+        .store(true, Ordering::Release);
     drop(sender);
     assert_eq!(output.recv().await, Ok(DurableNodeEvent::TokenUsage(None)));
+    assert_eq!(
+        output.recv().await,
+        Ok(DurableNodeEvent::InvocationMeasured(None))
+    );
     let DurableNodeEvent::Output { output: marker, .. } =
         output.recv().await.expect("diagnostic marker")
     else {

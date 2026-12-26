@@ -115,6 +115,34 @@ async fn cancellation_does_not_discard_reported_token_usage() {
 }
 
 #[tokio::test]
+async fn an_invocation_measurement_survives_cancellation_and_overflow() {
+    let measured = crate::native_v2_contract::InvocationMeasurement {
+        duration_ms: 25,
+        tool_ms: Some(5),
+        cost_nano_usd: None,
+    };
+    let (control, mut durable) = saturated_cancelled_control().await;
+    control.record_invocation(Some(measured)).await;
+    for _ in 1..CANCELLED_TERMINAL_CAPACITY {
+        control.record_token_usage(None).await.assert_value();
+    }
+    // There is no room left, which must not block or fail the node.
+    let recorded = control.record_invocation(Some(measured));
+    tokio::time::timeout(Duration::from_millis(100), recorded)
+        .await
+        .assert_value();
+    drop(control);
+
+    let mut measurements = Vec::new();
+    while let Ok(event) = durable.recv().await {
+        if let DurableNodeEvent::InvocationMeasured(measurement) = event {
+            measurements.push(measurement);
+        }
+    }
+    assert_eq!(measurements, [Some(measured), None]);
+}
+
+#[tokio::test]
 async fn cancelled_terminal_queue_accepts_its_wide_capacity_without_blocking() {
     let (control, mut durable) = saturated_cancelled_control().await;
 

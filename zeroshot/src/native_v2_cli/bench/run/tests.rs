@@ -142,6 +142,13 @@ impl NativeV2CliBackend for ScriptedBackend {
         unavailable()
     }
 
+    async fn local_run_breakdown(
+        &self,
+        _: &RunId,
+    ) -> Result<Option<RunBreakdown>, NativeV2CliError> {
+        unavailable()
+    }
+
     /// Fails always. From here on nothing but the clock is awaited, so waiting takes no time.
     async fn run_submit(
         &self,
@@ -442,6 +449,8 @@ async fn a_run_that_was_admitted_despite_the_error_is_measured() {
 
         assert_eq!(run.end.outcome, Outcome::Succeeded {});
         assert!(run.end.stopped);
+        // A breakdown that cannot be read costs the run nothing else.
+        assert_eq!(run.end.breakdown, None);
         assert_eq!(prepared.checkouts(), 1);
         tokio::time::resume();
     }

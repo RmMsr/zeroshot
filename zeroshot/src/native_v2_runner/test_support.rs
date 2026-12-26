@@ -21,7 +21,9 @@ impl DurableOutput {
         loop {
             match self.recv().await? {
                 DurableNodeEvent::Output { output, .. } => return Ok(output),
-                DurableNodeEvent::TokenUsage(_) | DurableNodeEvent::DeliveryState(_) => {}
+                DurableNodeEvent::TokenUsage(_)
+                | DurableNodeEvent::InvocationMeasured(_)
+                | DurableNodeEvent::DeliveryState(_) => {}
             }
         }
     }
@@ -31,7 +33,9 @@ impl DurableOutput {
     ) -> Result<Option<TokenUsageDelta>, AttachReceiveError> {
         loop {
             match self.recv().await? {
-                DurableNodeEvent::Output { .. } | DurableNodeEvent::DeliveryState(_) => {}
+                DurableNodeEvent::Output { .. }
+                | DurableNodeEvent::InvocationMeasured(_)
+                | DurableNodeEvent::DeliveryState(_) => {}
                 DurableNodeEvent::TokenUsage(usage) => return Ok(usage),
             }
         }

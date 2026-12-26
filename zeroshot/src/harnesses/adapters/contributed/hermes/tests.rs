@@ -7,6 +7,7 @@ use serde_json::json;
 
 use super::*;
 use crate::native_v2_candidate::test_support::TestDirectory;
+use crate::native_v2_runner::DurableNodeEvent;
 use crate::native_v2_runner::test_support::control;
 
 mod command_tests;
@@ -121,6 +122,31 @@ async fn native_uncached_input_is_preserved_with_both_cache_buckets() {
     assert_eq!(usage.output_tokens.get(), 3);
     assert_eq!(usage.cache_read_input_tokens.assert_value().get(), 5);
     assert_eq!(usage.cache_creation_input_tokens.assert_value().get(), 7);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn every_runtime_is_measured_once_without_a_tool_time_or_cost() {
+    for clean in [true, false] {
+        let directory = TestDirectory::new("hermes-measurement");
+        let adapter = adapter(&directory, &fixture("{\"response\":null}", clean));
+        let (_cancel, control, mut durable) = control();
+        let drain = async {
+            let mut measurements = Vec::new();
+            while let Ok(event) = durable.recv().await {
+                if let DurableNodeEvent::InvocationMeasured(measurement) = event {
+                    measurements.push(measurement.assert_value());
+                }
+            }
+            measurements
+        };
+        let (outcome, measurements) = tokio::join!(adapter.run(invocation(&[]), control), drain);
+        assert_eq!(outcome.is_ok(), clean);
+        assert_eq!(measurements.len(), 1);
+        assert!(measurements[0].duration_ms > 0);
+        assert_eq!(measurements[0].tool_ms, None);
+        assert_eq!(measurements[0].cost_nano_usd, None);
+    }
 }
 
 #[cfg(unix)]

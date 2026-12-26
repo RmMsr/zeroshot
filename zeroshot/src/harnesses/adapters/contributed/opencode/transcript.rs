@@ -12,7 +12,7 @@ use crate::native_v2_capsule::provider_process::text::ProviderText;
 use crate::native_v2_capsule::provider_process::turn::ProviderTranscript;
 use crate::native_v2_capsule::provider_process::{
     ProviderAttempt, ProviderEmission, ProviderProcessFailure, ProviderProcessFailureKind,
-    ProviderResult, ProviderTurnFailure,
+    ProviderResult, ProviderTurnFailure, StatedCost, stated_cost,
 };
 use crate::native_v2_contract::TokenUsageDelta;
 use crate::native_v2_runner::{LiveOutputStream, NodeRunnerError};
@@ -33,6 +33,7 @@ pub(super) struct OpenCodeTranscript {
     seen: BTreeSet<String>,
     usage: Option<TokenUsageDelta>,
     usage_invalid: bool,
+    cost: StatedCost,
 }
 
 impl OpenCodeTranscript {
@@ -50,6 +51,7 @@ impl OpenCodeTranscript {
             seen: BTreeSet::new(),
             usage: None,
             usage_invalid: false,
+            cost: StatedCost::default(),
         }
     }
 
@@ -128,6 +130,7 @@ impl OpenCodeTranscript {
 
     fn accept_finish(&mut self, part: &Value, emissions: &mut Vec<ProviderEmission>) {
         self.record_usage(part.get("tokens"));
+        self.cost.add(step_cost(part));
         let reason = part.get("reason").and_then(Value::as_str);
         self.complete = matches!(reason, Some("stop" | "end-turn"));
         self.output.boundary(emissions);
@@ -236,6 +239,14 @@ fn usage(value: &Value) -> Option<TokenUsageDelta> {
     })
 }
 
+// A step carries the cost its endpoint reported or else OpenCode's own price, and zero without
+// either: `record` in packages/core/src/session/usage.ts and `reconcile` in
+// packages/cli/src/run/noninteractive.ts.
+// https://github.com/anomalyco/opencode/tree/44aed4fd144611879046ae923c25541f913780ad
+fn step_cost(part: &Value) -> Option<u64> {
+    stated_cost(part.get("cost"), part.get("tokens").and_then(usage))
+}
+
 fn optional_token(value: Option<&Value>) -> Option<Option<TokenCount>> {
     match value {
         Some(value) => token(value).map(Some),
@@ -243,6 +254,9 @@ fn optional_token(value: Option<&Value>) -> Option<Option<TokenCount>> {
     }
 }
 
+// Tool time stays unknown. `opencode run` writes a tool part only after the call has finished, and
+// its `state.time.start` is the moment the model began to write the tool input, not the start of
+// the call: packages/cli/src/run/noninteractive.ts at the revision above.
 impl ProviderTranscript for OpenCodeTranscript {
     fn push(&mut self, bytes: &[u8]) -> Vec<ProviderEmission> {
         let records = self.lines.push(bytes);
@@ -264,6 +278,12 @@ impl ProviderTranscript for OpenCodeTranscript {
         } else {
             self.usage
         }
+    }
+
+    fn cost_nano_usd(&self) -> Option<u64> {
+        (!self.usage_invalid && !self.step_open)
+            .then(|| self.cost.total())
+            .flatten()
     }
 
     fn is_success(&self) -> bool {

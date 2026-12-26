@@ -314,6 +314,30 @@ fn add_optional_tokens(
     }
 }
 
+/// Measurement of exactly one harness invocation: a harness process, or the turns that one process
+/// serves. A correction or restart in a new process is an invocation of its own.
+///
+/// The time of an execution splits into three parts:
+/// - Tool time: at least one tool call of an invocation is running. Parallel and nested calls count
+///   once.
+/// - Agent time: the rest of the invocation. It includes waiting for the model and the provider's
+///   own retries.
+/// - Waiting time: no harness invocation runs.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct InvocationMeasurement {
+    pub duration_ms: u64,
+    /// `None` when any tool call could not be timed. Zero means that no tool ran.
+    pub tool_ms: Option<u64>,
+    /// US dollars as stated by the harness, in billionths so that sums stay exact. `None` when the
+    /// harness stated no cost for all of the invocation; it is never computed from tokens.
+    pub cost_nano_usd: Option<u64>,
+}
+
+pub(crate) fn whole_milliseconds(duration: std::time::Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
 pub(crate) fn parse_token_usage_delta(
     value: Option<&Value>,
     cache_read_key: Option<&str>,

@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 
 use crate::v2_run_ledger::{cursor_sequence, initial_cursor, RunLedger, RunLedgerError, RunSnapshot};
 
+pub(crate) mod breakdown;
 mod contract;
 pub(crate) mod control;
 #[cfg(test)]
@@ -14,7 +15,6 @@ pub(crate) mod control;
 pub(crate) mod legacy_v1_definition;
 pub mod parts;
 pub mod public;
-pub(crate) mod retries;
 pub(crate) mod status;
 pub mod timeline;
 mod wire;
@@ -359,7 +359,7 @@ fn project_event(event: &mut Value) {
         Some("primary_graph_completed") => {
             stringify_identifiers(event, &["delivery_execution"]);
         }
-        Some("safe_log" | "token_usage_observed") => {
+        Some("safe_log" | "token_usage_observed" | "invocation_measured") => {
             stringify_identifiers(event, &["execution"]);
         }
         _ => {}

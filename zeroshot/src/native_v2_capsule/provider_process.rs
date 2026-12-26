@@ -64,12 +64,14 @@ pub(crate) use configuration::{
 };
 mod contained;
 mod filesystem;
+mod measurement;
 mod provider_file;
 #[cfg(feature = "contributed-harnesses")]
 pub(crate) use provider_file::ProviderFile;
 pub(crate) use provider_file::{write_provider_file, write_provider_file_below};
 
 pub(crate) use contained::ProviderProcess;
+pub(crate) use measurement::{InvocationClock, StatedCost, stated_cost};
 pub(crate) use filesystem::{
     ProviderExecution, ProviderExecutionFiles, ProviderFilesystemConfig, copy_workspace_entry,
     copy_workspace_entry_until_stopped, copy_workspace_entry_with_options, WorkspaceCopyOptions,
@@ -251,11 +253,13 @@ pub(crate) async fn open_provider_process_with_cancellation(
     cancellation: crate::execution::driver::DriverCancellation,
 ) -> Result<Result<ProviderProcess, ProcessRunnerError>, NodeRunnerError> {
     files.begin_process();
+    let clock = InvocationClock::start();
     match files.runner.open(command, cancellation).await {
-        Ok(process) => Ok(Ok(ProviderProcess::new(process, files))),
+        Ok(process) => Ok(Ok(ProviderProcess::new(process, files, clock))),
         Err(error) => {
             if error.launch_evidence() == ProcessLaunchEvidence::MayHaveStarted {
                 let _ = control.record_token_usage(None).await;
+                control.record_invocation(None).await;
                 return Err(NodeRunnerError::CleanupUnconfirmed);
             } else {
                 files.process_reaped();

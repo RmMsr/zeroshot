@@ -713,9 +713,21 @@ async fn schema_permissions_usage_and_resume_preserve_the_session() {
         .iter()
         .filter_map(|event| match event {
             DurableNodeEvent::Output { output, .. } => Some(output.text.as_str()),
-            DurableNodeEvent::TokenUsage(_) | DurableNodeEvent::DeliveryState(_) => None,
+            DurableNodeEvent::TokenUsage(_)
+            | DurableNodeEvent::InvocationMeasured(_)
+            | DurableNodeEvent::DeliveryState(_) => None,
         })
         .collect::<Vec<_>>();
+    let measurements: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            DurableNodeEvent::InvocationMeasured(measurement) => Some(measurement.assert_value()),
+            _ => None,
+        })
+        .collect();
+    // One for the process, although usage is recorded for each model call.
+    assert_eq!(measurements.len(), 1);
+    assert_eq!(measurements[0].cost_nano_usd, None);
     assert!(
         logs.iter()
             .any(|message| message.starts_with("Copilot tool call: contract-check"))
@@ -1274,6 +1286,10 @@ async fn cancellation_during_cleanup_preserves_an_already_received_provider_erro
         "{error:?}"
     );
     assert!(!format!("{events:?} {error}").contains("gho_fake-secret"));
+    let (measurements, events): (Vec<_>, Vec<_>) = events
+        .into_iter()
+        .partition(|event| matches!(event, DurableNodeEvent::InvocationMeasured(Some(_))));
+    assert_eq!(measurements.len(), 1);
     assert_eq!(
         events.len(),
         1027,

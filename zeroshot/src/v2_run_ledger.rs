@@ -20,7 +20,9 @@ use serde_json::Value;
 use thiserror::Error;
 
 use crate::full_v1_reducer::{ExecutionId, ExecutionVoidReason, StructuralOccurrence};
-use crate::native_v2_contract::{AdmittedRun, ExecutionRef, NodeCompletion, TokenUsageDelta};
+use crate::native_v2_contract::{
+    AdmittedRun, ExecutionRef, InvocationMeasurement, NodeCompletion, TokenUsageDelta,
+};
 
 #[path = "v2_run_ledger/fake.rs"]
 pub mod fake;
@@ -33,6 +35,7 @@ mod storage_failure;
 
 pub use storage_failure::SqliteStorageError;
 
+pub(crate) use state::add_usage;
 pub use state::merge_usage;
 pub(crate) use state::validate_admitted_run;
 pub(crate) use state::{
@@ -432,6 +435,12 @@ pub enum RunEvent {
     TokenUsageObserved {
         execution: ExecutionId,
         usage: Option<TokenUsageDelta>,
+    },
+    /// One harness invocation of an execution has ended. A null measurement was lost, so the split
+    /// of the execution's time is unknown. Ledgers from before this event have none.
+    InvocationMeasured {
+        execution: ExecutionId,
+        measurement: Option<InvocationMeasurement>,
     },
     /// Provider usage from a run-global agent, outside reducer execution history.
     RunTokenUsageObserved {

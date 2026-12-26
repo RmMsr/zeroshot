@@ -20,7 +20,7 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use crate::execution::process::{
     CONTAINED_PROCESS_CLEANUP_BUDGET, HostedProcessPool, HostedProcessScope,
 };
-use crate::native_v2_contract::{ExecutionRef, NodeCompletion, TokenUsageDelta};
+use crate::native_v2_contract::{ExecutionRef, InvocationMeasurement, NodeCompletion, TokenUsageDelta};
 use crate::native_v2_runner::{
     DURABLE_OUTPUT_CAPACITY, DurableNodeEvent, LiveOutput, LiveOutputStream, NodeHandle,
     NodeRunRequest, NodeRunner, NodeRunnerError, RemoteNodeHandleBridge, remote_node_handle,
@@ -156,6 +156,9 @@ pub enum CapsuleNodeEvent {
     },
     TokenUsage {
         usage: Option<TokenUsageDelta>,
+    },
+    InvocationMeasured {
+        measurement: Option<InvocationMeasurement>,
     },
     Completed {
         completion: NodeCompletion,

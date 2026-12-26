@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use openengine_cluster_protocol::{RunId, TokenCount};
 use tokio::sync::{Notify, mpsc, oneshot};
 
-use super::request;
+use super::{measurement, request};
 use super::super::*;
 use crate::native_v2_contract::TokenUsageDelta;
 use crate::native_v2_runner::{
@@ -48,6 +48,9 @@ impl NodeRunner for SaturatingRunner {
                 }))
                 .await
                 .assert_value();
+            for measurement in [Some(measurement()), None] {
+                bridge.record_invocation(measurement).await.assert_value();
+            }
             cleaned.store(true, Ordering::SeqCst);
             bridge.finish(Err(NodeRunnerError::Cancelled));
         });
@@ -78,12 +81,14 @@ async fn full_capsule_queue_cancels_cleanly_and_retains_usage() {
 
     let mut outputs = 0;
     let mut usage = None;
+    let mut measured = Vec::new();
     let mut failed = false;
     let mut unexpected = Vec::new();
     while let Some(event) = stream.recv().await {
         match event {
             CapsuleNodeEvent::Output { .. } => outputs += 1,
             CapsuleNodeEvent::TokenUsage { usage: observed } => usage = observed,
+            CapsuleNodeEvent::InvocationMeasured { measurement } => measured.push(measurement),
             CapsuleNodeEvent::Failed {
                 failure: CapsuleNodeFailure::Cancelled,
             } => failed = true,
@@ -92,6 +97,8 @@ async fn full_capsule_queue_cancels_cleanly_and_retains_usage() {
     }
     assert_eq!(outputs, DURABLE_OUTPUT_CAPACITY);
     assert_eq!(usage.assert_value().input_tokens.get(), 21);
+    // The lost part stays unknown beside the known one.
+    assert_eq!(measured, [Some(measurement()), None]);
     assert!(failed);
     assert!(unexpected.is_empty(), "unexpected events: {unexpected:?}");
 }
@@ -184,6 +191,11 @@ impl SaturatingChannel {
             };
             let _ = events
                 .send(CapsuleNodeEvent::TokenUsage { usage: Some(usage) })
+                .await;
+            let _ = events
+                .send(CapsuleNodeEvent::InvocationMeasured {
+                    measurement: Some(measurement()),
+                })
                 .await;
             let _ = events
                 .send(CapsuleNodeEvent::Failed {
@@ -306,18 +318,22 @@ async fn saturated_remote_cancel_is_forwarded_once_and_preserves_usage() {
     );
     assert_eq!(channel.cancel_calls.load(Ordering::SeqCst), 1);
 
-    let mut usage = None;
+    let (mut usage, mut measured) = (None, None);
     while let Ok(event) = durable.recv().await {
-        if let DurableNodeEvent::TokenUsage(observed) = event {
-            usage = observed;
+        match event {
+            DurableNodeEvent::TokenUsage(observed) => usage = observed,
+            DurableNodeEvent::InvocationMeasured(observed) => measured = observed,
+            _ => {}
         }
     }
     assert_eq!(usage.assert_value().input_tokens.get(), 1);
+    assert_eq!(measured, Some(measurement()));
 }
 
 async fn assert_ordered_cancelled_output(mut durable: DurableOutput) {
     let mut outputs = 0;
     let mut usage = None;
+    let mut measured = None;
     while let Ok(event) = durable.recv().await {
         match event {
             DurableNodeEvent::Output { output, .. } => {
@@ -330,10 +346,15 @@ async fn assert_ordered_cancelled_output(mut durable: DurableOutput) {
                 assert!(usage.is_none(), "terminal usage was duplicated");
                 usage = observed;
             }
+            DurableNodeEvent::InvocationMeasured(observed) => {
+                assert!(measured.is_none(), "terminal measurement was duplicated");
+                measured = observed;
+            }
         }
     }
     assert_eq!(outputs, DURABLE_OUTPUT_CAPACITY);
     assert_eq!(usage.assert_value().input_tokens.get(), 1);
+    assert_eq!(measured, Some(measurement()));
 }
 
 #[tokio::test]

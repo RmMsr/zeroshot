@@ -520,6 +520,10 @@ async fn openrouter_script_observes_exact_configuration_environment_output_and_a
             "cacheCreationInputTokens": 3
         })
     );
+    assert!(matches!(
+        attach.recv().await,
+        Ok(crate::native_v2_runner::DurableNodeEvent::InvocationMeasured(Some(_)))
+    ));
     assert_eq!(attach.recv().await, Err(AttachReceiveError::Closed));
 
     let capture = fs::read_to_string(capture).assert_value();

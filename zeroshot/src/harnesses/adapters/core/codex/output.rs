@@ -38,7 +38,8 @@ pub(super) struct CodexOutput {
     token_usage: Option<TokenUsageDelta>,
     malformed_records: usize,
     oversized_records: usize,
-    tools: ToolActivity,
+    /// Taken by the turn's measurement once the output has ended.
+    pub(super) tools: ToolActivity,
 }
 
 pub(super) struct CodexOutputDecoder {
@@ -120,6 +121,7 @@ impl CodexOutputDecoder {
         match line {
             ProviderJsonLine::Oversized => {
                 self.output.oversized_records = self.output.oversized_records.saturating_add(1);
+                self.output.tools.lose_record();
                 Vec::new()
             }
             ProviderJsonLine::Record(line) => match self.output.accept_bytes(&line) {
@@ -397,7 +399,12 @@ impl CodexOutput {
             id: item["id"].as_str().map(str::to_owned),
         };
         let mut emissions = Vec::new();
-        if let Some(identity) = self.tools.record(identity.clone(), false) {
+        let called = if phase == "completed" {
+            self.tools.record_call_of_completion(identity.clone())
+        } else {
+            self.tools.record(identity.clone(), false)
+        };
+        if let Some(identity) = called {
             let input = match kind {
                 "command_execution" => item["command"].clone(),
                 "file_change" => item["changes"].clone(),

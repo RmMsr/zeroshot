@@ -4,8 +4,11 @@
 //! `result` when a turn ends. A message queued on stdin starts a further turn in the same
 //! process with a result of its own, so the last result is the node's answer.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::time::Instant;
 
 use openengine_cluster_protocol::TokenCount;
 
@@ -90,6 +93,7 @@ impl AntigravityTranscript {
             // An oversized or malformed record never fails the turn on its own: a turn without
             // a result still settles as a failure.
             let ProviderJsonLine::Record(bytes) = record else {
+                self.tools.lose_record();
                 continue;
             };
             let Ok(value) = parse_provider_json(&bytes) else {
@@ -155,7 +159,12 @@ impl AntigravityTranscript {
             id: step.get("step_index").map(Value::to_string),
         };
         // A step that settles at once may be reported only settled.
-        if let Some(identity) = self.tools.record(identity.clone(), false) {
+        let called = if settled(step) {
+            self.tools.record_call_of_completion(identity.clone())
+        } else {
+            self.tools.record(identity.clone(), false)
+        };
+        if let Some(identity) = called {
             self.report(TurnEvent::ToolCall(json!({
                 "tool_name": identity.name,
                 "tool_input": info["parameters"],
@@ -292,6 +301,11 @@ impl ProviderTranscript for AntigravityTranscript {
 
     fn token_usage(&self) -> Option<TokenUsageDelta> {
         self.usage.filter(|_| !self.usage_invalid)
+    }
+
+    /// A native subagent's tool calls are not reported, so its whole step counts as tool time.
+    fn tool_time(&self, ended: Instant) -> Option<Duration> {
+        self.tools.time(ended)
     }
 
     /// Antigravity exits zero after a turn that failed, so only a successful result counts.

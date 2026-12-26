@@ -4,6 +4,7 @@ use std::fs;
 use openengine_cluster_testkit::assertions::AssertValue;
 use serde_json::{Value, json};
 
+use super::breakdown::{assert_no_cost, node};
 use super::fixture::{Fixture, Stored, signal};
 
 /// The agent waits for ever, together with a child process of its own.
@@ -39,6 +40,16 @@ fn an_interrupt_during_the_measured_run_stores_a_sample() {
         stored.errors
     );
     assert_partial_result(&fixture, &stored);
+    // The stopped invocation is still measured.
+    let worker = node(&stored.sample, "worker");
+    assert_eq!(worker["executions"], 1, "{worker}");
+    let time = |field: &str| worker["time"][field].as_u64().assert_value_with(field);
+    assert!(time("agentMs") > 0, "{worker}");
+    assert_eq!(
+        time("totalMs"),
+        time("agentMs") + time("toolMs") + time("waitingMs")
+    );
+    assert_no_cost(&stored.sample);
 }
 
 #[test]
@@ -78,6 +89,13 @@ fn a_killed_controller_ends_the_benchmark_with_a_sample() {
     let status: Value = serde_json::from_slice(&status.stdout).assert_value();
     let recorded = &status["status"]["terminalResult"]["reason"];
     assert_eq!(recorded, "runtime_lost", "{status}");
+    // Its measurement died with the controller; only the total is still known.
+    let worker = node(&stored.sample, "worker");
+    assert!(worker["time"]["totalMs"].as_u64() > Some(0), "{worker}");
+    for part in ["agentMs", "toolMs", "waitingMs"] {
+        assert_eq!(worker["time"][part], Value::Null, "{worker}");
+        assert_eq!(stored.sample["time"][part], Value::Null, "{worker}");
+    }
 }
 
 #[test]

@@ -10,8 +10,8 @@ use super::{
     wait_for_cancellation,
 };
 
-/// Built-in providers emit at most four terminal-usage records per execution: the initial turn,
-/// one provider continuation, and two correction turns. Mirroring the primary durable capacity
+/// Built-in providers emit at most four usage records and four measurements per execution, one each
+/// for the initial turn, one provider continuation, and two correction turns. Mirroring the primary durable capacity
 /// leaves generous headroom for custom drivers while keeping cancellation cleanup memory bounded.
 pub(super) const CANCELLED_TERMINAL_CAPACITY: usize = DURABLE_OUTPUT_CAPACITY;
 pub(super) const CANCELLED_TERMINAL_OVERFLOW_DETAIL: &str =
@@ -88,6 +88,7 @@ pub(super) fn closed_live_attach() -> ReadOnlyAttach {
 #[derive(Default)]
 pub(super) struct TerminalOverflow {
     usage: AtomicBool,
+    measurement: AtomicBool,
     diagnostics: AtomicBool,
 }
 
@@ -127,6 +128,7 @@ pub struct DurableOutput {
     pub(super) cancelled_terminal: mpsc::Receiver<DurableNodeEvent>,
     terminal_overflow: Arc<TerminalOverflow>,
     usage_incomplete_emitted: bool,
+    measurement_lost_emitted: bool,
     diagnostics_incomplete_emitted: bool,
     saturated: Arc<Notify>,
     delivery_ack: DeliveryStateAcknowledgement,
@@ -148,6 +150,7 @@ impl DurableOutput {
             terminal_overflow: metadata.0,
             delivery_ack: metadata.2,
             usage_incomplete_emitted: false,
+            measurement_lost_emitted: false,
             diagnostics_incomplete_emitted: false,
             saturated: metadata.1,
         }
@@ -215,6 +218,9 @@ impl DurableOutput {
         if matches!(event, DurableNodeEvent::TokenUsage(None)) {
             self.usage_incomplete_emitted = true;
         }
+        if matches!(event, DurableNodeEvent::InvocationMeasured(None)) {
+            self.measurement_lost_emitted = true;
+        }
         if matches!(&event, DurableNodeEvent::Output { output, .. }
             if output.diagnostic == Some(FailureDiagnosticKind::Incomplete))
         {
@@ -229,6 +235,15 @@ impl DurableOutput {
         {
             self.usage_incomplete_emitted = true;
             return Some(DurableNodeEvent::TokenUsage(None));
+        }
+        if self
+            .terminal_overflow
+            .measurement
+            .swap(false, Ordering::AcqRel)
+            && !self.measurement_lost_emitted
+        {
+            self.measurement_lost_emitted = true;
+            return Some(DurableNodeEvent::InvocationMeasured(None));
         }
         if self
             .terminal_overflow
@@ -378,6 +393,7 @@ impl DurableEventSender {
             Err(mpsc::error::TrySendError::Full(event)) => {
                 match event {
                     DurableNodeEvent::TokenUsage(_) => &self.terminal_overflow.usage,
+                    DurableNodeEvent::InvocationMeasured(_) => &self.terminal_overflow.measurement,
                     DurableNodeEvent::Output { .. } | DurableNodeEvent::DeliveryState(_) => {
                         &self.terminal_overflow.diagnostics
                     }

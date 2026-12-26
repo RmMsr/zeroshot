@@ -350,7 +350,11 @@ impl<'a> HermesConnection<'a> {
         } else {
             process.release().await
         };
+        let ended = tokio::time::Instant::now();
         let published = self.final_output(native_clean, outcome.is_ok()).await;
+        // The bridge reports a tool by name only, without its end, and Hermes states no cost.
+        let measurement = process.clock().measure(ended, None, None);
+        self.control.record_invocation(Some(measurement)).await;
         if require_process_cleanup(&completion).is_err() || !native_clean {
             let primary_failure = outcome.as_ref().err().map(ToString::to_string);
             let diagnostic = self

@@ -100,6 +100,7 @@ async fn observe(label: &str, records: &[Value]) -> Observed {
                 DurableNodeEvent::Output { output, .. } => records.push(output),
                 DurableNodeEvent::DeliveryState(_) => panic!("unexpected delivery receipts"),
                 DurableNodeEvent::TokenUsage(usage) => usages.push(usage),
+                DurableNodeEvent::InvocationMeasured(_) => {}
             }
         }
         (records, usages)

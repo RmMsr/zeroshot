@@ -58,13 +58,20 @@ async fn complete_with_events(
     );
     let mut logs = Vec::new();
     let mut usages = Vec::new();
+    let mut measured = 0;
     for event in events {
         match event {
             DurableNodeEvent::Output { output, .. } => logs.push(output.text),
             DurableNodeEvent::DeliveryState(_) => panic!("unexpected delivery receipts"),
             DurableNodeEvent::TokenUsage(usage) => usages.push(usage),
+            DurableNodeEvent::InvocationMeasured(measurement) => {
+                measurement.assert_value();
+                measured += 1;
+            }
         }
     }
+    // Every process is measured once, however it ended.
+    assert_eq!(measured, usages.len());
     (completion, logs.join("\n"), usages)
 }
 

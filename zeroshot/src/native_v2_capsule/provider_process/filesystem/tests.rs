@@ -10,7 +10,7 @@ use crate::execution::WorkspaceAccessMode;
 use crate::execution::driver::WorkspaceCapability;
 use crate::execution::process::{HostedProcessPool, HostedProcessScope, ProcessSessionCommand};
 use crate::native_v2_candidate::test_support::TestDirectory;
-use crate::native_v2_capsule::provider_process::ProviderProcess;
+use crate::native_v2_capsule::provider_process::{InvocationClock, ProviderProcess};
 
 struct Fixture {
     _directory: TestDirectory,
@@ -225,7 +225,7 @@ async fn open(
         .await
         .assert_value();
     files.begin_process();
-    ProviderProcess::new(process, files)
+    ProviderProcess::new(process, files, InvocationClock::start())
 }
 
 #[tokio::test]

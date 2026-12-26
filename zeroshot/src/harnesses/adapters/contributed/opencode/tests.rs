@@ -91,6 +91,44 @@ fn push(transcript: &mut transcript::OpenCodeTranscript, event: &Value) {
     transcript.push(&bytes);
 }
 
+/// The cost after steps that state these values.
+fn cost(steps: &[Value]) -> Option<u64> {
+    let mut transcript = transcript::OpenCodeTranscript::new(None, vec![]);
+    for (index, cost) in steps.iter().enumerate() {
+        let mut event = finish_event(&format!("f{index}"), "m1", "tool-calls");
+        event["part"]["cost"] = cost.clone();
+        push(&mut transcript, &event);
+        push(&mut transcript, &event);
+    }
+    transcript.cost_nano_usd()
+}
+
+#[test]
+fn native_cost_sums_each_step_once_and_needs_every_step() {
+    assert_eq!(cost(&[]), None);
+    assert_eq!(cost(&[json!(0.25), json!(0.5)]), Some(750_000_000));
+    for unpriced in [json!(0), json!(null), json!(-1)] {
+        assert_eq!(cost(&[json!(0.25), unpriced.clone()]), None, "{unpriced}");
+    }
+    let mut transcript = transcript::OpenCodeTranscript::new(None, vec![]);
+    let mut finished = finish_event("f1", "m1", "tool-calls");
+    finished["part"]["cost"] = json!(0.25);
+    push(&mut transcript, &finished);
+    push(&mut transcript, &event("step_start", "s2", "m1"));
+    assert_eq!(transcript.cost_nano_usd(), None);
+}
+
+#[test]
+fn native_tool_parts_leave_tool_time_unknown() {
+    let mut transcript = transcript::OpenCodeTranscript::new(None, vec![]);
+    let mut tool = event("tool_use", "t1", "m1");
+    tool["part"]["tool"] = json!("bash");
+    tool["part"]["state"] = json!({"status": "completed", "time": {"start": 1, "end": 5}});
+    push(&mut transcript, &tool);
+    push(&mut transcript, &finish_event("f1", "m1", "stop"));
+    assert_eq!(transcript.tool_time(tokio::time::Instant::now()), None);
+}
+
 #[test]
 fn native_usage_accumulates_steps_and_deduplicates_part_updates() {
     let mut transcript = transcript::OpenCodeTranscript::new(None, vec![]);

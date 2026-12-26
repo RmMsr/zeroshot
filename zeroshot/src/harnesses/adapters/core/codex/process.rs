@@ -6,6 +6,7 @@ use tokio::time::{Instant, timeout_at};
 use crate::execution::process::{
     ProcessRunnerError, ProcessSessionCommand, ProcessSessionOutput, ProcessStdout,
 };
+use crate::harnesses::adapters::core::tool_activity::ToolActivity;
 use crate::native_v2_capsule::provider_process::{
     ProcessExchange, ProcessInputFailure, ProviderExecutionFiles, ProviderProcess,
     open_provider_process, process_failure_evidence, send_process_input,
@@ -35,6 +36,7 @@ struct CollectedOutput {
     output: CodexOutput,
     delivery_error: Option<NodeRunnerError>,
     usage: Option<TokenUsageDelta>,
+    tools: ToolActivity,
     completion_deadline: Option<Instant>,
 }
 
@@ -112,6 +114,11 @@ pub(super) async fn exchange_turn(
             completion,
         }) => (output, completion, Some(input_error)),
     };
+    let ended = Instant::now();
+    // Codex states no cost.
+    let measurement = process
+        .clock()
+        .measure(ended, collected.tools.time(ended), None);
     let usage = collected.usage;
     let output = retain_delivery_evidence(collected.output, collected.delivery_error);
     if let Some(diagnostic) =
@@ -127,6 +134,7 @@ pub(super) async fn exchange_turn(
     };
     let normalized_usage = context.session.usage_delta(usage, context.resumed).await;
     let recorded = context.control.record_token_usage(normalized_usage).await;
+    context.control.record_invocation(Some(measurement)).await;
     if matches!(
         &resolved,
         Err(NodeRunnerError::Cancelled | NodeRunnerError::CleanupUnconfirmed)
@@ -230,7 +238,8 @@ fn finish_collection(
     decoder: CodexOutputDecoder,
     error: Option<NodeRunnerError>,
 ) -> CollectedOutput {
-    let output = decoder.finish();
+    let mut output = decoder.finish();
+    let tools = std::mem::take(&mut output.tools);
     let usage = output.token_usage();
     let completion_deadline = output
         .is_completed()
@@ -239,6 +248,7 @@ fn finish_collection(
         output,
         delivery_error: error,
         usage,
+        tools,
         completion_deadline,
     }
 }

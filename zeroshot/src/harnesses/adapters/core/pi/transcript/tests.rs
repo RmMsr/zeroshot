@@ -8,6 +8,8 @@ use crate::native_v2_runner::LiveOutputStream;
 use crate::native_v2_capsule::provider_process::{ProviderProcessFailure, ProviderProcessFailureKind};
 use serde_json::json;
 
+#[path = "tests/measurement.rs"]
+mod measurement;
 #[path = "tests/unicode.rs"]
 mod unicode;
 

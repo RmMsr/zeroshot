@@ -203,6 +203,19 @@ execution files, bounded streaming, cancellation and cleanup. Apply the shared
 authoritative response validation, bounded corrections, reusable sessions, live output and usage
 that reports uncertainty when totals are incomplete.
 
+Record one measurement for each harness process, also after a failure or cancellation. An adapter that
+finishes its turns with the shared `provider_process::turn` helpers implements `tool_time` and
+`cost_nano_usd` of `ProviderTranscript`; others call `DriverControl::record_invocation`:
+
+- Duration: from before the process starts until it has ended.
+- Tool time: the time in which at least one tool call ran, collected with `ToolClock`. Report it as
+  unknown when the harness does not report both the start and the end of its tool calls.
+- Cost: the amount the harness states, read with `stated_cost`. Report nothing when it states none;
+  never calculate one from tokens or prices.
+
+[Benchmark samples](../guides/benchmarking.md#what-each-harness-reports) show these values. Add the
+harness to the table there.
+
 Install the native Active Memory hook, plugin or bridge in the adapter. Shared memory owns recall
 budgets, receipts and maintenance; missing acknowledgement means unknown delivery evidence. Declare
 how the harness takes a steer at a tool call (`SteerRoute`). For a native message channel, confirm

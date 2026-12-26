@@ -339,6 +339,10 @@ pub(super) async fn bridge_durable_events(
                 DurableNodeEvent::TokenUsage(usage) => {
                     RunEvent::TokenUsageObserved { execution, usage }
                 }
+                DurableNodeEvent::InvocationMeasured(measurement) => RunEvent::InvocationMeasured {
+                    execution,
+                    measurement,
+                },
             });
         }
         ledger.append(&run_id, events).await?;
