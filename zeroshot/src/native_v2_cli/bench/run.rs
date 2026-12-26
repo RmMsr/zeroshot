@@ -28,11 +28,15 @@ use crate::native_v2_local::{
     benchmark_checkouts, capture_local_native_environment, check_lane_executables,
     local_resolved_source, validate_workspace_state,
 };
+use crate::v2_run_ledger::RunLedgerError;
 
 /// Parent of all result branches: `zeroshot-bench/SCENARIO/SAMPLE-ID`.
 const BRANCH_ROOT: &str = "zeroshot-bench";
 const STOP_ATTEMPTS: usize = 3;
 const STOP_RETRY_DELAY: Duration = Duration::from_secs(2);
+/// The reason that the engine records for a force-stopped run.
+const FORCE_STOPPED: &str = "force_stopped";
+const CONTROLLER_LOST: &str = "controller_lost";
 
 #[derive(Clone, Debug, Eq, PartialEq, clap::Args)]
 pub struct BenchRunArgs {
@@ -326,8 +330,8 @@ impl Benchmark {
         interrupt.check()
     }
 
-    /// Runs the scenario once in a checkout of its own. An error means that no run was admitted,
-    /// and then the checkout is gone.
+    /// Runs the scenario once in a checkout of its own. An error means that certainly no run was
+    /// admitted, and then the checkout is gone. A run that may exist is followed like any other.
     async fn perform<B: NativeV2CliBackend>(
         &self,
         backend: &B,
@@ -347,8 +351,6 @@ impl Benchmark {
                 return Err(error);
             }
         };
-        let id = run_id.as_str();
-        eprintln!("zeroshot: run {id} started; follow it with `zeroshot watch {id}`");
         let observed = {
             let signal = interrupt.wait();
             tokio::pin!(signal);
@@ -356,7 +358,7 @@ impl Benchmark {
         };
         let mut wall_time = clock.elapsed();
         if observed == RunEnd::Interrupted {
-            eprintln!("zeroshot: interrupted; stopping run {id}");
+            eprintln!("zeroshot: interrupted; stopping run {}", run_id.as_str());
         }
         let status = settle(backend, &run_id, observed).await;
         if observed == RunEnd::Interrupted {
@@ -371,6 +373,8 @@ impl Benchmark {
         })
     }
 
+    /// An error means that certainly no run was admitted. When that is open after a failed
+    /// submission, the run counts as admitted: it may be working in the checkout.
     async fn submit<B: NativeV2CliBackend>(
         &self,
         checkout: &Checkout,
@@ -385,24 +389,27 @@ impl Benchmark {
         interrupt.or(std::future::ready(Ok(()))).await?;
         let started_at = crate::native_v2_runner::current_timestamp();
         let clock = Instant::now();
-        match backend.run_submit(None, request).await {
-            Ok(receipt) => Ok((receipt.run_id, started_at, clock)),
+        let submitted = backend.run_submit(None, request).await;
+        let id = run_id.as_str();
+        match submitted {
+            Ok(receipt) => {
+                let id = receipt.run_id.as_str();
+                eprintln!("zeroshot: run {id} started; follow it with `zeroshot watch {id}`");
+                Ok((receipt.run_id, started_at, clock))
+            }
+            Err(error) if is_absent(backend, &run_id).await => Err(error),
             Err(error) => {
-                // A run can be admitted although its start was reported as failed.
-                let admitted = backend
-                    .run_status(None, RunStatusParams::new(run_id.clone()))
-                    .await;
-                if admitted.is_err() {
-                    return Err(error);
-                }
-                eprintln!("zeroshot: {error}");
+                eprintln!(
+                    "zeroshot: {error}; run {id} may have started all the same, so the benchmark \
+                     waits for it; follow it with `zeroshot watch {id}`"
+                );
                 Ok((run_id, started_at, clock))
             }
         }
     }
 
-    /// Collects the result, stores the sample and prints it. The checkout stays only when it holds
-    /// something that is nowhere else, or when the run may still write to it.
+    /// Collects the result, stores the sample and prints it. The checkout stays when the result
+    /// could not be collected completely, or when the run may still write to it.
     async fn conclude(
         &self,
         run: EndedRun,
@@ -478,56 +485,123 @@ fn remove(checkout: &Checkout) {
     }
 }
 
-/// How a run ended: its last known status, and why it had to be stopped if it did not finish.
+/// Whether it is certain that a failed submission left no run behind. A status that cannot be read
+/// proves nothing, and neither does a missing run while a controller may still admit it.
+async fn is_absent<B: NativeV2CliBackend>(backend: &B, run_id: &RunId) -> bool {
+    if !is_unrecorded(backend, run_id).await {
+        return false;
+    }
+    match backend.local_run_released(run_id).await {
+        // The controller may have admitted the run before it exited.
+        Ok(true) => is_unrecorded(backend, run_id).await,
+        Ok(false) => false,
+        // The storage of the run is already removed.
+        Err(error) => is_not_found(&error),
+    }
+}
+
+async fn is_unrecorded<B: NativeV2CliBackend>(backend: &B, run_id: &RunId) -> bool {
+    let status = RunStatusParams::new(run_id.clone());
+    matches!(backend.run_status(None, status).await, Err(error) if is_not_found(&error))
+}
+
+fn is_not_found(error: &NativeV2CliError) -> bool {
+    matches!(
+        error,
+        NativeV2CliError::RunNotFound { .. }
+            | NativeV2CliError::Ledger(RunLedgerError::RunNotFound)
+    )
+}
+
+/// How a run ended: its last known status, and why this command had to stop it, if that is known.
 struct Settled {
     status: Option<RunStatus>,
-    reason: Option<&'static str>,
+    cause: Option<&'static str>,
+}
+
+impl Settled {
+    /// The cause explains only a failure that stopping the run itself has recorded. A run that
+    /// ended before the stop took effect keeps its own result.
+    fn reason<'a>(&self, recorded: &'a str) -> &'a str {
+        match (self.cause, recorded) {
+            (Some(cause), FORCE_STOPPED) => cause,
+            // Stopping a run without a controller first records that the controller is gone.
+            (Some(CONTROLLER_LOST), "runtime_lost") => CONTROLLER_LOST,
+            _ => recorded,
+        }
+    }
 }
 
 /// Brings the run to a durable end. A run that is suspended, abandoned by its controller or
 /// interrupted never gets there by itself.
 async fn settle<B: NativeV2CliBackend>(backend: &B, run_id: &RunId, observed: RunEnd) -> Settled {
-    let status = backend
-        .run_status(None, RunStatusParams::new(run_id.clone()))
-        .await
-        .ok()
-        .and_then(|result| target_status(result.status));
-    let reason = match &status {
+    let status = last_status(backend, run_id, observed).await;
+    let cause = match &status {
         Some(RunStatus::Finished { .. }) => {
             return Settled {
                 status,
-                reason: None,
+                cause: None,
             };
         }
         Some(RunStatus::Suspended { .. }) => Some("suspended"),
-        _ if observed == RunEnd::Interrupted => None,
-        _ => Some("controller_lost"),
+        _ if observed == RunEnd::ControllerLost => Some(CONTROLLER_LOST),
+        _ => None,
     };
     Settled {
         status: force_stop(backend, run_id).await.or(status),
-        reason,
+        cause,
     }
 }
 
-async fn force_stop<B: NativeV2CliBackend>(backend: &B, run_id: &RunId) -> Option<RunStatus> {
+/// Reads the status again when that fails, and when it does not show an end that was observed.
+async fn last_status<B: NativeV2CliBackend>(
+    backend: &B,
+    run_id: &RunId,
+    observed: RunEnd,
+) -> Option<RunStatus> {
+    let mut last = None;
     for attempt in 1..=STOP_ATTEMPTS {
-        match backend
-            .run_force(None, RunForceParams::new(run_id.clone()))
-            .await
-        {
+        if attempt > 1 {
+            tokio::time::sleep(STOP_RETRY_DELAY).await;
+        }
+        let params = RunStatusParams::new(run_id.clone());
+        let Ok(result) = backend.run_status(None, params).await else {
+            continue;
+        };
+        last = target_status(result.status);
+        let ended = matches!(
+            last,
+            Some(RunStatus::Finished { .. } | RunStatus::Suspended { .. })
+        );
+        if ended || observed != RunEnd::Recorded {
+            break;
+        }
+    }
+    last
+}
+
+async fn force_stop<B: NativeV2CliBackend>(backend: &B, run_id: &RunId) -> Option<RunStatus> {
+    let mut problem = String::new();
+    for attempt in 1..=STOP_ATTEMPTS {
+        if attempt > 1 {
+            tokio::time::sleep(STOP_RETRY_DELAY).await;
+        }
+        let params = RunForceParams::new(run_id.clone());
+        match backend.run_force(None, params).await {
             Ok(result) => {
                 let status = target_status(result.status);
                 if matches!(status, Some(RunStatus::Finished { .. })) {
                     return status;
                 }
+                problem = "it has not finished yet".to_owned();
             }
-            Err(error) if attempt == STOP_ATTEMPTS => {
-                eprintln!("zeroshot: could not stop run {}: {error}", run_id.as_str());
-            }
-            Err(_) => {}
+            Err(error) => problem = error.to_string(),
         }
-        tokio::time::sleep(STOP_RETRY_DELAY).await;
     }
+    eprintln!(
+        "zeroshot: could not stop run {}: {problem}",
+        run_id.as_str()
+    );
     None
 }
 
@@ -543,7 +617,7 @@ impl End {
         let Some(RunStatus::Finished {
             terminal_result,
             metadata,
-        }) = settled.status
+        }) = &settled.status
         else {
             let token_usage = match settled.status {
                 Some(RunStatus::Suspended { metadata, .. }) => metadata.token_usage,
@@ -551,30 +625,31 @@ impl End {
             };
             return Self {
                 outcome: Outcome::Failed {
-                    reason: settled.reason.unwrap_or("force_stopped").to_owned(),
+                    reason: settled.cause.unwrap_or("stop_unconfirmed").to_owned(),
                 },
                 token_usage,
                 retries: None,
                 stopped: false,
             };
         };
-        let outcome = match (settled.reason, terminal_result) {
-            (Some(reason), _) => Outcome::Failed {
-                reason: reason.to_owned(),
+        let outcome = match terminal_result {
+            TerminalResult::Failed { reason, .. } => Outcome::Failed {
+                reason: settled.reason(reason.as_str()).to_owned(),
             },
-            (None, TerminalResult::Failed { reason, .. }) => Outcome::Failed {
-                reason: reason.as_str().to_owned(),
-            },
-            (None, TerminalResult::Succeeded { .. }) => Outcome::Succeeded {},
+            TerminalResult::Succeeded { .. } => Outcome::Succeeded {},
         };
         // The end is durable moments before the controller exits. The ledger is complete and the
         // files are final only then.
         let stopped = backend.local_run_released(run_id).await.unwrap_or(false);
         Self {
             outcome,
-            token_usage: metadata.token_usage,
+            token_usage: metadata.token_usage.clone(),
             retries: backend.local_run_retries(run_id).await.ok().flatten(),
             stopped,
         }
     }
 }
+
+#[cfg(test)]
+#[path = "run/tests.rs"]
+mod tests;

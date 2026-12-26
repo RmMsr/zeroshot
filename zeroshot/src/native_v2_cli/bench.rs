@@ -65,7 +65,8 @@ pub enum BenchCommand {
     /// profile, graph or runtime plan named in the scenario. The run works in a temporary checkout
     /// that holds the start commit and its history: no later commit, tag, remote or uncommitted
     /// file of your repository. Your files, index, current branch and remotes stay unchanged. A
-    /// graph that delivers to a repository, comment or issue is refused before anything starts.
+    /// graph that delivers to a repository, comment or issue, or a script with a declared external
+    /// effect, is refused before anything starts.
     ///
     /// The final files become one commit on the start commit, on the new local branch
     /// zeroshot-bench/SCENARIO/SAMPLE-ID. The sample and a patch of the same change are stored in

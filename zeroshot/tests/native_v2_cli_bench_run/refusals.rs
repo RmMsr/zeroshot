@@ -139,6 +139,62 @@ fn a_graph_that_delivers_is_refused() {
     );
 }
 
+/// The fixture's graph with a script as its worker, which needs an invoice ID.
+fn script_graph(fixture: &Fixture) -> Value {
+    let state = json!({"kind": "record", "fields": {
+        "invoiceId": {"required": true, "type": {"kind": "string"}}}});
+    let mut graph = fixture.read("graph.json");
+    graph["initialInput"] = state.clone();
+    graph["root"]["state"] = state.clone();
+    let children = graph["root"]["children"].as_array_mut().assert_value();
+    children[1]["state"] = state.clone();
+    let worker = children[0].as_object_mut().assert_value();
+    worker.remove("instructions");
+    worker.insert("input".to_owned(), state);
+    worker.insert(
+        "inputBindings".to_owned(),
+        json!([{"target": ["invoiceId"],
+            "value": {"source": "state", "path": ["invoiceId"]}}]),
+    );
+    graph
+}
+
+#[test]
+fn a_script_with_an_external_effect_is_refused() {
+    let fixture = Fixture::new();
+    let graph = script_graph(&fixture);
+    let script = json!({"kind": "script", "command": ["sh", "-c", "cat > added.txt; echo null"]});
+    let mut effect = script.clone();
+    effect["effect"] = json!({"namespace": "billing.create-invoice", "keyField": "invoiceId"});
+    let (mut plan, mut harmless) = (runtime(), runtime());
+    plan["nodes"]["worker"] = effect;
+    harmless["nodes"]["worker"] = script;
+    save_profile(&fixture, "publishing", (&graph, &plan));
+    fixture.write("graph.json", &graph);
+    fixture.write("runtime.json", &plan);
+    let input = json!({"invoiceId": "invoice-42"});
+    let journal = fixture.path("state/script-effects/journal.sqlite3");
+    for (fields, origin) in [
+        (json!({"input": input}), "in the graph declares"),
+        (
+            json!({"input": input, "graph": null, "runtimePlan": null, "profile": "publishing"}),
+            "in the graph of profile publishing declares",
+        ),
+    ] {
+        fixture.scenario("fix", fields);
+        let problem = fixture.refused(&["fix", "--warmup"]);
+        let parts = ["\"worker\"", origin, "external `effect`", "`runtimePlan`"];
+        assert_contains(&problem, &parts);
+        assert!(!journal.exists());
+    }
+
+    fixture.write("runtime.json", &harmless);
+    fixture.scenario("fix", json!({"input": input}));
+    let stored = fixture.sampled(&[]);
+    let errors = &stored.errors;
+    assert_eq!(stored.sample["outcome"]["status"], "succeeded", "{errors}");
+}
+
 #[test]
 fn a_saved_profile_supplies_graph_and_runtime() {
     let fixture = Fixture::new();

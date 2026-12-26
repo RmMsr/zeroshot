@@ -73,6 +73,7 @@ pub(in crate::native_v2_cli) async fn prepare_benchmark<B: NativeV2CliBackend>(
         (RunSelection::Inline { .. }, _) => resolve_run_profile(&run, context.backend).await?,
     };
     refuse_delivery(&resolved)?;
+    refuse_script_effect(&resolved)?;
     // Repeated runs of one task must neither change the lessons they are measured with nor pay
     // for learning them. Recall stays as configured.
     resolved.runtime.global_agents_mut().postmortem.enabled = false;
@@ -135,33 +136,47 @@ async fn replaced_runtime(
 
 /// A repeated run must not publish anything, and removing the node would measure another graph.
 fn refuse_delivery(resolved: &ResolvedRunProfile) -> Result<(), NativeV2CliError> {
-    let bound = resolved
-        .runtime
-        .nodes()
-        .iter()
-        .find_map(|(name, binding)| binds_delivery(binding).then_some(name));
-    let Some(node) = delivery_node(&resolved.graph.root).or(bound) else {
+    let Some(node) = delivery_node(&resolved.graph.root) else {
         return Ok(());
     };
-    let origin = resolved
-        .profile_name
-        .as_ref()
-        .map_or_else(String::new, |name| format!(" of profile {}", name.as_str()));
     Err(NativeV2CliError::Usage(format!(
         "node {node:?} in the graph{origin} delivers to a repository, comment or issue, which a \
          benchmark run must not do; select a profile or a graph without delivery with `profile` \
          or `graph` in the scenario",
-        node = node.as_str()
+        node = node.as_str(),
+        origin = origin(resolved)
     )))
 }
 
-fn binds_delivery(binding: &NodeRuntimeBinding) -> bool {
-    matches!(
-        binding,
-        NodeRuntimeBinding::GitDelivery { .. }
-            | NodeRuntimeBinding::CommentDelivery { .. }
-            | NodeRuntimeBinding::IssueDelivery { .. }
-    )
+/// The effect journal is shared by all local runs. A benchmark would act on the external system
+/// and leave a receipt that later runs replay instead of doing their work.
+fn refuse_script_effect(resolved: &ResolvedRunProfile) -> Result<(), NativeV2CliError> {
+    let declared = resolved.runtime.nodes().iter().find(|(_, binding)| {
+        matches!(
+            binding,
+            NodeRuntimeBinding::Script {
+                effect: Some(_),
+                ..
+            }
+        )
+    });
+    let Some((node, _)) = declared else {
+        return Ok(());
+    };
+    Err(NativeV2CliError::Usage(format!(
+        "the script of node {node:?} in the graph{origin} declares an external `effect`, which a \
+         repeated benchmark run would really perform and record in your effect journal; select a \
+         `graph`, `profile` or `runtimePlan` without it in the scenario",
+        node = node.as_str(),
+        origin = origin(resolved)
+    )))
+}
+
+fn origin(resolved: &ResolvedRunProfile) -> String {
+    resolved
+        .profile_name
+        .as_ref()
+        .map_or_else(String::new, |name| format!(" of profile {}", name.as_str()))
 }
 
 fn delivery_node(root: &GraphNode) -> Option<&NodeName> {

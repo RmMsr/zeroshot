@@ -10,10 +10,14 @@ use serde_json::{Value, json};
 mod fixture;
 #[path = "native_v2_cli_bench_run/isolation.rs"]
 mod isolation;
+#[path = "native_v2_cli_bench_run/lfs.rs"]
+mod lfs;
 #[path = "native_v2_cli_bench_run/memory.rs"]
 mod memory;
 #[path = "native_v2_cli_bench_run/refusals.rs"]
 mod refusals;
+#[path = "native_v2_cli_bench_run/repositories.rs"]
+mod repositories;
 #[path = "native_v2_cli_bench_run/stopping.rs"]
 mod stopping;
 
@@ -197,6 +201,10 @@ fn whatever_the_agent_does_with_git_the_result_is_one_commit() {
              touch one.txt two.txt three.txt .git/index.lock",
         ),
         ("no index", "rm .git/index; touch one.txt two.txt three.txt"),
+        (
+            "other work tree",
+            "touch one.txt two.txt three.txt; git config core.worktree \"$RECORD\"",
+        ),
     ] {
         fixture.agent(&format!(
             "export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.invalid
@@ -214,8 +222,8 @@ fn whatever_the_agent_does_with_git_the_result_is_one_commit() {
         assert_eq!(files(&fixture, head), expected, "{name}");
         assert_patch_gives_branch(&fixture, &stored);
     }
-    assert_eq!(fixture.stored().len(), 4);
-    assert_eq!(fixture.result_branches().len(), 4);
+    assert_eq!(fixture.stored().len(), 5);
+    assert_eq!(fixture.result_branches().len(), 5);
 }
 
 #[test]
@@ -233,6 +241,21 @@ fn binary_files_and_modes_survive_the_patch() {
     assert_patch_gives_branch(&fixture, &stored);
 }
 
+/// The run succeeded but its result was not collected. Answers with the kept checkout.
+fn assert_uncollected(fixture: &Fixture, stored: &Stored) -> std::path::PathBuf {
+    let errors = &stored.errors;
+    let outcome = &stored.sample["outcome"]["status"];
+    assert_eq!(outcome, "succeeded", "{errors}");
+    assert_eq!(stored.sample["branch"], Value::Null);
+    assert_eq!(stored.sample["headCommit"], Value::Null);
+    assert!(!stored.patch().exists());
+    assert_eq!(fixture.result_branches(), Vec::<String>::new());
+    let mut checkouts = fixture.checkouts();
+    checkouts.retain(|path| errors.contains(path.to_str().assert_value()));
+    assert_eq!(checkouts.len(), 1, "{errors}");
+    checkouts.remove(0)
+}
+
 #[test]
 fn a_result_that_cannot_be_collected_keeps_the_checkout() {
     let fixture = Fixture::new();
@@ -240,16 +263,8 @@ fn a_result_that_cannot_be_collected_keeps_the_checkout() {
 
     let stored = Stored::incomplete(&fixture.bench_run(&["fix"]));
 
-    assert_eq!(stored.sample["outcome"]["status"], "succeeded");
-    assert_eq!(stored.sample["branch"], Value::Null);
-    assert_eq!(stored.sample["headCommit"], Value::Null);
-    assert!(!stored.patch().exists());
-    assert_eq!(fixture.result_branches(), Vec::<String>::new());
-    let checkouts = fixture.checkouts();
-    assert_eq!(checkouts.len(), 1);
-    assert!(checkouts[0].join("added.txt").exists());
-    let path = checkouts[0].to_str().assert_value();
-    assert!(stored.errors.contains(path), "{}", stored.errors);
+    let checkout = assert_uncollected(&fixture, &stored);
+    assert!(checkout.join("added.txt").exists());
 }
 
 #[test]

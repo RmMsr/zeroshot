@@ -15,6 +15,11 @@ use super::git;
 use crate::native_v2_delivery::command::{GitCommandOutput, delivery_identity};
 use crate::native_v2_supervisor::checkpoints::filesystem::remove_disposable_tree;
 
+#[path = "checkout/lfs.rs"]
+mod lfs;
+#[path = "checkout/repositories.rs"]
+mod repositories;
+
 /// Copying and committing a large repository takes far longer than a lookup.
 const DEADLINE: Duration = Duration::from_secs(30 * 60);
 /// Says nothing about the benchmark or the commit it replays.
@@ -132,14 +137,21 @@ impl Checkout {
         self.path.join(".git")
     }
 
+    fn collected_index(&self) -> PathBuf {
+        self.git_folder().join(COLLECTED_INDEX)
+    }
+
     /// Records the final files as one commit on the start commit, whatever the run did with Git,
     /// writes the patch and creates the branch in the user's repository. The branch comes last, so
-    /// a failure leaves none behind.
+    /// a failure leaves none behind. Work that a commit cannot hold is such a failure: changes in
+    /// a submodule and new content of Git LFS files exist only in this checkout.
     pub(super) async fn collect(
         &self,
         request: ResultRequest<'_>,
     ) -> Result<SourceRevisionId, NativeV2CliError> {
         let head = self.commit(&request).await?;
+        self.refuse_unpublished_lfs_content(request.start, &head)
+            .await?;
         let written = self.write_patch(&request, &head).await;
         let result = match written {
             Ok(()) => self.publish(&request, &head).await,
@@ -151,6 +163,7 @@ impl Checkout {
         result.map(|()| head)
     }
 
+    /// The files of repositories that the run created become ordinary files without their history.
     async fn commit(
         &self,
         request: &ResultRequest<'_>,
@@ -158,28 +171,30 @@ impl Checkout {
         let start = request.start.as_str();
         // The run may have left its index locked or in the middle of a merge. A copy keeps what it
         // says about tracked and skipped files without depending on that state.
-        let index = self.git_folder().join(COLLECTED_INDEX);
-        if !copy_index(&self.git_folder().join("index"), &index)? {
-            let mut read = self.collecting(&index);
+        if !copy_index(&self.git_folder().join("index"), &self.collected_index())? {
+            let mut read = self.collecting();
             read.args(["read-tree", start]);
             run(read, "read the start commit").await?;
         }
-        let mut add = self.collecting(&index);
+        let submodules = self.gitlinks(start).await?;
+        self.open_new_repositories(&submodules).await?;
+        let mut add = self.collecting();
         add.args(["-c", "core.safecrlf=false"])
             .args(["-c", "advice.addEmbeddedRepo=false"])
             .args(["add", "--all"]);
         run(add, "record the final files").await?;
 
-        let mut write = self.collecting(&index);
+        let mut write = self.collecting();
         write.arg("write-tree");
         let tree = answer(write, "write the final tree").await?;
-        let mut unchanged = self.collecting(&index);
+        self.refuse_unrecorded_submodules(submodules, &tree).await?;
+        let mut unchanged = self.collecting();
         unchanged.args(["rev-parse", "--verify", &format!("{start}^{{tree}}")]);
         if answer(unchanged, "read the start tree").await? == tree {
             return Ok(request.start.clone());
         }
         let (name, email) = delivery_identity(None);
-        let mut commit = self.collecting(&index);
+        let mut commit = self.collecting();
         commit
             .env("GIT_AUTHOR_NAME", name)
             .env("GIT_AUTHOR_EMAIL", email)
@@ -202,12 +217,12 @@ impl Checkout {
     }
 
     /// Git for the checkout's own repository, even when the run moved or reconfigured it.
-    fn collecting(&self, index: &Path) -> Command {
+    fn collecting(&self) -> Command {
         let mut command = git::command(&self.path);
         command
             .env("GIT_DIR", self.git_folder())
             .env("GIT_WORK_TREE", &self.path)
-            .env("GIT_INDEX_FILE", index)
+            .env("GIT_INDEX_FILE", self.collected_index())
             .env("GIT_LFS_SKIP_SMUDGE", "1")
             .args(["-c", "core.fsmonitor=false"]);
         command
@@ -220,7 +235,7 @@ impl Checkout {
     ) -> Result<(), NativeV2CliError> {
         let mut output = std::ffi::OsString::from("--output=");
         output.push(request.patch);
-        let mut diff = self.collecting(&self.git_folder().join(COLLECTED_INDEX));
+        let mut diff = self.collecting();
         diff.args(["diff-tree", "-r", "-p", "--binary", "--full-index"])
             .args(["--no-ext-diff", "--no-textconv", "--no-renames"])
             .args([

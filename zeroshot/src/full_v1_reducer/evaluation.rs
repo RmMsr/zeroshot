@@ -132,6 +132,11 @@ impl<'history> Engine<'history> {
             state_type.materialize_missing_fields(&mut state);
         }
         let mut local = Context::new(state);
+        if self.started_rounds.is_some() {
+            // Work inside the profile proves that the rounds around it have started. Decisions
+            // and work limits need no such link, so only the observation carries them inside.
+            local.work = context.work.clone();
+        }
         let result = self.eval(
             body,
             &mut local,

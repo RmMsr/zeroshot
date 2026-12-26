@@ -129,6 +129,11 @@ workflow without delivery: name another `profile` in the scenario, or a `graph` 
 `runtimePlan`. Save such a profile with
 [`zeroshot profile set`](../zeroshot-cli.md#zeroshot-profile-set).
 
+A script that declares an external
+[`effect`](../reference/runtime-plan.md#durable-script-effects) is refused for the same reason. A
+benchmark would really perform the action, and later runs would find it in your effect journal and
+skip their own. Select a `graph`, `profile` or `runtimePlan` without the effect.
+
 ### What the run sees
 
 Each run works in a new temporary checkout outside your repository. It contains the start commit, the
@@ -187,16 +192,22 @@ single node are not counted.
 missing fields. `graph`, `profile` and `runtimePlan` are left out because they select how the task is
 solved: samples with the same digest solved the same task, even with different workflows.
 
-The reason of a failed outcome is the one that the run reports, with two additions:
+The reason of a failed outcome is the one that the run reports, with three additions:
 
 - `suspended`: the run stopped to wait, for example for an answer. Nobody answers a benchmark, so it
   is force-stopped.
-- `controller_lost`: the run's controller process died.
+- `controller_lost`: the run's controller process died, or it gave no answer for two minutes. The
+  command then force-stops the run.
+- `stop_unconfirmed`: the command had to stop the run but could not confirm that it ended.
 
 ### Inspect the result
 
 All final files that Git does not ignore become one commit on the start commit, also when the agent
-made commits itself or left a merge unfinished. Compare it with the change your project made:
+made commits itself or left a merge unfinished. If the agent created repositories or worktrees inside
+the checkout, their files are recorded as ordinary files, without their Git history. Changes in
+submodules and in Git LFS files cannot be recorded; see
+[When the result cannot be collected](#when-the-result-cannot-be-collected). Compare the result with
+the change your project made:
 
 ```console
 git diff START_COMMIT zeroshot-bench/status-json/SAMPLE-ID
@@ -225,9 +236,22 @@ complete sample.
 - **Ctrl-C during the measured run** force-stops the run and stores its sample as `failed`, with the
   exit code 0. Press it once and wait for the output.
 - **Ctrl-C before that**, for example during the warm-up, stops and cleans up without a sample.
-- **The result cannot be collected**, for example because the disk is full: the sample is stored with
-  `branch` and `headCommit` set to `null`, the exit code is not 0, and the temporary checkout stays.
-  The message names its path, so you can rescue the files and then delete the folder.
+- **The result cannot be collected**: the sample is stored with `branch` and `headCommit` set to
+  `null`, the exit code is not 0, and the temporary checkout stays. See
+  [the reasons and what to do](#when-the-result-cannot-be-collected).
 - **The command itself is killed**: the run continues without anyone to store its sample. Stop it with
   [`zeroshot force-stop RUN_ID`](observe-and-control.md#stop-only-with-explicit-intent) and delete its
   checkout in the `zeroshot-worktrees/benchmarks` folder beside the state folder.
+
+### When the result cannot be collected
+
+The message names the reason, the run and the path of the checkout:
+
+- A submodule folder has new or changed files, or the submodule is at another commit.
+- The run created or changed the content of Git LFS files. A commit holds only pointers to it.
+- Git cannot read the checkout, for example because the agent damaged its `.git` folder.
+- The command could not confirm that the run has stopped. The run may still write to the checkout,
+  so first stop it with
+  [`zeroshot force-stop RUN_ID`](observe-and-control.md#stop-only-with-explicit-intent).
+
+Copy the files you need out of the checkout, then delete its folder.

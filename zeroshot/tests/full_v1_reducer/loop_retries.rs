@@ -141,3 +141,62 @@ async fn each_map_item_has_its_own_visit_of_a_loop() {
     ]);
     assert_eq!(retries(&graph, &history), 2);
 }
+
+/// An embedded profile that ends with `terminal` once its `body` is done.
+fn embedded(body: Value, terminal: Value) -> Value {
+    json!({"kind":"profile","name":"call","profile":"called","initialInput":state(),
+        "body":group("called_root", vec![body, terminal])})
+}
+
+/// `loop(seq[profile(work), fix_check])`, where rejected work fails the profile.
+async fn loop_around_a_profile() -> VerifiedGraph {
+    let accepted = json!({
+        "kind":"in","value":{"name":"work","source":"signal","field":"verdict"},
+        "labels":["accepted"]
+    });
+    let terminal = json!({"kind":"choice","name":"work_result","state":state(),
+        "promotedStatePaths":[],"branches":[{"when":accepted,"node":succeed("work_done")}],
+        "otherwise":{"kind":"fail","name":"work_failed","reason":"blocked"}});
+    let profile = embedded(verifier("work", 1), terminal);
+    let body = group("body", vec![profile, verifier("fix_check", 1)]);
+    graph(repeat("fix", body)).await
+}
+
+#[tokio::test]
+async fn a_round_counts_as_soon_as_an_embedded_profile_works_in_it() {
+    let graph = loop_around_a_profile().await;
+    let history = |work: &str| {
+        history(&[
+            ("work", &[], "accepted"),
+            ("fix_check", &[], "rejected"),
+            ("work", &[], work),
+        ])
+    };
+    let mut active = history("accepted");
+    active.last_mut().assert_value().state = DurableExecutionState::Active;
+    assert_eq!(retries(&graph, &active), 1);
+    assert_eq!(retries(&graph, &history("rejected")), 1);
+    assert_eq!(retries(&graph, &history("accepted")), 1);
+    assert_eq!(retries(&graph, &active[..2]), 0);
+    assert_eq!(retries(&graph, &active[..1]), 0);
+}
+
+#[tokio::test]
+async fn loops_around_and_inside_a_profile_are_counted_once() {
+    let inner = repeat("inner", verifier("inner_check", 1));
+    let profile = embedded(inner, succeed("called_done"));
+    let body = group("body", vec![profile, verifier("outer_check", 1)]);
+    let graph = graph(repeat("outer", body)).await;
+    let history = history(&[
+        ("inner_check", &[], "rejected"),
+        ("inner_check", &[], "rejected"),
+        ("inner_check", &[], "accepted"),
+        ("outer_check", &[], "rejected"),
+        ("inner_check", &[], "rejected"),
+        ("inner_check", &[], "accepted"),
+        ("outer_check", &[], "accepted"),
+    ]);
+    for (length, expected) in [(3, 2), (4, 2), (5, 2 + 1), (6, 2 + 1 + 1), (7, 2 + 1 + 1)] {
+        assert_eq!(retries(&graph, &history[..length]), expected, "{length}");
+    }
+}

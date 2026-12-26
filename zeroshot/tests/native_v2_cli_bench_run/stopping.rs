@@ -73,6 +73,11 @@ fn a_killed_controller_ends_the_benchmark_with_a_sample() {
 
     stored.assert_failed("controller_lost");
     assert_partial_result(&fixture, &stored);
+    // Taking over the dead controller ends the run with a reason of its own.
+    let status = fixture.zeroshot(&["status", stored.text("runId")]);
+    let status: Value = serde_json::from_slice(&status.stdout).assert_value();
+    let recorded = &status["status"]["terminalResult"]["reason"];
+    assert_eq!(recorded, "runtime_lost", "{status}");
 }
 
 #[test]
