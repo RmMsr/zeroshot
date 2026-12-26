@@ -1,15 +1,15 @@
 ---
-started_at:        # ISO UTC timestamp of started work
-updated_at:        # ISO UTC timestamp of last action
-issue_url:         # Optional link to a source issue
-requested_reviews: # full, code-quality, end-to-end or none; empty takes the configured default
-merge_url:         # Optional link to the delivery's merge request / pull request
-runner_type:       # Runner type (e.g. zeroshot)
-runner_instance:   # Optional runner-internal identifier (never a plain host name)
-runner_reference:  # Unique identifier inside the runner
-runner_attempts:   # How often the change was handed to a runner
-runner_seconds:    # Sum of duration the runners worked from start to finish
-runner_stats:      # Runner and version, token usage in total and per attempt
+started_at: 2026-12-25T22:16:36Z
+updated_at: 2026-12-26T01:59:22Z
+issue_url:
+requested_reviews:
+merge_url:
+runner_type: zeroshot
+runner_instance:
+runner_reference: zeroshot:01a2af47-0ecb-7172-beef-b1bce600e160
+runner_attempts: 1
+runner_seconds: 13366
+runner_stats:
 ---
 `zeroshot bench run` runs a scenario and stores a sample (2/7)
 
@@ -24,3 +24,9 @@ A scenario can be described but not measured yet. See the Benchmarking flow and 
 - Without options the sample has the role baseline. `--experiment "NAME"` makes it an experiment sample with that name. `--tag KEY=VALUE` can be repeated.
 - `--warmup` runs the scenario once before the measured run and discards that result. It is off by default.
 - Tests cover a succeeded run, a failed run and unchanged Active Memory.
+
+<!-- intent-factory:runner-feedback -->
+## Runner feedback
+
+Edge case (from code reading, not reproduced): if an agent leaves a nested Git repository with commits in the benchmark checkout, `git add --all` records only a gitlink, so its files are missing from the result branch and patch and the checkout is removed. docs/guides/benchmarking.md does not mention this.
+Unexpected error: the 15 steering tests could not be verified inside the run, because the CLI refuses `steer` inside a Zeroshot node (`node messages require an authorized --network`). The change does not touch steering; rerun them outside a run.
