@@ -24,9 +24,12 @@ use super::{
     PortableControllerReady,
 };
 
+#[path = "process/conditions.rs"]
+mod conditions;
 mod shutdown;
 #[path = "process/startup_failure.rs"]
 mod startup_failure;
+pub use conditions::ControllerConditions;
 use startup_failure::{record_startup_failure, startup_paths};
 pub(crate) use startup_failure::{LocalRuntimeFailureReport, read_runtime_failure, startup_redactions};
 pub use startup_failure::{record_unloaded_startup_failure, take_startup_failure};
@@ -275,7 +278,7 @@ async fn start_controller_process(
         PortableRunController::start_with_shutdown(
             bootstrap,
             async move |admitted, preparation| {
-                crate::native_v2_local::check_lane_versions(
+                let harness_versions = crate::native_v2_local::check_lane_versions(
                     &admitted.runtime,
                     &native_environment,
                     &workspace,
@@ -283,7 +286,7 @@ async fn start_controller_process(
                 )
                 .await?;
                 let file_publisher = local_file_publisher(admitted, &workspace, &storage)?;
-                crate::native_v2_local::build_local_process_candidate(
+                let candidate = crate::native_v2_local::build_local_process_candidate(
                     crate::native_v2_local::LocalProcessCandidateRequest {
                         delivery_receipt,
                         local_branch: local_branch.clone(),
@@ -300,12 +303,17 @@ async fn start_controller_process(
                         git_credentials,
                         native_environment: &native_environment,
                     },
-                )
-                .map(|runner| {
-                    let mut runtime = PortableRuntime::new(runner);
-                    runtime.file_publisher = Some(file_publisher);
-                    runtime
-                })
+                )?;
+                // The run does not depend on this record. Without it, readers call these facts
+                // unknown.
+                let _ = ControllerConditions {
+                    harness_versions,
+                    lessons_digest: candidate.lessons_digest,
+                }
+                .record(&PortableControllerPaths::new(&storage));
+                let mut runtime = PortableRuntime::new(candidate.runner);
+                runtime.file_publisher = Some(file_publisher);
+                Ok::<_, crate::native_v2_local::LocalCompositionError>(runtime)
             },
             Some(stopping),
         )
@@ -835,32 +843,41 @@ fn write_ready(controller: &PortableRunController) -> Result<(), PortableControl
         lease_identity: Some(controller.lease_identity()),
     };
     let bytes = serde_json::to_vec(&ready).map_err(|_| PortableControllerError::Readiness)?;
+    replace_private_file(
+        controller.paths().storage(),
+        &controller.paths().ready(),
+        &bytes,
+    )
+}
+
+/// Replaces a private file in the run storage at once, so that readers never see a part of it.
+fn replace_private_file(
+    storage: &Path,
+    destination: &Path,
+    bytes: &[u8],
+) -> Result<(), PortableControllerError> {
     let mut random = [0_u8; 8];
     getrandom::fill(&mut random).map_err(|_| PortableControllerError::Readiness)?;
     let suffix = random
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    let temporary = controller
-        .paths()
-        .storage()
-        .join(format!(".controller.ready-{suffix}.tmp"));
+    let name = destination
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let temporary = storage.join(format!(".{name}-{suffix}.tmp"));
     let result = (|| {
         let mut file = crate::execution::platform::private_file(
             &temporary,
             crate::execution::platform::FileAccess::CreateNew,
         )
         .map_err(PortableControllerError::Io)?;
-        file.write_all(&bytes)
-            .map_err(PortableControllerError::Io)?;
+        file.write_all(bytes).map_err(PortableControllerError::Io)?;
         file.sync_all().map_err(PortableControllerError::Io)?;
         drop(file);
-        crate::execution::platform::commit_file(
-            &temporary,
-            &controller.paths().ready(),
-            controller.paths().storage(),
-        )
-        .map_err(PortableControllerError::Io)
+        crate::execution::platform::commit_file(&temporary, destination, storage)
+            .map_err(PortableControllerError::Io)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(temporary);

@@ -6,6 +6,8 @@ use std::path::Path;
 use openengine_cluster_testkit::assertions::AssertValue;
 use serde_json::{Value, json};
 
+#[path = "native_v2_cli_bench_run/conditions.rs"]
+mod conditions;
 #[path = "native_v2_cli_bench_run/fixture.rs"]
 mod fixture;
 #[path = "native_v2_cli_bench_run/isolation.rs"]
@@ -113,6 +115,9 @@ fn a_succeeded_run_leaves_a_sample_a_branch_and_nothing_else() {
             "startedAt": started,
             "role": "baseline",
             "tags": {},
+            "conditions": conditions::expected(&fixture),
+            "fingerprint": conditions::sorted_digest(&stored.sample["conditions"]),
+            "host": conditions::this_host(&fixture),
             "outcome": {"status": "succeeded"},
             "wallTimeMs": wall_time,
             "tokenUsage": stored.sample["tokenUsage"],

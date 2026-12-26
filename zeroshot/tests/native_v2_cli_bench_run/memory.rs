@@ -69,45 +69,60 @@ fn graph_hash(fixture: &Fixture, run: &str) -> String {
 }
 
 fn seed(fixture: &Fixture, repository: &str, graph_hash: &str) {
+    insert(
+        fixture,
+        ("seeded-graph", GRAPH_ADVICE),
+        json!({"kind": "graph", "graph_hash": graph_hash, "node_id": "worker",
+            "repository": null}),
+    );
+    seed_repository(
+        fixture,
+        ("seeded-repository", REPOSITORY_ADVICE),
+        repository,
+    );
+}
+
+fn seed_repository(fixture: &Fixture, lesson: (&str, &str), repository: &str) {
     let repository = format!("repo:{:x}", Sha256::digest(repository.as_bytes()));
+    insert(
+        fixture,
+        lesson,
+        json!({"kind": "repository", "repository": repository, "files": ["seed.txt"],
+            "folders": [], "identifiers": [], "keyword_groups": []}),
+    );
+}
+
+/// Stores the lesson as a write of Zeroshot does, which also counts the write.
+fn insert(fixture: &Fixture, (id, advice): (&str, &str), scope: Value) {
     let database = Connection::open(store(fixture)).assert_value();
-    for (id, advice, scope) in [
-        (
-            "seeded-graph",
-            GRAPH_ADVICE,
-            json!({"kind": "graph", "graph_hash": graph_hash, "node_id": "worker",
-                "repository": null}),
-        ),
-        (
-            "seeded-repository",
-            REPOSITORY_ADVICE,
-            json!({"kind": "repository", "repository": repository, "files": ["seed.txt"],
-                "folders": [], "identifiers": [], "keyword_groups": []}),
-        ),
-    ] {
-        let lesson = json!({
-            "schema_version": 1, "id": id, "revision": 1, "scope": scope, "title": "Seeded",
-            "recommendation": advice,
-            "evidence": {"run_id": "seed", "node_id": "worker", "references": ["seed"],
-                "costly_recurring_reason": "seeded by a test"},
-        });
-        let of = |name: &str| scope[name].as_str();
-        database
-            .execute(
-                "INSERT INTO active_memory_records
-                 (id,revision,deleted,kind,repository,graph_hash,node_id,body)
-                 VALUES(?1,1,0,?2,?3,?4,?5,?6)",
-                params![
-                    id,
-                    of("kind"),
-                    of("repository"),
-                    of("graph_hash"),
-                    of("node_id"),
-                    lesson.to_string()
-                ],
-            )
-            .assert_value();
-    }
+    database
+        .execute(
+            "UPDATE active_memory_meta SET generation = generation + 1",
+            [],
+        )
+        .assert_value();
+    let lesson = json!({
+        "schema_version": 1, "id": id, "revision": 1, "scope": scope, "title": "Seeded",
+        "recommendation": advice,
+        "evidence": {"run_id": "seed", "node_id": "worker", "references": ["seed"],
+            "costly_recurring_reason": "seeded by a test"},
+    });
+    let of = |name: &str| scope[name].as_str();
+    database
+        .execute(
+            "INSERT INTO active_memory_records
+             (id,revision,deleted,kind,repository,graph_hash,node_id,body)
+             VALUES(?1,1,0,?2,?3,?4,?5,?6)",
+            params![
+                id,
+                of("kind"),
+                of("repository"),
+                of("graph_hash"),
+                of("node_id"),
+                lesson.to_string()
+            ],
+        )
+        .assert_value();
 }
 
 fn lessons(fixture: &Fixture) -> Vec<String> {
@@ -172,6 +187,48 @@ fn lessons_of_a_repository_without_a_source_are_recalled() {
     let repository = format!("local:{}", fixture.repository.display());
 
     assert_recalled_and_unchanged(&fixture, &repository);
+}
+
+#[test]
+fn the_fingerprint_covers_the_lessons_that_the_run_reads_and_no_others() {
+    let fixture = learning_fixture();
+    normal_run(&fixture);
+    let repository = format!("local:{}", fixture.repository.display());
+    let measured = || {
+        let sample = fixture.sampled(&[]).sample;
+        let digest = sample["conditions"]["activeMemory"]["lessonsDigest"].clone();
+        assert!(digest.is_string(), "{digest}");
+        (digest, sample["fingerprint"].clone())
+    };
+    let without = measured();
+    assert_eq!(without.0, format!("{:x}", Sha256::digest("[]")));
+
+    seed_repository(&fixture, ("other", "Other advice."), "local:/elsewhere");
+    assert_eq!(measured(), without);
+
+    seed_repository(&fixture, ("own", REPOSITORY_ADVICE), &repository);
+    let with = measured();
+    assert_ne!(with.0, without.0);
+    assert_ne!(with.1, without.1);
+}
+
+#[test]
+fn an_unreadable_lessons_store_is_unknown_and_does_not_fail_the_run() {
+    let fixture = learning_fixture();
+    normal_run(&fixture);
+    std::fs::write(store(&fixture), "no database ".repeat(1000)).assert_value();
+
+    let stored = fixture.sampled(&[]);
+
+    assert_eq!(
+        stored.sample["outcome"]["status"], "succeeded",
+        "{}",
+        stored.errors
+    );
+    assert_eq!(
+        stored.sample["conditions"]["activeMemory"],
+        json!({"repository": true, "graph": true, "lessonsDigest": null})
+    );
 }
 
 #[test]

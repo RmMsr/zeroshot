@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
+use openengine_cluster_protocol::Sha256Digest;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 pub const MEMORY_SCHEMA_VERSION: u32 = 1;
 pub const MAX_LESSONS: usize = 10_000;
@@ -155,6 +157,16 @@ pub struct ScopeQuery {
 pub struct MemorySnapshot {
     pub generation: u64,
     pub lessons: Vec<Lesson>,
+}
+
+impl MemorySnapshot {
+    /// Identifies the lessons themselves. `generation` cannot do that: it also counts writes to
+    /// lessons that are not part of this snapshot.
+    pub fn lessons_digest(&self) -> Result<Sha256Digest, ActiveMemoryError> {
+        let digest = Sha256::digest(serde_json::to_vec(&self.lessons)?);
+        Sha256Digest::new(format!("{digest:x}"))
+            .map_err(|error| ActiveMemoryError::Invalid(error.to_string()))
+    }
 }
 
 impl LessonDraft {

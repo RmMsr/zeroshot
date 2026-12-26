@@ -42,7 +42,7 @@ def call_tool():
 
 def main():
     if sys.argv[1:] == ["--version"]:
-        print("codex-cli 0.155.0")
+        print(f"codex-cli {(ROOT / 'version').read_text()}")
         return 0
     if sys.argv[1:2] == ["app-server"]:
         answer_probe()

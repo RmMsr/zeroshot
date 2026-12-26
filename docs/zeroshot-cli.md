@@ -423,7 +423,7 @@ Run a benchmark scenario locally, measure it and store the sample.
 
 Runs the task of .zeroshot/benchmarks/SCENARIO.json with your default profile, or with the profile, graph or runtime plan named in the scenario. The run works in a temporary checkout that holds the start commit and its history: no later commit, tag, remote or uncommitted file of your repository. Your files, index, current branch and remotes stay unchanged. A graph that delivers to a repository, comment or issue, or a script with a declared external effect, is refused before anything starts.
 
-The final files become one commit on the start commit, on the new local branch zeroshot-bench/SCENARIO/SAMPLE-ID. The sample and a patch of the same change are stored in benchmarks/SCENARIO/SAMPLE-ID of the Zeroshot state folder. Prints one JSON document with this path and the sample: outcome, wall time, token usage and loop retries. Progress is written to stderr.
+The final files become one commit on the start commit, on the new local branch zeroshot-bench/SCENARIO/SAMPLE-ID. The sample and a patch of the same change are stored in benchmarks/SCENARIO/SAMPLE-ID of the Zeroshot state folder. Prints one JSON document with this path and the sample: starting conditions, host, outcome, wall time, token usage and loop retries. Progress is written to stderr.
 
 The exit code is 0 once the complete sample is stored, also when the run itself failed: its outcome is part of the result. Any other exit code means that there is no complete sample. Ctrl-C stops the measured run and stores its sample; before that run it stores nothing.
 

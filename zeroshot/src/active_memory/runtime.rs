@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use openengine_cluster_protocol::RunId;
+use openengine_cluster_protocol::{RunId, Sha256Digest};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -167,6 +167,11 @@ impl PreparedActiveMemory {
             repository,
             graph_hash,
         })
+    }
+
+    /// Identity of the lessons in the frozen snapshot that this run reads.
+    pub(crate) fn lessons_digest(&self) -> Result<Sha256Digest, ActiveMemoryError> {
+        self.snapshot.lessons_digest()
     }
 
     /// The global agents reuse the same admitted provider adapters with isolated sessions.

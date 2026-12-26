@@ -7,12 +7,14 @@ use openengine_cluster_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::conditions::Conditions;
+use super::host::Host;
 use super::super::NativeV2CliError;
 use super::super::support::{CommitPaths, cleanup_temporary, invalid, write_and_commit};
 use crate::execution::platform::{FileAccess, private_directory, private_file};
 
 pub(super) const SCHEMA: &str = "zeroshot.benchmark-sample/v1";
-const FOLDER: &str = "benchmarks";
+pub(super) const FOLDER: &str = "benchmarks";
 const RECORD: &str = "sample.json";
 const PATCH: &str = "result.patch";
 
@@ -28,6 +30,10 @@ pub(super) struct Sample {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) experiment: Option<String>,
     pub(super) tags: BTreeMap<String, String>,
+    pub(super) conditions: Conditions,
+    /// See [`Conditions::fingerprint`].
+    pub(super) fingerprint: Sha256Digest,
+    pub(super) host: Host,
     pub(super) outcome: Outcome,
     pub(super) wall_time_ms: u64,
     /// Null when the run reported no usage, which differs from zero tokens.

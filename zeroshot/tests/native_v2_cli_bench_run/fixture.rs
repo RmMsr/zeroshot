@@ -49,6 +49,7 @@ impl Fixture {
         fixture.later = fixture.commit("later work", "later.txt", LATER_WORK);
         fixture.git(&["tag", "v1"]);
         fixture.agent("printf 'made by the agent\\n' > added.txt");
+        fixture.codex_version("0.155.0");
         fixture.write("graph.json", &local_graph::graph());
         fixture.write("runtime.json", &runtime());
         fixture.scenario("fix", json!({}));
@@ -87,6 +88,11 @@ impl Fixture {
     /// Shell commands that the agent runs in its workspace.
     pub(super) fn agent(&self, commands: &str) {
         fs::write(self.path("agent.sh"), commands).assert_value();
+    }
+
+    /// What the fake Codex reports as its version.
+    pub(super) fn codex_version(&self, version: &str) {
+        fs::write(self.path("version"), version).assert_value();
     }
 
     /// Something that the agent or the fake Codex stored outside the workspace.

@@ -7,9 +7,9 @@ use openengine_cluster_protocol::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use super::super::{NativeV2CliError, ProfileReference, definition, execution, parser};
+use super::digest::sorted_digest;
 use super::git;
 
 const SCHEMA: &str = "zeroshot.benchmark-scenario/v1";
@@ -67,7 +67,6 @@ impl Scenario {
     /// how the task is solved, so an experiment with another graph stays comparable with its
     /// baseline.
     pub(super) fn digest(&self) -> Result<Sha256Digest, NativeV2CliError> {
-        // `Value` keeps the keys of every object sorted, including those of the input.
         let task = json!({
             "schema": self.schema,
             "repository": self.repository,
@@ -75,9 +74,7 @@ impl Scenario {
             "referenceCommit": self.reference_commit,
             "input": self.input,
         });
-        let digest = Sha256::digest(serde_json::to_vec(&task)?);
-        Sha256Digest::new(format!("{digest:x}"))
-            .map_err(|error| NativeV2CliError::Local(error.to_string()))
+        sorted_digest(&task)
     }
 
     pub(super) fn profile(&self) -> Result<Option<ProfileReference>, NativeV2CliError> {

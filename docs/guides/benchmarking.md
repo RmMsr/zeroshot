@@ -166,22 +166,25 @@ benchmarks/SCENARIO/SAMPLE-ID/result.patch
 
 A folder without `sample.json` is not a sample. It is left over from an interrupted command.
 
-| Field        | Content                                                                                  |
-| ------------ | ---------------------------------------------------------------------------------------- |
-| `schema`     | Format version, `zeroshot.benchmark-sample/v1`                                           |
-| `id`         | Sample ID. IDs sort by creation time                                                     |
-| `scenario`   | The scenario's `name`, `startCommit` and `digest`                                        |
-| `startedAt`  | Start of the measured run in milliseconds since 1970                                     |
-| `role`       | `baseline` or `experiment`                                                               |
-| `experiment` | Name of the experiment, only for that role                                               |
-| `tags`       | Labels given with `--tag`                                                                |
-| `outcome`    | `status` is `succeeded` or `failed`. A failure has a `reason`                            |
-| `wallTimeMs` | Time from submitting the run until its end was observed                                  |
-| `tokenUsage` | Tokens as [reported by the run](observe-and-control.md), or `null` when it reported none |
-| `retries`    | Repeated loop rounds, or `null` when they could not be determined                        |
-| `runId`      | The run, for `zeroshot status`, `zeroshot logs` and `zeroshot watch`                     |
-| `branch`     | Local branch with the result, or `null` when it could not be collected                   |
-| `headCommit` | Commit of that branch, or `null`                                                         |
+| Field         | Content                                                                                  |
+| ------------- | ---------------------------------------------------------------------------------------- |
+| `schema`      | Format version, `zeroshot.benchmark-sample/v1`                                           |
+| `id`          | Sample ID. IDs sort by creation time                                                     |
+| `scenario`    | The scenario's `name`, `startCommit` and `digest`                                        |
+| `startedAt`   | Start of the measured run in milliseconds since 1970                                     |
+| `role`        | `baseline` or `experiment`                                                               |
+| `experiment`  | Name of the experiment, only for that role                                               |
+| `tags`        | Labels given with `--tag`                                                                |
+| `conditions`  | [Starting conditions](#starting-conditions) of the run and its agent nodes               |
+| `fingerprint` | Digest of `conditions`. Runs under equal conditions have the same one                    |
+| `host`        | The [machine](#host) that the command ran on                                             |
+| `outcome`     | `status` is `succeeded` or `failed`. A failure has a `reason`                            |
+| `wallTimeMs`  | Time from submitting the run until its end was observed                                  |
+| `tokenUsage`  | Tokens as [reported by the run](observe-and-control.md), or `null` when it reported none |
+| `retries`     | Repeated loop rounds, or `null` when they could not be determined                        |
+| `runId`       | The run, for `zeroshot status`, `zeroshot logs` and `zeroshot watch`                     |
+| `branch`      | Local branch with the result, or `null` when it could not be collected                   |
+| `headCommit`  | Commit of that branch, or `null`                                                         |
 
 `retries` counts every round of a loop after its first, over all loops of the graph and each time a
 loop is entered. A review loop that passes in its third round has 2 retries. Repeated attempts of a
@@ -199,6 +202,62 @@ The reason of a failed outcome is the one that the run reports, with three addit
 - `controller_lost`: the run's controller process died, or it gave no answer for two minutes. The
   command then force-stops the run.
 - `stop_unconfirmed`: the command had to stop the run but could not confirm that it ended.
+
+### Starting conditions
+
+A difference between two samples only means something when you know what else differed. `conditions`
+records what the measured run started with:
+
+| Field             | Content                                                                                     |
+| ----------------- | ------------------------------------------------------------------------------------------- |
+| `zeroshotVersion` | Version of Zeroshot                                                                         |
+| `target`          | Always `local`, the only place where benchmarks run                                         |
+| `size`            | Run size, `host` for a local run                                                            |
+| `graph`           | The complete graph with saved profiles expanded as `spec`, and its `digest`                 |
+| `runtimePlan`     | The complete runtime plan as `plan`, and its `digest`. The size is always filled in         |
+| `activeMemory`    | Whether `repository` and `graph` lessons are enabled, and the `lessonsDigest` of those read |
+| `nodes`           | For each agent node its `harness`, `harnessVersion`, `provider`, `model` and `effort`       |
+
+`null` always means unknown, and an unknown condition never fails the run:
+
+- `harnessVersion` is the version that the run's own check of the harness found. It is `null` when
+  Zeroshot has no version check for that harness, or when the run left no record of it.
+- `effort` is `null` when the runtime plan sets none. The harness then uses its own default, which
+  Zeroshot does not know.
+- `lessonsDigest` is `null` when Active Memory was unavailable or the run left no record. A run that
+  reads no lessons has the digest of an empty list instead.
+
+Script, decision and request nodes have no entry in `nodes`; the runtime plan describes them.
+
+`fingerprint` is the SHA-256 of `conditions`, written as compact JSON with sorted keys. The digests of
+the graph and the runtime plan are computed the same way from the stored `spec` and `plan`, in which
+Zeroshot has filled in defaults and sorted lists without a meaningful order. The fingerprint leaves
+out everything else: the scenario, which has its own digest, the host, role, experiment, tags, times
+and outcome. An unknown value takes part as `null`.
+
+Zeroshot cannot detect every condition. Record these with `--tag`, for example
+`--tag build=3f9c2ab`:
+
+- Development builds of Zeroshot all report the same placeholder version.
+- Personal settings of a harness, such as its global configuration or instruction files, are not part
+  of the runtime plan and are not detected.
+
+!!! warning "Check a sample before you share it"
+
+    A sample holds the full graph and runtime plan, including the instructions of every node.
+
+### Host
+
+`host` describes the machine: `operatingSystem` with `name` and `version`, `cpuModel`, `cores` and
+`memoryBytes`. `cores` counts those available to Zeroshot, which can be fewer than the machine has. A
+value that the system does not tell is `null`; many ARM machines running Linux do not name their CPU
+model.
+
+`id` tells samples of different machines apart without naming them. It is a random UUID, created with
+the first sample and kept in `benchmarks/host.id` of the state folder. It is not derived from the
+machine, and the host name is not recorded. Machines that share a state folder, or have a copy of the
+same one, share the ID; delete the file in a copy to get a new ID. `id` is `null` when the file cannot
+be read or written.
 
 ### Inspect the result
 

@@ -13,8 +13,14 @@ use super::support::{cleanup_temporary, invalid};
 
 #[path = "bench/checkout.rs"]
 mod checkout;
+#[path = "bench/conditions.rs"]
+mod conditions;
+#[path = "bench/digest.rs"]
+mod digest;
 #[path = "bench/git.rs"]
 mod git;
+#[path = "bench/host.rs"]
+mod host;
 #[path = "bench/run.rs"]
 mod run;
 #[path = "bench/sample.rs"]
@@ -71,8 +77,8 @@ pub enum BenchCommand {
     /// The final files become one commit on the start commit, on the new local branch
     /// zeroshot-bench/SCENARIO/SAMPLE-ID. The sample and a patch of the same change are stored in
     /// benchmarks/SCENARIO/SAMPLE-ID of the Zeroshot state folder. Prints one JSON document with
-    /// this path and the sample: outcome, wall time, token usage and loop retries. Progress is
-    /// written to stderr.
+    /// this path and the sample: starting conditions, host, outcome, wall time, token usage and
+    /// loop retries. Progress is written to stderr.
     ///
     /// The exit code is 0 once the complete sample is stored, also when the run itself failed: its
     /// outcome is part of the result. Any other exit code means that there is no complete sample.

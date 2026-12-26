@@ -2,6 +2,7 @@ use openengine_cluster_testkit::assertions::{AssertError as _, AssertValue as _}
 use serde_json::{Value, json};
 
 use super::*;
+use crate::native_v2_candidate::test_support::{full_graph, success_node};
 
 fn document() -> Value {
     json!({
@@ -15,6 +16,32 @@ fn document() -> Value {
         "startedAt": 1_798_239_426_902_u64,
         "role": "baseline",
         "tags": {},
+        "conditions": {
+            "zeroshotVersion": "1.2.3",
+            "target": "local",
+            "size": "host",
+            "graph": {
+                "digest": "b".repeat(64),
+                "spec": full_graph(vec![success_node()]),
+            },
+            "runtimePlan": {
+                "digest": "c".repeat(64),
+                "plan": {"harness": "codex", "provider": "openai", "size": "host", "nodes": {}},
+            },
+            "activeMemory": {"repository": true, "graph": false, "lessonsDigest": null},
+            "nodes": {"worker": {
+                "harness": "codex", "harnessVersion": null, "provider": "openai",
+                "model": "gpt-5.6", "effort": null,
+            }},
+        },
+        "fingerprint": "d".repeat(64),
+        "host": {
+            "id": null,
+            "operatingSystem": {"name": "Linux", "version": null},
+            "cpuModel": null,
+            "cores": null,
+            "memoryBytes": null,
+        },
         "outcome": {"status": "succeeded"},
         "wallTimeMs": 1078,
         "tokenUsage": null,
@@ -33,7 +60,20 @@ fn unknown_values_are_stored_as_null() {
 
 #[test]
 fn unknown_fields_are_rejected_at_every_level() {
-    for place in ["", "/scenario", "/outcome"] {
+    for place in [
+        "",
+        "/scenario",
+        "/outcome",
+        "/conditions",
+        "/conditions/graph",
+        "/conditions/graph/spec",
+        "/conditions/runtimePlan",
+        "/conditions/runtimePlan/plan",
+        "/conditions/activeMemory",
+        "/conditions/nodes/worker",
+        "/host",
+        "/host/operatingSystem",
+    ] {
         let mut sample = document();
         let object = sample.pointer_mut(place).assert_value();
         object["surprise"] = json!(1);
@@ -41,6 +81,18 @@ fn unknown_fields_are_rejected_at_every_level() {
             .assert_error()
             .to_string();
         assert!(error.contains("surprise"), "{place}: {error}");
+    }
+}
+
+#[test]
+fn a_sample_without_its_starting_conditions_is_rejected() {
+    for field in ["conditions", "fingerprint", "host"] {
+        let mut sample = document();
+        sample.as_object_mut().assert_value().remove(field);
+        let error = serde_json::from_value::<Sample>(sample)
+            .assert_error()
+            .to_string();
+        assert!(error.contains(field), "{error}");
     }
 }
 
