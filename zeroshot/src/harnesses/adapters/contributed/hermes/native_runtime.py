@@ -2,6 +2,7 @@
 import importlib.util
 from functools import partial, wraps
 import json
+import math
 import os
 from pathlib import Path
 import queue
@@ -129,6 +130,80 @@ def counter_delta(before, after):
     if any(not 0 <= value <= MAX_COUNTER for value in counts):
         return None
     return dict(zip(("input", "output", "cacheRead", "cacheWrite"), counts))
+
+
+class Costs:
+    """The cost Hermes states for the model calls of this process, or None unless each call has one.
+
+    The session total of Hermes is no substitute: it silently leaves out calls without a price, and
+    auxiliary calls such as the session title are not part of it. Hermes writes the cost of each
+    call to its session store, so observe it there. NousResearch/hermes-agent at v0.22.5:
+    agent/turn_usage.py (record_response_usage) and agent/aux_accounting.py (record_aux_usage)."""
+
+    def __init__(self, manager, store):
+        self.lock = threading.Lock()
+        self.calls, self.auxiliary_calls = [0, 0], [0, 0]  # started, priced
+        self.usd = 0.0
+        for hook, callback in (("pre_api_request", self.start), ("pre_auxiliary_call", self.start_auxiliary)):
+            manager._hooks.setdefault(hook, []).append(callback)
+        for method, counts in (("queue_token_counts", self.calls), ("record_auxiliary_usage", self.auxiliary_calls)):
+            # A store without the method states no cost, which leaves the started calls unpriced.
+            if hasattr(store, method):
+                setattr(store, method, self.observed(getattr(store, method), counts))
+
+    def start(self, **_):
+        with self.lock:
+            self.calls[0] += 1
+
+    def start_auxiliary(self, **_):
+        with self.lock:
+            self.auxiliary_calls[0] += 1
+
+    def observed(self, native, counts):
+        @wraps(native)
+        def record(*args, **usage):
+            self.record(counts, usage)
+            return native(*args, **usage)
+        return record
+
+    def record(self, counts, usage):
+        usd = usage.get("estimated_cost_usd")
+        # Status "unknown" beside an amount: only the advisors of the call had a price. Zero is
+        # what Hermes writes for calls included in a subscription, not what they cost.
+        if (type(usd) in (int, float) and math.isfinite(usd) and usd > 0
+                and usage.get("cost_status") != "unknown"):
+            with self.lock:
+                counts[1] += 1
+                self.usd += usd
+
+    def total(self):
+        with self.lock:
+            priced = all(started == stated for started, stated in (self.calls, self.auxiliary_calls))
+            return self.usd if priced and self.usd > 0 else None
+
+
+class ToolCalls:
+    """Forwards the start and end of the agent's own tool calls. A call that Hermes blocks
+    never starts, and tools of a delegated agent run within the call that delegated to it."""
+
+    def __init__(self, emit):
+        self.emit, self.open, self.lock = emit, set(), threading.Lock()
+
+    def started(self, call_id, *_):
+        with self.lock:
+            self.open.add(call_id)
+            self.emit("tool_call", id=call_id, completed=False)
+
+    def completed(self, call_id, *_):
+        with self.lock:
+            self.open.discard(call_id)
+            self.emit("tool_call", id=call_id, completed=True)
+
+    def settle(self):
+        """End the calls whose completion Hermes did not report, because it stopped the turn first."""
+        with self.lock:
+            while self.open:
+                self.emit("tool_call", id=self.open.pop(), completed=True)
 
 
 REMOTE_PROCESS_PROBE = r'''
@@ -314,7 +389,8 @@ def merge_options(config, options):
 class Runtime:
     def __init__(self, emit):
         self.emit = emit
-        self.agent = self.db = self.usage = self.authority = self.policy = None
+        self.agent = self.db = self.usage = self.costs = self.authority = self.policy = None
+        self.tool_calls = ToolCalls(emit)
         self.stop = threading.Event()
         self.turn_active = threading.Event()
         self.closing = threading.Event()
@@ -357,6 +433,7 @@ class Runtime:
         self.usage = Usage(get_plugin_manager(), self.emit)
         sibling("native_memory").install(frame.get("memoryCapability"), self.tool, frame["memoryContextBytes"])
         self.db = SessionDB(db_path=Path(frame["dbPath"]))
+        self.costs = Costs(get_plugin_manager(), self.db)
         session_id = self.db.resolve_resume_session_id(frame["sessionId"])
         from gateway.session_policy import policy_scope
         from agent.managed_worker import discover_profile_mcp
@@ -373,6 +450,7 @@ class Runtime:
                 ephemeral_system_prompt=os.getenv("HERMES_EPHEMERAL_SYSTEM_PROMPT") or resolve_ephemeral_system_prompt(config),
                 prefill_messages=_load_prefill_messages(_resolve_prefill_messages_file(config), get_hermes_home()),
                 stream_delta_callback=lambda text: self.emit("text", text=text) if text else None,
+                tool_start_callback=self.tool_calls.started, tool_complete_callback=self.tool_calls.completed,
                 **kwargs, **checkpoint_agent_kwargs(config),
                 **routing_agent_kwargs(config, frame["model"], self.authority.provider, kwargs.get("base_url")))
         from tools.approval_context import set_current_session_key
@@ -432,7 +510,10 @@ class Runtime:
             self.usage.begin(self.agent)
             with policy_scope(self.policy), self.authority.auxiliary_scope(self.agent):
                 history = self.db.get_messages_as_conversation(self.agent.session_id)
-                result = self.agent.run_conversation(text, conversation_history=history)
+                try:
+                    result = self.agent.run_conversation(text, conversation_history=history)
+                finally:
+                    self.tool_calls.settle()
                 self.wait_for_titles()
             if self.stop.is_set():
                 result.update(interrupted=True, completed=False)
@@ -516,7 +597,8 @@ class Runtime:
         clean("children", lambda: confirm_children(children, self.sanitize_child))
         if failures:
             raise BridgeError("Hermes native runtime could not confirm cleanup (" + "; ".join(failures) + ").")
-        self.emit("closed", clean=True)
+        # Title and delegated calls can outlive their turn, so the cost is complete only here.
+        self.emit("closed", clean=True, cost=self.costs.total() if self.costs is not None else None)
 
     def confirm_helpers(self, registry):
         from agent import title_generator

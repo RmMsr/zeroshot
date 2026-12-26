@@ -298,12 +298,14 @@ because harnesses write it for models whose price they do not know.
 | Claude Code | yes                 | yes  |
 | Codex       | yes                 | no   |
 | Copilot     | yes                 | no   |
-| Hermes      | no                  | no   |
+| Hermes      | yes                 | yes  |
 | OpenCode    | no                  | yes  |
 | Pi          | yes                 | yes  |
 
 The total and waiting time are known for all of them. A value can still be missing, for example the
-cost of an agent that was stopped before it stated one.
+cost of an agent that was stopped before it stated one. Hermes states a cost for each model call. When
+one of them has none, for example because it failed or its model has no known price, the cost of that
+agent is unknown instead of too low.
 
 ### Inspect the result
 

@@ -7,6 +7,7 @@ use serde_json::json;
 
 use super::*;
 use crate::native_v2_candidate::test_support::TestDirectory;
+use crate::native_v2_contract::InvocationMeasurement;
 use crate::native_v2_runner::DurableNodeEvent;
 use crate::native_v2_runner::test_support::control;
 
@@ -124,28 +125,73 @@ async fn native_uncached_input_is_preserved_with_both_cache_buckets() {
     assert_eq!(usage.cache_creation_input_tokens.assert_value().get(), 7);
 }
 
+/// Runs one invocation with `turn` in place of the turn's text and `closed` as the closing event.
+#[cfg(unix)]
+async fn measured(turn: &str, closed: Option<&str>) -> InvocationMeasurement {
+    let directory = TestDirectory::new("hermes-measurement");
+    let text = "emit({'type':'text','text':init['authority'].get('apiKey') or 'native text'})";
+    let mut source = fixture("{\"response\":null}", closed.is_some()).replace(text, turn);
+    if let Some(closed) = closed {
+        source = source.replace("'type':'closed','clean':True", closed);
+    }
+    let adapter = adapter(&directory, &source);
+    let (_cancel, control, mut durable) = control();
+    let drain = async {
+        let mut measurements = Vec::new();
+        while let Ok(event) = durable.recv().await {
+            if let DurableNodeEvent::InvocationMeasured(measurement) = event {
+                measurements.push(measurement.assert_value());
+            }
+        }
+        measurements
+    };
+    let (outcome, measurements) = tokio::join!(adapter.run(invocation(&[]), control), drain);
+    assert_eq!(outcome.is_ok(), closed.is_some());
+    assert_eq!(measurements.len(), 1);
+    assert!(measurements[0].duration_ms > 0);
+    measurements[0]
+}
+
 #[cfg(unix)]
 #[tokio::test]
-async fn every_runtime_is_measured_once_without_a_tool_time_or_cost() {
-    for clean in [true, false] {
-        let directory = TestDirectory::new("hermes-measurement");
-        let adapter = adapter(&directory, &fixture("{\"response\":null}", clean));
-        let (_cancel, control, mut durable) = control();
-        let drain = async {
-            let mut measurements = Vec::new();
-            while let Ok(event) = durable.recv().await {
-                if let DurableNodeEvent::InvocationMeasured(measurement) = event {
-                    measurements.push(measurement.assert_value());
-                }
-            }
-            measurements
-        };
-        let (outcome, measurements) = tokio::join!(adapter.run(invocation(&[]), control), drain);
-        assert_eq!(outcome.is_ok(), clean);
-        assert_eq!(measurements.len(), 1);
-        assert!(measurements[0].duration_ms > 0);
-        assert_eq!(measurements[0].tool_ms, None);
-        assert_eq!(measurements[0].cost_nano_usd, None);
+async fn cost_is_what_the_closed_bridge_states() {
+    for (closed, cost) in [
+        (
+            "'type':'closed','clean':True,'cost':0.0125",
+            Some(12_500_000),
+        ),
+        // One call without a price, or none at all.
+        ("'type':'closed','clean':True,'cost':None", None),
+        ("'type':'closed','clean':True", None),
+        ("'type':'closed','clean':True,'cost':0", None),
+    ] {
+        let measurement = measured("pass", Some(closed)).await;
+        assert_eq!(measurement.cost_nano_usd, cost, "{closed}");
+        assert_eq!(measurement.tool_ms, Some(0));
+    }
+    assert_eq!(measured("pass", None).await.cost_nano_usd, None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn tool_time_is_the_time_between_native_start_and_completion() {
+    const CLOSED: Option<&str> = Some("'type':'closed','clean':True");
+    let call = |id: &str, completed: &str| {
+        format!("emit({{'type':'tool_call','id':{id},'completed':{completed}}})")
+    };
+    let start = call("'call_0'", "False");
+    let end = call("'call_0'", "True");
+    let sleep = "import time; time.sleep(0.1)";
+
+    // A model may use the same ID again for a later call.
+    let twice = [start.as_str(), sleep, &end, sleep, &start, sleep, &end].join("; ");
+    let measurement = measured(&twice, CLOSED).await;
+    let tool_ms = measurement.tool_ms.assert_value();
+    assert!(tool_ms >= 150, "{tool_ms}");
+    assert!(tool_ms + 50 < measurement.duration_ms, "{measurement:?}");
+
+    for untimed in [end, call("None", "False"), call("''", "False")] {
+        assert_eq!(measured(&untimed, CLOSED).await.tool_ms, None, "{untimed}");
     }
 }
 

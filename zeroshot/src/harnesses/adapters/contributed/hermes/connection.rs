@@ -7,12 +7,13 @@ use serde_json::{Value, json};
 use crate::execution::process::{
     ProcessFrame, ProcessRunnerError, ProcessStdout, MAX_PROCESS_MESSAGE_BYTES,
 };
+use crate::harnesses::adapters::core::tool_activity::{ToolActivity, ToolIdentity};
 use crate::native_v2_capsule::provider_json_lines::{
     ProviderJsonLine, ProviderJsonLines, parse_provider_json,
 };
 use crate::native_v2_capsule::provider_process::{
     ProviderEmission, ProviderFailureRetry, ProviderProcess, require_process_cleanup,
-    report_cleanup_failure,
+    report_cleanup_failure, stated_cost,
 };
 use crate::native_v2_capsule::provider_process::text::ProviderText;
 use crate::native_v2_contract::TokenUsageDelta;
@@ -40,6 +41,8 @@ pub(super) struct HermesConnection<'a> {
     usage_reported: bool,
     redactions: Vec<String>,
     native_failure: Option<String>,
+    tools: ToolActivity,
+    cost_nano_usd: Option<u64>,
 }
 
 impl<'a> HermesConnection<'a> {
@@ -66,6 +69,8 @@ impl<'a> HermesConnection<'a> {
             usage_reported: false,
             redactions,
             native_failure: None,
+            tools: ToolActivity::default(),
+            cost_nano_usd: None,
         }
     }
 
@@ -226,13 +231,33 @@ impl<'a> HermesConnection<'a> {
                 }
             }
             Some("usage") => self.record_usage(event.get("usage")).await?,
-            Some("closed") => self.closed = event["clean"] == true,
+            Some("tool_call") => self.record_tool_call(event),
+            Some("closed") => {
+                self.closed = event["clean"] == true;
+                self.cost_nano_usd = stated_cost(event.get("cost"), None);
+            }
             Some("error") => {
                 return Err(self.native_error(event));
             }
             _ => {}
         }
         self.publish(emissions, final_output).await
+    }
+
+    // The bridge forwards tool_start_callback and tool_complete_callback of the agent.
+    // NousResearch/hermes-agent at v0.22.5: agent/tool_executor.py (_begin_tool_execution and
+    // _emit_tool_complete_and_risk).
+    fn record_tool_call(&mut self, event: &Value) {
+        let identity = ToolIdentity {
+            name: "unknown".to_owned(),
+            id: event["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned),
+        };
+        self.tools.record(identity, event["completed"] == true);
+        // Some models number their calls anew in each response.
+        self.tools.forget_ids();
     }
 
     async fn publish(
@@ -254,7 +279,7 @@ impl<'a> HermesConnection<'a> {
     async fn next(&mut self) -> Result<Option<Value>, NodeRunnerError> {
         loop {
             if let Some(record) = self.pending.pop_front() {
-                return match record {
+                let event = match record {
                     ProviderJsonLine::Record(bytes) => parse_provider_json(&bytes)
                         .map(Some)
                         .map_err(|_| failure("Hermes emitted an invalid private event")),
@@ -262,6 +287,10 @@ impl<'a> HermesConnection<'a> {
                         Err(failure("Hermes emitted an oversized private event"))
                     }
                 };
+                if event.is_err() {
+                    self.tools.lose_record();
+                }
+                return event;
             }
             if self.eof {
                 return Ok(None);
@@ -352,8 +381,10 @@ impl<'a> HermesConnection<'a> {
         };
         let ended = tokio::time::Instant::now();
         let published = self.final_output(native_clean, outcome.is_ok()).await;
-        // The bridge reports a tool by name only, without its end, and Hermes states no cost.
-        let measurement = process.clock().measure(ended, None, None);
+        let measurement =
+            process
+                .clock()
+                .measure(ended, self.tools.time(ended), self.cost_nano_usd);
         self.control.record_invocation(Some(measurement)).await;
         if require_process_cleanup(&completion).is_err() || !native_clean {
             let primary_failure = outcome.as_ref().err().map(ToString::to_string);

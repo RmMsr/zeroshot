@@ -482,6 +482,91 @@ class UsageTests(unittest.TestCase):
         self.assertIsNone(self.usage.result({"completed": True}))
 
 
+class CostTests(unittest.TestCase):
+    def setUp(self):
+        self.manager = SimpleNamespace(_hooks={})
+        self.rows = []
+        self.store = SimpleNamespace(
+            queue_token_counts=lambda session, **usage: self.rows.append(usage),
+            record_auxiliary_usage=lambda session, task, **usage: self.rows.append(usage))
+        self.costs = runtime.Costs(self.manager, self.store)
+
+    def fire(self, hook):
+        for callback in self.manager._hooks[hook]:
+            callback(session_id="worker", api_request_id="request")
+
+    def call(self, usd, status="estimated"):
+        self.fire("pre_api_request")
+        self.store.queue_token_counts("worker", estimated_cost_usd=usd, cost_status=status, input_tokens=11)
+
+    def auxiliary(self, usd):
+        self.fire("pre_auxiliary_call")
+        self.store.record_auxiliary_usage("worker", "title_generation", estimated_cost_usd=usd, input_tokens=2)
+
+    def test_priced_turns_and_auxiliary_calls_add_up_and_still_reach_the_store(self):
+        self.call(0.25)
+        self.auxiliary(0.125)
+        self.call(0.5, status="actual")
+        self.assertEqual(self.costs.total(), 0.875)
+        self.assertEqual([row["estimated_cost_usd"] for row in self.rows], [0.25, 0.125, 0.5])
+
+    def test_no_call_states_no_cost(self):
+        self.assertIsNone(self.costs.total())
+
+    def test_one_call_without_a_price_leaves_the_cost_unknown(self):
+        unpriced = {
+            "no price": lambda: self.call(None, status="unknown"),
+            "included in a subscription": lambda: self.call(0.0, status="included"),
+            "only the advisors have a price": lambda: self.call(0.1, status="unknown"),
+            "not a number": lambda: self.call(float("nan")),
+            "failed or without usage": lambda: self.fire("pre_api_request"),
+            "auxiliary without a price": lambda: self.auxiliary(None),
+            "auxiliary without usage": lambda: self.fire("pre_auxiliary_call"),
+        }
+        for name, call in unpriced.items():
+            with self.subTest(name):
+                self.setUp()
+                self.call(0.25)
+                call()
+                self.call(0.25)
+                self.assertIsNone(self.costs.total())
+
+    def test_store_without_the_native_methods_states_no_cost(self):
+        manager = SimpleNamespace(_hooks={})
+        costs = runtime.Costs(manager, SimpleNamespace())
+        manager._hooks["pre_api_request"][0]()
+        self.assertIsNone(costs.total())
+
+
+class ToolCallTests(unittest.TestCase):
+    def setUp(self):
+        self.events = []
+        self.bridge = runtime.Runtime(lambda kind, **fields: self.events.append((kind, fields)))
+
+    def test_start_and_completion_carry_the_call_id_but_no_arguments(self):
+        self.bridge.tool_calls.started("call_1", "terminal", {"command": "private"})
+        self.bridge.tool_calls.completed("call_1", "terminal", {"command": "private"}, "private result")
+        self.bridge.tool_calls.settle()
+        self.assertEqual(self.events, [("tool_call", {"id": "call_1", "completed": False}),
+                                       ("tool_call", {"id": "call_1", "completed": True})])
+
+    def test_call_without_a_reported_completion_ends_with_its_turn(self):
+        from contextlib import nullcontext
+        policy = ModuleType("gateway.session_policy")
+        policy.policy_scope = lambda _policy: nullcontext()
+        def conversation(*_, **__):
+            self.bridge.tool_calls.started("call_1", "terminal", {})
+            raise RuntimeError("native turn failed")
+        self.bridge.usage = SimpleNamespace(begin=lambda _agent: None)
+        self.bridge.authority = SimpleNamespace(auxiliary_scope=lambda _agent: nullcontext())
+        self.bridge.db = SimpleNamespace(get_messages_as_conversation=lambda _session: [])
+        self.bridge.agent = SimpleNamespace(session_id="worker", run_conversation=conversation)
+        with patch.dict("sys.modules", {"gateway": ModuleType("gateway"), "gateway.session_policy": policy}):
+            with self.assertRaises(RuntimeError):
+                self.bridge.prompt("text")
+        self.assertEqual(self.events[-1], ("tool_call", {"id": "call_1", "completed": True}))
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--native-profile"]:
         native_profile_proof()
