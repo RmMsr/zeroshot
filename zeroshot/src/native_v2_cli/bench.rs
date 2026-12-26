@@ -1,4 +1,5 @@
-//! Benchmark scenarios of the invoking checkout: repeatable tasks taken from historic commits.
+//! Benchmark scenarios of the invoking checkout: repeatable tasks taken from historic commits, and
+//! their measured runs.
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -10,11 +11,19 @@ use serde_json::{Value, json};
 use super::NativeV2CliError;
 use super::support::{cleanup_temporary, invalid};
 
+#[path = "bench/checkout.rs"]
+mod checkout;
 #[path = "bench/git.rs"]
 mod git;
+#[path = "bench/run.rs"]
+mod run;
+#[path = "bench/sample.rs"]
+mod sample;
 #[path = "bench/scenario.rs"]
 mod scenario;
 
+pub use run::BenchRunArgs;
+pub(super) use run::run;
 use scenario::{LoadError, Scenario};
 
 /// Checkout-relative folder of the scenario files.
@@ -50,15 +59,41 @@ pub enum BenchCommand {
     /// JSON sorted by name. An invalid scenario carries its problem and how to fix it; it does not
     /// hide the others or fail the command.
     List,
+    /// Run a benchmark scenario locally, measure it and store the sample.
+    ///
+    /// Runs the task of .zeroshot/benchmarks/SCENARIO.json with your default profile, or with the
+    /// profile, graph or runtime plan named in the scenario. The run works in a temporary checkout
+    /// that holds the start commit and its history: no later commit, tag, remote or uncommitted
+    /// file of your repository. Your files, index, current branch and remotes stay unchanged. A
+    /// graph that delivers to a repository, comment or issue, or a script with a declared external
+    /// effect, is refused before anything starts.
+    ///
+    /// The final files become one commit on the start commit, on the new local branch
+    /// zeroshot-bench/SCENARIO/SAMPLE-ID. The sample and a patch of the same change are stored in
+    /// benchmarks/SCENARIO/SAMPLE-ID of the Zeroshot state folder. Prints one JSON document with
+    /// this path and the sample: outcome, wall time, token usage and loop retries. Progress is
+    /// written to stderr.
+    ///
+    /// The exit code is 0 once the complete sample is stored, also when the run itself failed: its
+    /// outcome is part of the result. Any other exit code means that there is no complete sample.
+    /// Ctrl-C stops the measured run and stores its sample; before that run it stores nothing.
+    Run(BenchRunArgs),
 }
 
-pub(super) async fn execute(command: &BenchCommand) -> Result<Value, NativeV2CliError> {
-    let directory = std::env::current_dir().map_err(|error| {
+async fn invoking_checkout() -> Result<PathBuf, NativeV2CliError> {
+    git::checkout_root(&current_directory()?).await
+}
+
+fn current_directory() -> Result<PathBuf, NativeV2CliError> {
+    std::env::current_dir().map_err(|error| {
         invalid(&format!(
             "could not read the current folder: {error}; change to an existing folder and retry"
         ))
-    })?;
-    let root = git::checkout_root(&directory).await?;
+    })
+}
+
+/// Executes the commands that need no backend. `None` leaves the command to [`run`].
+pub(super) async fn execute(command: &BenchCommand) -> Result<Option<Value>, NativeV2CliError> {
     match command {
         BenchCommand::Add {
             from_commit,
@@ -70,9 +105,10 @@ pub(super) async fn execute(command: &BenchCommand) -> Result<Value, NativeV2Cli
                 name: name.as_deref(),
                 input: input.as_deref(),
             };
-            add(&root, request).await
+            add(&invoking_checkout().await?, request).await.map(Some)
         }
-        BenchCommand::List => list(&root).await,
+        BenchCommand::List => list(&invoking_checkout().await?).await.map(Some),
+        BenchCommand::Run(_) => Ok(None),
     }
 }
 

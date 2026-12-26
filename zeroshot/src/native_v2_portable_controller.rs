@@ -162,6 +162,9 @@ pub struct PortableControllerBootstrap {
     pub checkpoint_repository: PathBuf,
     /// Host-owned shared memory; omitted by embedders that have not configured a namespace.
     pub memory_storage: Option<PathBuf>,
+    /// Host-owned directory naming the repository in that memory when the run has no source.
+    /// Omitted, the workspace names it.
+    pub memory_identity: Option<PathBuf>,
     pub storage: PathBuf,
     pub delivery_policy: DeliveryPolicy,
 }
@@ -187,6 +190,7 @@ impl fmt::Debug for PortableControllerBootstrap {
             .field("workspace", &self.workspace)
             .field("workspace_lease", &self.workspace_lease)
             .field("checkpoint_repository", &self.checkpoint_repository)
+            .field("memory_identity", &self.memory_identity)
             .field("storage", &self.storage)
             .field("delivery_policy", &self.delivery_policy)
             .finish()

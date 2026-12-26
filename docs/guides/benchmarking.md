@@ -1,13 +1,16 @@
 ---
-description: 'Create benchmark scenarios from historic commits, edit the scenario file and list the scenarios of a checkout.'
+description: 'Create benchmark scenarios from historic commits, run them locally and store each measured run as a sample.'
 ---
 
-# Create benchmark scenarios
+# Benchmark a workflow
 
-A benchmark scenario is a repeatable task for measuring a workflow: a start commit and a run input.
-Replaying a change your project already made is the typical one. Scenarios are JSON files in
-`.zeroshot/benchmarks/` at the root of the checkout. Creating and listing them needs Git, but no
-account, target or network access.
+A benchmark measures how a workflow solves a task that you can repeat. The task is a scenario: a
+start commit and a run input. Replaying a change your project already made is the typical one. Each
+measured run is stored as a sample with its outcome, duration, token usage and resulting change.
+
+Scenarios are JSON files in `.zeroshot/benchmarks/` at the root of the checkout. Creating and listing
+them needs Git, but no account, target or network access. Running one is a normal
+[local run](../concepts/targets.md) with the connections and costs of its workflow.
 
 ## Create a scenario from a commit
 
@@ -95,3 +98,162 @@ start commit missing from a shallow clone; `git fetch --unshallow` fetches it.
 The check covers the file, the start commit and the files named by `graph` and `runtimePlan`. It
 does not check that a profile exists, since profiles belong to you and not to the checkout, and it
 does not replace the admission checks of a run.
+
+## Run a scenario
+
+```console
+zeroshot bench run status-json
+```
+
+The command starts a local run of the scenario, waits for its end and stores one sample. It prints
+the sample and its folder as one JSON document when it is done. Progress goes to stderr, including
+the run ID, so you can follow the run with `zeroshot watch RUN_ID` in another terminal.
+
+| Option              | Effect                                                                                   |
+| ------------------- | ---------------------------------------------------------------------------------------- |
+| `--experiment NAME` | Records the sample as part of this experiment. Without it, the sample is a baseline      |
+| `--tag KEY=VALUE`   | Stores a label with the sample. Repeat it for several labels; each key may occur once    |
+| `--warmup`          | First runs the scenario once without measuring it, for example to fill dependency caches |
+
+To compare a baseline with a change to your workflow, run the scenario several times for each. One
+sample says little, because agents solve the same task differently every time.
+
+The warm-up is a complete run with its own token costs. It leaves no sample, branch or patch. If it
+fails, the command reports that and still performs the measured run.
+
+### Workflows that deliver
+
+A benchmark never publishes its result. A graph with a node that delivers to a repository, comment or
+issue is refused before anything starts, also when it comes from your default profile. Select a
+workflow without delivery: name another `profile` in the scenario, or a `graph` with its
+`runtimePlan`. Save such a profile with
+[`zeroshot profile set`](../zeroshot-cli.md#zeroshot-profile-set).
+
+A script that declares an external
+[`effect`](../reference/runtime-plan.md#durable-script-effects) is refused for the same reason. A
+benchmark would really perform the action, and later runs would find it in your effect journal and
+skip their own. Select a `graph`, `profile` or `runtimePlan` without the effect.
+
+### What the run sees
+
+Each run works in a new temporary checkout outside your repository. It contains the start commit, the
+history before it and the patterns of your `.git/info/exclude`. It does not contain:
+
+- later commits, among them the reference commit, and other branches, tags or remotes
+- uncommitted, untracked or ignored files, such as installed dependencies or `.env`
+- the repository's local Git configuration
+- the content of submodules and of Git LFS files, which stay pointer files
+
+A normal run would find the solution in the history if it were there. The scenario's input and lessons
+from earlier runs can still describe it.
+
+[Active Memory](active-memory.md) recalls the lessons of your repository as configured in the runtime
+plan. The [postmortem](active-memory.md#configuration) is always off, so repeated runs of one task
+neither change your lessons nor pay for learning them. `zeroshot memory init` skips benchmark runs.
+
+Your files, index, current branch, stash and remotes stay unchanged. The only additions to your
+repository are the result branch and its objects.
+
+## Read a sample
+
+Samples are private files in the [Zeroshot state folder](active-memory.md#persistence-and-run-completion),
+by default `~/.local/state/zeroshot` on Linux and macOS:
+
+```text
+benchmarks/SCENARIO/SAMPLE-ID/sample.json
+benchmarks/SCENARIO/SAMPLE-ID/result.patch
+```
+
+A folder without `sample.json` is not a sample. It is left over from an interrupted command.
+
+| Field        | Content                                                                                  |
+| ------------ | ---------------------------------------------------------------------------------------- |
+| `schema`     | Format version, `zeroshot.benchmark-sample/v1`                                           |
+| `id`         | Sample ID. IDs sort by creation time                                                     |
+| `scenario`   | The scenario's `name`, `startCommit` and `digest`                                        |
+| `startedAt`  | Start of the measured run in milliseconds since 1970                                     |
+| `role`       | `baseline` or `experiment`                                                               |
+| `experiment` | Name of the experiment, only for that role                                               |
+| `tags`       | Labels given with `--tag`                                                                |
+| `outcome`    | `status` is `succeeded` or `failed`. A failure has a `reason`                            |
+| `wallTimeMs` | Time from submitting the run until its end was observed                                  |
+| `tokenUsage` | Tokens as [reported by the run](observe-and-control.md), or `null` when it reported none |
+| `retries`    | Repeated loop rounds, or `null` when they could not be determined                        |
+| `runId`      | The run, for `zeroshot status`, `zeroshot logs` and `zeroshot watch`                     |
+| `branch`     | Local branch with the result, or `null` when it could not be collected                   |
+| `headCommit` | Commit of that branch, or `null`                                                         |
+
+`retries` counts every round of a loop after its first, over all loops of the graph and each time a
+loop is entered. A review loop that passes in its third round has 2 retries. Repeated attempts of a
+single node are not counted.
+
+`digest` identifies the task. It is the SHA-256 of the scenario's `schema`, `repository`,
+`startCommit`, `referenceCommit` and `input`, written as compact JSON with sorted keys and `null` for
+missing fields. `graph`, `profile` and `runtimePlan` are left out because they select how the task is
+solved: samples with the same digest solved the same task, even with different workflows.
+
+The reason of a failed outcome is the one that the run reports, with three additions:
+
+- `suspended`: the run stopped to wait, for example for an answer. Nobody answers a benchmark, so it
+  is force-stopped.
+- `controller_lost`: the run's controller process died, or it gave no answer for two minutes. The
+  command then force-stops the run.
+- `stop_unconfirmed`: the command had to stop the run but could not confirm that it ended.
+
+### Inspect the result
+
+All final files that Git does not ignore become one commit on the start commit, also when the agent
+made commits itself or left a merge unfinished. If the agent created repositories or worktrees inside
+the checkout, their files are recorded as ordinary files, without their Git history. A submodule that
+the run moves without changing its content stays a submodule at its new path. Changes in submodules
+and in Git LFS files cannot be recorded; see
+[When the result cannot be collected](#when-the-result-cannot-be-collected). Compare the result with
+the change your project made:
+
+```console
+git diff START_COMMIT zeroshot-bench/status-json/SAMPLE-ID
+git diff REFERENCE_COMMIT zeroshot-bench/status-json/SAMPLE-ID
+```
+
+`result.patch` holds the same change for `git apply`. If the run changed nothing, the patch is empty
+and the branch points to the start commit.
+
+Result branches are never pushed or removed for you. Delete those of a scenario when you no longer
+need them; the samples and patches stay:
+
+```console
+git for-each-ref --format='%(refname:short)' refs/heads/zeroshot-bench/status-json/ | xargs git branch -D
+```
+
+A branch named `zeroshot-bench` or `zeroshot-bench/SCENARIO` would be in the way of the result
+branches. The command asks you to rename it before it starts anything.
+
+## Exit code and interruption
+
+The exit code is 0 as soon as the complete sample is stored. That includes a sample whose run failed,
+because the failure is a result: read `outcome.status`. Any other exit code means that there is no
+complete sample.
+
+- **Ctrl-C during the measured run** force-stops the run and stores its sample as `failed`, with the
+  exit code 0. Press it once and wait for the output.
+- **Ctrl-C before that**, for example during the warm-up, stops and cleans up without a sample.
+- **The result cannot be collected**: the sample is stored with `branch` and `headCommit` set to
+  `null`, the exit code is not 0, and the temporary checkout stays. See
+  [the reasons and what to do](#when-the-result-cannot-be-collected).
+- **The command itself is killed**: the run continues without anyone to store its sample. Stop it with
+  [`zeroshot force-stop RUN_ID`](observe-and-control.md#stop-only-with-explicit-intent) and delete its
+  checkout in the `zeroshot-worktrees/benchmarks` folder beside the state folder.
+
+### When the result cannot be collected
+
+The message names the reason, the run and the path of the checkout:
+
+- A submodule folder has new or changed files, or a submodule is at a commit that the start commit
+  does not use for a submodule. This holds regardless of the submodule's `ignore` setting.
+- The run created or changed the content of Git LFS files. A commit holds only pointers to it.
+- Git cannot read the checkout, for example because the agent damaged its `.git` folder.
+- The command could not confirm that the run has stopped. The run may still write to the checkout,
+  so first stop it with
+  [`zeroshot force-stop RUN_ID`](observe-and-control.md#stop-only-with-explicit-intent).
+
+Copy the files you need out of the checkout, then delete its folder.

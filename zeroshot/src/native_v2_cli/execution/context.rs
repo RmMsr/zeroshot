@@ -1,8 +1,8 @@
 use std::ffi::OsString;
 
 pub(crate) struct CliExecutionContext<'a, B> {
-    pub(super) backend: &'a B,
-    pub(super) environment: &'a dyn Fn(&str) -> Option<OsString>,
+    pub(in crate::native_v2_cli) backend: &'a B,
+    pub(in crate::native_v2_cli) environment: &'a dyn Fn(&str) -> Option<OsString>,
 }
 
 impl<'a, B> CliExecutionContext<'a, B> {

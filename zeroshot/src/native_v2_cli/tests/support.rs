@@ -862,6 +862,7 @@ impl NativeV2CliBackend for FakeBackend {
             cwd: _,
             worktree: _,
             source_connection: _,
+            memory_identity: _,
         } = request;
         self.calls.lock().assert_value().push(Call::Submit {
             target: target.map(str::to_owned),

@@ -913,6 +913,7 @@ fn named_comment_request(url: &str) -> (RunCommand, PreparedRunRequest) {
         panic!("run command")
     };
     let request = PreparedRunRequest {
+        memory_identity: None,
         context_sources: Vec::new(),
         run_id: openengine_cluster_protocol::RunId::new("source-less-comment"),
         intent: TargetRunIntent {

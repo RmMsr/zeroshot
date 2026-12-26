@@ -41,7 +41,9 @@ use source::resolved_git_source;
 pub(crate) use source::validate_remote_base_branch;
 pub(crate) use source::verified_detached_branch;
 mod workspace;
-pub(crate) use workspace::{validate_workspace_state, create_run_worktree, prepare_branch_source};
+pub(crate) use workspace::{
+    benchmark_checkouts, validate_workspace_state, create_run_worktree, prepare_branch_source,
+};
 pub(crate) use workspace::resolve_workspace;
 
 #[derive(Debug, Error)]
@@ -143,6 +145,8 @@ pub struct PreparedLocalRun {
     pub delivery_validator: Option<TrustedDeliveryValidator>,
     pub git_credentials: Option<GitTransportCredentials>,
     pub workspace: PathBuf,
+    /// Names the repository in Active Memory instead of `workspace` when the run has no source.
+    pub memory_identity: Option<PathBuf>,
     pub local_branch: Option<String>,
     pub invoking_workspace: Option<PathBuf>,
     pub request_digest: Option<openengine_cluster_protocol::Sha256Digest>,
@@ -159,6 +163,7 @@ pub struct LocalProcessCandidateRequest<'a> {
     pub local_branch: Option<String>,
     pub storage: &'a Path,
     pub memory_storage: Option<&'a Path>,
+    pub memory_identity: Option<&'a Path>,
     pub github_token: Option<String>,
     pub github_token_file: Option<TrustedGitHubTokenFile>,
     pub delivery_validator: Option<TrustedDeliveryValidator>,
@@ -232,6 +237,7 @@ pub fn prepare_local_run(
         delivery_validator,
         git_credentials: request.git_credentials,
         workspace,
+        memory_identity: request.memory_identity,
         native_environment,
     })
 }
@@ -459,6 +465,7 @@ pub fn build_local_process_candidate(
         crate::active_memory::runtime::MemoryPreparation {
             admitted,
             workspace: request.workspace,
+            identity: request.memory_identity,
             storage: request.memory_storage,
         },
     );
@@ -507,6 +514,7 @@ fn build_local_candidate_config(
         workspace,
         storage,
         memory_storage: _,
+        memory_identity: _,
         github_token,
         github_token_file,
         delivery_validator,

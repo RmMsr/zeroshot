@@ -544,6 +544,7 @@ pub(super) fn run_intent() -> TargetRunIntent {
 
 pub(super) fn run_request() -> PreparedRunRequest {
     PreparedRunRequest {
+        memory_identity: None,
         context_sources: Vec::new(),
         cwd: None,
         worktree: None,

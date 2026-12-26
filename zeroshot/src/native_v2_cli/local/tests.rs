@@ -169,6 +169,7 @@ pub(super) fn prepared_local_run(
     workspace: PathBuf,
 ) -> PreparedLocalRun {
     PreparedLocalRun {
+        memory_identity: None,
         original_input: None,
         local_branch: None,
         invoking_workspace: None,
@@ -197,6 +198,7 @@ pub(super) fn prepared_local_run(
 fn prepared_request(run_id: RunId, submission_key: &str) -> PreparedRunRequest {
     let submission = contract_submission(submission_key);
     PreparedRunRequest {
+        memory_identity: None,
         context_sources: Vec::new(),
         git_credentials: None,
 

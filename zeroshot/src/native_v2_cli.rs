@@ -266,6 +266,9 @@ pub struct PreparedRunRequest {
     pub worktree: Option<LocalWorktreeBase>,
     pub source_connection: Option<ConnectionKey>,
     pub source: Option<NamedRunSource>,
+    /// Directory that names the repository in Active Memory when a local run without a source
+    /// works in a copy of it. Omitted, the run's own workspace names it.
+    pub memory_identity: Option<PathBuf>,
     pub context_sources: Vec<ResolvedSource>,
     /// Remote selector retained so the hosted target can resolve the profile atomically.
     pub profile: Option<RunProfileSelector>,
@@ -288,6 +291,7 @@ impl fmt::Debug for PreparedRunRequest {
             .field("worktree", &self.worktree)
             .field("source_connection", &self.source_connection)
             .field("source", &self.source)
+            .field("memory_identity", &self.memory_identity)
             .field("profile", &self.profile)
             .finish()
     }
@@ -1075,6 +1079,18 @@ pub trait NativeV2CliBackend: Send + Sync {
         target: Option<&str>,
         params: RunForceParams,
     ) -> Result<CliRunForceResult, NativeV2CliError>;
+
+    /// Waits a bounded time for the controller of an ended local run to exit, and reports whether
+    /// it did. Until then it may still write to the workspace. Only a local host can answer this.
+    async fn local_run_released(&self, _run_id: &RunId) -> Result<bool, NativeV2CliError> {
+        Ok(false)
+    }
+
+    /// Loop rounds after the first one of an ended local run, over all loops and their visits.
+    /// `None` means unknown, never zero.
+    async fn local_run_retries(&self, _run_id: &RunId) -> Result<Option<u64>, NativeV2CliError> {
+        Ok(None)
+    }
     /// Reject unsupported recovery selections before reading caller credentials.
     async fn validate_resume_selection(
         &self,
@@ -1243,7 +1259,7 @@ impl NativeV2CliError {
 }
 
 mod bench;
-pub use bench::BenchCommand;
+pub use bench::{BenchCommand, BenchRunArgs};
 mod memory;
 pub use memory::MemoryCommand;
 

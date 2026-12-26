@@ -1,0 +1,124 @@
+//! Runs that do not end by themselves.
+use std::fs;
+
+use openengine_cluster_testkit::assertions::AssertValue;
+use serde_json::{Value, json};
+
+use super::fixture::{Fixture, Stored, signal};
+
+/// The agent waits for ever, together with a child process of its own.
+const HOLD: &str = "
+echo partial > added.txt
+sleep 600 &
+echo $! > \"$RECORD/child-$TURN\"
+touch \"$RECORD/held-$TURN\"
+wait
+";
+
+fn assert_partial_result(fixture: &Fixture, stored: &Stored) {
+    let branch = stored.text("branch");
+    let added = fixture.git(&["show", &format!("{branch}:added.txt")]);
+    assert_eq!(added, "partial");
+    assert_eq!(fixture.checkouts(), Vec::<std::path::PathBuf>::new());
+    fixture.assert_no_process_left();
+}
+
+#[test]
+fn an_interrupt_during_the_measured_run_stores_a_sample() {
+    let fixture = Fixture::new();
+    fixture.agent(HOLD);
+    let started = fixture.started(&[], "held-1");
+
+    started.interrupt();
+    let stored = Stored::printed(&started.finish());
+
+    stored.assert_failed("force_stopped");
+    assert!(
+        stored.errors.contains("interrupted; stopping run"),
+        "{}",
+        stored.errors
+    );
+    assert_partial_result(&fixture, &stored);
+}
+
+#[test]
+fn an_interrupt_during_the_warm_up_stores_nothing() {
+    let fixture = Fixture::new();
+    fixture.agent(HOLD);
+    let started = fixture.started(&["--warmup"], "held-1");
+
+    started.interrupt();
+    let output = started.finish();
+
+    assert!(!output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no sample was stored"));
+    assert_eq!(fixture.turns(), 1);
+    assert_eq!(fixture.stored(), Vec::<std::path::PathBuf>::new());
+    assert_eq!(fixture.checkouts(), Vec::<std::path::PathBuf>::new());
+    assert_eq!(fixture.result_branches(), Vec::<String>::new());
+    fixture.assert_no_process_left();
+}
+
+#[test]
+fn a_killed_controller_ends_the_benchmark_with_a_sample() {
+    let fixture = Fixture::new();
+    fixture.agent(HOLD);
+    let started = fixture.started(&[], "held-1");
+
+    for controller in fixture.controllers() {
+        signal(controller, libc::SIGKILL).assert_value();
+    }
+    let stored = Stored::printed(&started.finish());
+
+    stored.assert_failed("controller_lost");
+    assert_partial_result(&fixture, &stored);
+    // Taking over the dead controller ends the run with a reason of its own.
+    let status = fixture.zeroshot(&["status", stored.text("runId")]);
+    let status: Value = serde_json::from_slice(&status.stdout).assert_value();
+    let recorded = &status["status"]["terminalResult"]["reason"];
+    assert_eq!(recorded, "runtime_lost", "{status}");
+}
+
+#[test]
+fn a_run_that_waits_for_an_answer_ends_as_suspended() {
+    let fixture = Fixture::new();
+    fixture.agent("echo partial > added.txt");
+    let mut graph = fixture.read("graph.json");
+    let state = json!({"kind": "record", "fields": {
+        "text": {"required": true, "type": {"kind": "string"}}}});
+    graph["initialInput"] = state.clone();
+    graph["root"]["state"] = state.clone();
+    let decided = json!({"kind": "in", "labels": ["approved"],
+        "value": {"source": "signal", "name": "approval", "field": "decision"}});
+    let children = graph["root"]["children"].as_array_mut().assert_value();
+    children[1]["state"] = state.clone();
+    children[1]["otherwise"] = json!({
+        "kind": "verifier", "name": "approval", "worker": "builtin.request.ask@1",
+        "input": state, "signals": {"decision": ["approved", "rejected"]},
+        "output": {"kind": "record", "fields": {}},
+        "diagnostic": {"kind": "record", "fields": {
+            "message": {"required": true, "type": {"kind": "string"}}}},
+        "inputBindings": [{"target": ["text"], "value": {"source": "state", "path": ["text"]}}],
+        "writeBindings": [], "attempts": 1});
+    children.push(json!({
+        "kind": "choice", "name": "result", "state": state, "promotedStatePaths": [],
+        "branches": [{"when": decided, "node": {"kind": "succeed", "name": "done",
+            "output": {"kind": "null"}, "bindings": []}}],
+        "otherwise": {"kind": "fail", "name": "rejected", "reason": "rejected"}}));
+    fixture.write("graph.json", &graph);
+    let mut plan = fixture.read("runtime.json");
+    plan["nodes"]["approval"] = json!({"kind": "request"});
+    plan["workspaceCheckpoints"] = json!(true);
+    fixture.write("runtime.json", &plan);
+    fixture.scenario("fix", json!({"input": {"text": "Approve?"}}));
+
+    let stored = fixture.sampled(&[]);
+
+    stored.assert_failed("suspended");
+    assert_partial_result(&fixture, &stored);
+    let status = fixture.zeroshot(&["status", stored.text("runId")]);
+    let status: Value = serde_json::from_slice(&status.stdout).assert_value();
+    assert_eq!(status["status"]["phase"], "finished", "{status}");
+    assert!(fs::metadata(stored.patch()).assert_value().len() > 0);
+}

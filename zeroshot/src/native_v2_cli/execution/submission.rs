@@ -22,6 +22,8 @@ use super::{CliExecutionContext, write_json};
 use crate::native_v2_admission::{DeliveryPolicy, NativeV2Admission};
 use crate::native_v2_candidate::{ProviderAccessPlacement, materialize_provider_access};
 
+#[path = "submission/benchmark.rs"]
+pub(super) mod benchmark;
 #[path = "submission/profiles.rs"]
 mod profiles;
 #[path = "submission/review_input.rs"]
@@ -74,8 +76,9 @@ where
     if matches!(command, NativeV2CliCommand::Update) {
         return super::super::update::execute(output).await.map(Some);
     }
-    if let NativeV2CliCommand::Bench(command) = command {
-        let result = super::super::bench::execute(command).await?;
+    if let NativeV2CliCommand::Bench(command) = command
+        && let Some(result) = super::super::bench::execute(command).await?
+    {
         write_json(output, &result)?;
         return Ok(Some(CliOutcome::Completed));
     }
@@ -258,6 +261,7 @@ where
     }
     let (connections, github_token) = submission_credentials(run, &intent, &available)?;
     Ok(PreparedRunRequest {
+        memory_identity: None,
         run_id: openengine_cluster_protocol::RunId::new(uuid::Uuid::now_v7().to_string()),
         intent,
         connections,

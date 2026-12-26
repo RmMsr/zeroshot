@@ -30,6 +30,7 @@ fn local_request(run_id: RunId) -> PreparedRunRequest {
     }))
     .assert_value();
     PreparedRunRequest {
+        memory_identity: None,
         context_sources: Vec::new(),
         run_id,
         intent,
@@ -883,6 +884,7 @@ sys.exit(17)
     let memory = root.child("memory");
     let run = RunId::new("local-steer-carriers");
     let runner = build_local_process_candidate(LocalProcessCandidateRequest {
+        memory_identity: None,
         delivery_receipt: None,
         admitted: &admitted,
         delivery_run_id: run.clone(),
