@@ -37,6 +37,8 @@ pub struct TracedReduction {
     pub reduction: Reduction,
     pub trace: Vec<StructuralTrace>,
     pub(crate) evaluations: usize,
+    /// Set for [`Observation::LoopRounds`] only.
+    pub(super) loop_retries: u64,
 }
 
 #[derive(Default)]

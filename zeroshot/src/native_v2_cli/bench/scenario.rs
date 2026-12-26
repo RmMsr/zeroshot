@@ -1,12 +1,15 @@
 //! The versioned scenario file. Every command loads it through [`load`].
 use std::path::{Component, Path, PathBuf};
 
-use openengine_cluster_protocol::{GitRemoteUrl, GraphSpec, RuntimePlan, SourceRevisionId};
+use openengine_cluster_protocol::{
+    GitRemoteUrl, GraphSpec, RuntimePlan, Sha256Digest, SourceRevisionId,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
-use super::super::{NativeV2CliError, definition, execution, parser};
+use super::super::{NativeV2CliError, ProfileReference, definition, execution, parser};
 use super::git;
 
 const SCHEMA: &str = "zeroshot.benchmark-scenario/v1";
@@ -23,7 +26,7 @@ pub(super) struct Scenario {
     /// Absent when the scenario does not replay a historic change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reference_commit: Option<SourceRevisionId>,
-    input: Value,
+    pub(super) input: Value,
     /// Graph JSON file, relative to the checkout root. Excludes `profile`, needs `runtime_plan`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     graph: Option<PathBuf>,
@@ -55,6 +58,43 @@ impl Scenario {
             profile: None,
             runtime_plan: None,
         }
+    }
+
+    /// Identifies the task: samples of scenarios with the same digest solved the same problem.
+    ///
+    /// The digest covers schema, repository, start commit, reference commit and input, serialized
+    /// with sorted keys. It leaves out `graph`, `profile` and `runtimePlan` on purpose: they select
+    /// how the task is solved, so an experiment with another graph stays comparable with its
+    /// baseline.
+    pub(super) fn digest(&self) -> Result<Sha256Digest, NativeV2CliError> {
+        // `Value` keeps the keys of every object sorted, including those of the input.
+        let task = json!({
+            "schema": self.schema,
+            "repository": self.repository,
+            "startCommit": self.start_commit,
+            "referenceCommit": self.reference_commit,
+            "input": self.input,
+        });
+        let digest = Sha256::digest(serde_json::to_vec(&task)?);
+        Sha256Digest::new(format!("{digest:x}"))
+            .map_err(|error| NativeV2CliError::Local(error.to_string()))
+    }
+
+    pub(super) fn profile(&self) -> Result<Option<ProfileReference>, NativeV2CliError> {
+        self.profile
+            .clone()
+            .map(parser::parse_profile_reference)
+            .transpose()
+    }
+
+    /// Path of the named graph file in the checkout at `root`, as [`load`] checked it.
+    pub(super) fn graph(&self, root: &Path) -> Option<PathBuf> {
+        self.graph.as_ref().map(|path| root.join(path))
+    }
+
+    /// Path of the named runtime plan in the checkout at `root`, as [`load`] checked it.
+    pub(super) fn runtime_plan(&self, root: &Path) -> Option<PathBuf> {
+        self.runtime_plan.as_ref().map(|path| root.join(path))
     }
 }
 
@@ -156,15 +196,12 @@ fn check_selection(scenario: &Scenario) -> Result<(), LoadError> {
             "add `runtimePlan` with the path of an exact runtime plan JSON file",
         ));
     }
-    if let Some(profile) = &scenario.profile {
-        parser::parse_profile_reference(profile.clone()).map_err(|error| {
-            rejected(
-                format!("invalid `profile`: {error}"),
-                "use [SCOPE:]NAME as in `zeroshot run --profile`",
-            )
-        })?;
-    }
-    Ok(())
+    scenario.profile().map(drop).map_err(|error| {
+        rejected(
+            format!("invalid `profile`: {error}"),
+            "use [SCOPE:]NAME as in `zeroshot run --profile`",
+        )
+    })
 }
 
 fn check_files(root: &Path, scenario: &Scenario) -> Result<(), LoadError> {
@@ -239,3 +276,7 @@ async fn check_start_commit(root: &Path, start: &SourceRevisionId) -> Result<(),
         )),
     }
 }
+
+#[cfg(test)]
+#[path = "scenario/tests.rs"]
+mod tests;

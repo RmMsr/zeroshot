@@ -485,6 +485,7 @@ async fn wave5_cli_contract_default_backend_bounds_recovery_and_redacts_requests
     );
 
     let request = PreparedRunRequest {
+        memory_identity: None,
         context_sources: Vec::new(),
         git_credentials: None,
 

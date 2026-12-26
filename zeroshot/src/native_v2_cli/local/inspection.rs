@@ -405,6 +405,41 @@ impl LocalCliBackend {
         self.recovery_workspace_claim_refusal(&status.run_id)
     }
 
+    /// Whether the controller of an ended run has exited, which includes its environment teardown.
+    pub(super) async fn released(&self, id: &RunId) -> Result<bool, NativeV2CliError> {
+        // Stopping a run whose controller died takes over its lease, which is only possible after
+        // that controller is gone, and keeps it as long as this process lives.
+        let paths = self.existing_run_paths(id)?;
+        if crate::native_v2_portable_controller::read_ready(&paths)
+            .is_ok_and(|ready| ready.run_id == *id && ready.pid == std::process::id())
+        {
+            return Ok(true);
+        }
+        let budget = self
+            .ready_timeout
+            .saturating_add(crate::native_v2_portable_controller::TEARDOWN_TIMEOUT)
+            .saturating_add(CONTROLLER_STOP_GRACE);
+        self.wait_for_release(id, budget).await
+    }
+
+    async fn wait_for_release(
+        &self,
+        id: &RunId,
+        budget: Duration,
+    ) -> Result<bool, NativeV2CliError> {
+        let lease = self.existing_run_paths(id)?.lease();
+        let deadline = Instant::now() + budget;
+        loop {
+            // A lease that cannot be read is not held here, but it does not prove an exit either.
+            match ControllerLease::probe(&lease) {
+                Ok(probe) if probe.held && Instant::now() < deadline => {
+                    sleep(CONTROLLER_HANDOFF_RETRY_DELAY).await;
+                }
+                probe => return Ok(probe.is_ok_and(|probe| !probe.held)),
+            }
+        }
+    }
+
     /// Explicit controls may recover a confirmed dead controller. Inspection never calls this.
     pub(super) async fn confirm_loss_for_resume(&self, id: &RunId) -> Result<(), NativeV2CliError> {
         let status = self
@@ -418,13 +453,7 @@ impl LocalCliBackend {
         }) {
             // The end is durable moments before its controller exits and frees the workspace
             // lease that a successor needs.
-            let lease = self.existing_run_paths(id)?.lease();
-            let deadline = Instant::now() + self.ready_timeout;
-            while Instant::now() < deadline
-                && ControllerLease::probe(&lease).is_ok_and(|probe| probe.held)
-            {
-                sleep(CONTROLLER_HANDOFF_RETRY_DELAY).await;
-            }
+            self.wait_for_release(id, self.ready_timeout).await?;
             return Ok(());
         }
         let paths = self.existing_run_paths(id)?;

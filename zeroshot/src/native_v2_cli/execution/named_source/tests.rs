@@ -1325,6 +1325,7 @@ async fn context_sources_pin_explicit_and_default_branches_and_name_missing_repo
         .materialize(TemplateDelivery::None)
         .assert_value();
     let mut request = PreparedRunRequest {
+        memory_identity: None,
         run_id: openengine_cluster_protocol::RunId::new("context-cli"),
         intent: crate::native_v2_contract::RunSubmissionIntent {
     profile_name: None,

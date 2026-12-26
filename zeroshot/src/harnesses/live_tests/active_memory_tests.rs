@@ -212,6 +212,7 @@ async fn run_fixture(settings: &LiveSettings, markers: Option<(String, String)>)
     }
     let memory = PreparedActiveMemory::prepare_hosted(
         MemoryPreparation {
+            identity: None,
             admitted: &admitted,
             workspace: &settings.workspace,
             storage: None,

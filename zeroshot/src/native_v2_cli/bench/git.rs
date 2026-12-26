@@ -1,10 +1,12 @@
-//! Read-only Git calls for scenarios. Neither a call that could not run nor a lookup that failed
-//! reads as a missing commit.
+//! Git calls of the benchmark commands. Everything here only reads; the calls that write live in
+//! [`super::checkout`] and share [`command`]. Neither a call that could not run nor a lookup that
+//! failed reads as a missing commit.
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
 use openengine_cluster_protocol::SourceRevisionId;
+use tokio::process::Command;
 
 use super::super::NativeV2CliError;
 use super::super::support::invalid;
@@ -35,6 +37,28 @@ pub(super) async fn checkout_root(directory: &Path) -> Result<PathBuf, NativeV2C
         ));
     }
     Ok(PathBuf::from(root))
+}
+
+/// The first of `branches` that exists.
+pub(super) async fn existing_branch(
+    root: &Path,
+    branches: [String; 2],
+) -> Result<Option<String>, NativeV2CliError> {
+    for branch in branches {
+        let reference = format!("refs/heads/{branch}");
+        let output = git(root, &["show-ref", "--verify", "--quiet", &reference]).await?;
+        match output.diagnostic().exit_status {
+            Some(0) => return Ok(Some(branch)),
+            Some(1) => {}
+            _ => {
+                return Err(invalid(&format!(
+                    "Git could not look up branch {branch}{}; check the repository with `git fsck`",
+                    reported(&output)
+                )));
+            }
+        }
+    }
+    Ok(None)
 }
 
 pub(super) enum LookupError {
@@ -120,7 +144,7 @@ pub(super) async fn commit_message(
     )))
 }
 
-fn reported(output: &GitCommandOutput) -> String {
+pub(super) fn reported(output: &GitCommandOutput) -> String {
     match output.diagnostic().stderr.trim() {
         "" => String::new(),
         message => format!(" (Git reported: {message})"),
@@ -128,16 +152,30 @@ fn reported(output: &GitCommandOutput) -> String {
 }
 
 async fn git(directory: &Path, arguments: &[&str]) -> Result<GitCommandOutput, NativeV2CliError> {
-    let mut command = tokio::process::Command::new("git");
+    let mut command = command(directory);
+    command.args(arguments);
+    capture(command, DEADLINE).await
+}
+
+/// Git with the caller's configuration, but only for the repository in `directory`, without hooks
+/// and without what one clone alone knows about its history. The caller adds the subcommand.
+pub(super) fn command(directory: &Path) -> Command {
+    let mut command = Command::new("git");
     remove_repository_environment(command.as_std_mut());
     ignore_local_history_overrides(command.as_std_mut());
     command
         .current_dir(directory)
         .args(["-c", "core.hooksPath=/dev/null"])
-        .args(arguments)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null());
-    capture_sensitive_with_stdout_limit(&mut command, DEADLINE, &[], MAX_OUTPUT_BYTES)
+    command
+}
+
+pub(super) async fn capture(
+    mut command: Command,
+    deadline: Duration,
+) -> Result<GitCommandOutput, NativeV2CliError> {
+    capture_sensitive_with_stdout_limit(&mut command, deadline, &[], MAX_OUTPUT_BYTES)
         .await
         .map_err(|failure| {
             invalid(&format!(

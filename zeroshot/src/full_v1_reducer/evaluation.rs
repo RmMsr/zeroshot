@@ -271,6 +271,9 @@ impl<'history> Engine<'history> {
                     position: body_position,
                 } => {
                     position = position.max(body_position);
+                    if traversal.is_open() {
+                        self.observe_started_rounds(&local);
+                    }
                 }
                 other => {
                     merge_runtime_facts(&local, context)?;
@@ -325,7 +328,7 @@ impl<'history> Engine<'history> {
                 }
             })?;
         if traversal.is_open() {
-            self.confirm_work(context, &group.name)?;
+            self.reserve_work(context, &group.name)?;
         }
         Ok(())
     }

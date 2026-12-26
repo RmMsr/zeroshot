@@ -36,7 +36,20 @@ const MAX_TOOL_OBSERVATIONS: usize = 512;
 pub struct MemoryPreparation<'a> {
     pub admitted: &'a AdmittedRun,
     pub workspace: &'a Path,
+    /// Host-owned directory that names the repository of a run without a source, for a workspace
+    /// that is only a copy of it. Lesson paths are always matched against `workspace`.
+    pub identity: Option<&'a Path>,
     pub storage: Option<&'a Path>,
+}
+
+impl MemoryPreparation<'_> {
+    fn repository(&self) -> Option<String> {
+        let directory = self.identity.unwrap_or(self.workspace);
+        self.admitted
+            .workspace
+            .is_none()
+            .then(|| repository_key(self.admitted, directory))
+    }
 }
 
 /// Prepared before adapters are built, so every lane shares one immutable index.
@@ -61,11 +74,7 @@ impl PreparedActiveMemory {
         // Bootstrap/config paths are host-owned. Still reject accidental placement in the checkout.
         crate::native_v2_local::validate_workspace_state(request.workspace, storage)
             .map_err(|_| ActiveMemoryError::UnsafeStorage)?;
-        let repository = request
-            .admitted
-            .workspace
-            .is_none()
-            .then(|| repository_key(request.admitted, request.workspace));
+        let repository = request.repository();
         let graph_hash = authored_graph_hash(request.admitted)?;
         let store = ActiveMemoryStore::open(storage)?;
         let snapshot = store.snapshot(&ScopeQuery {
@@ -101,11 +110,7 @@ impl PreparedActiveMemory {
         config
             .validate()
             .map_err(|_| ActiveMemoryError::Invalid("context token limits".into()))?;
-        let repository = request
-            .admitted
-            .workspace
-            .is_none()
-            .then(|| repository_key(request.admitted, request.workspace));
+        let repository = request.repository();
         let graph_hash = authored_graph_hash(request.admitted)?;
         let scope = ScopeQuery {
             repository: repository.clone(),
