@@ -3,13 +3,17 @@ started_at: 2026-12-25T22:16:36Z
 updated_at: 2026-12-26T01:59:22Z
 issue_url:
 requested_reviews:
-merge_url:
+merge_url: https://github.com/RmMsr/zeroshot/pull/2
 runner_type: zeroshot
 runner_instance:
 runner_reference: zeroshot:01a2af47-0ecb-7172-beef-b1bce600e160
 runner_attempts: 1
 runner_seconds: 13366
 runner_stats:
+  runner: zeroshot 17.7.0
+  tokens: {input: 10947, output: 372216, cache_read: 39807530, cache_creation: 2936168}
+  attempts:
+    - {seconds: 13366, tokens: {input: 10947, output: 372216, cache_read: 39807530, cache_creation: 2936168}}
 ---
 `zeroshot bench run` runs a scenario and stores a sample (2/7)
 
