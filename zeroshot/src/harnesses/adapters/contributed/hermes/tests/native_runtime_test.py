@@ -242,6 +242,9 @@ class NativeKernelTests(unittest.TestCase):
     def test_native_state_survives_turns_and_owned_shutdown_reaps_kernel(self):
         self.assertIn("native kernel reused and reaped", native_case("--native-kernel"))
 
+    def test_costs_of_every_native_session_store_are_observed(self):
+        self.assertIn("native store costs observed", native_case("--native-costs"))
+
     @unittest.skipUnless(os.name == "posix", "Native remote kernels use a POSIX command transport.")
     def test_native_remote_settlement_tracks_retired_and_unregistered_candidates(self):
         scenarios = ["success", "retired-live", "dropped", "malformed", "nonzero", "unregistered"]
@@ -275,6 +278,33 @@ def native_kernel_proof():
         print("native kernel reused and reaped")
     finally:
         code_kernel.shutdown_all_kernels()
+
+
+def native_costs_proof():
+    sys.path.insert(0, os.environ["HERMES_SOURCE"])
+    import hermes_state_registry
+    from hermes_state import SessionDB
+    manager = SimpleNamespace(_hooks={})
+    costs = runtime.Costs(manager, SessionDB)
+    with tempfile.TemporaryDirectory(prefix="zeroshot-hermes-costs-") as private:
+        path = Path(private) / "hermes.sqlite"
+        parent = SessionDB(db_path=path)
+        # As _open_child_session_db does for a delegated agent.
+        child = hermes_state_registry.acquire(path)
+        try:
+            assert child is not parent
+            for store, session in ((parent, "parent"), (child, "child")):
+                manager._hooks["pre_api_request"][0]()
+                store.queue_token_counts(session, input_tokens=1, estimated_cost_usd=0.25, cost_status="estimated")
+                assert store.flush_token_counts()
+            manager._hooks["pre_auxiliary_call"][0](aux_task="title_generation")
+            child.record_auxiliary_usage("child", "title_generation", input_tokens=1, estimated_cost_usd=0.5)
+            assert costs.total() == 1.0, costs.total()
+            assert parent.auxiliary_usage_by_task("child")
+        finally:
+            hermes_state_registry.release(child)
+            parent.close()
+    print("native store costs observed")
 
 
 def native_profile_proof():
@@ -485,30 +515,78 @@ class UsageTests(unittest.TestCase):
 class CostTests(unittest.TestCase):
     def setUp(self):
         self.manager = SimpleNamespace(_hooks={})
-        self.rows = []
-        self.store = SimpleNamespace(
-            queue_token_counts=lambda session, **usage: self.rows.append(usage),
-            record_auxiliary_usage=lambda session, task, **usage: self.rows.append(usage))
-        self.costs = runtime.Costs(self.manager, self.store)
+        self.rows = rows = []
 
-    def fire(self, hook):
+        # Costs patches the class, so each test has its own.
+        class Store:
+            def queue_token_counts(self, session, **usage):
+                rows.append((self, usage))
+
+            def record_auxiliary_usage(self, session, task, **usage):
+                rows.append((self, usage))
+        self.costs = runtime.Costs(self.manager, Store)
+        self.store, self.child = Store(), Store()
+
+    def fire(self, hook, **event):
         for callback in self.manager._hooks[hook]:
-            callback(session_id="worker", api_request_id="request")
+            callback(session_id="worker", **event)
 
-    def call(self, usd, status="estimated"):
-        self.fire("pre_api_request")
-        self.store.queue_token_counts("worker", estimated_cost_usd=usd, cost_status=status, input_tokens=11)
+    def call(self, usd, status="estimated", store=None):
+        self.fire("pre_api_request", api_request_id="request")
+        (store or self.store).queue_token_counts(
+            "worker", estimated_cost_usd=usd, cost_status=status, input_tokens=11)
 
     def auxiliary(self, usd):
-        self.fire("pre_auxiliary_call")
+        self.fire("pre_auxiliary_call", aux_task="title_generation")
         self.store.record_auxiliary_usage("worker", "title_generation", estimated_cost_usd=usd, input_tokens=2)
+
+    def image(self, usd):
+        # Hermes reports no start for it.
+        self.store.record_auxiliary_usage("worker", "image_generation", estimated_cost_usd=usd)
 
     def test_priced_turns_and_auxiliary_calls_add_up_and_still_reach_the_store(self):
         self.call(0.25)
         self.auxiliary(0.125)
         self.call(0.5, status="actual")
         self.assertEqual(self.costs.total(), 0.875)
-        self.assertEqual([row["estimated_cost_usd"] for row in self.rows], [0.25, 0.125, 0.5])
+        self.assertEqual([(store, row["estimated_cost_usd"]) for store, row in self.rows],
+                         [(self.store, 0.25), (self.store, 0.125), (self.store, 0.5)])
+
+    def test_calls_of_a_delegated_agent_with_its_own_store_count(self):
+        self.call(0.25)
+        self.call(0.5, store=self.child)
+        self.assertEqual(self.costs.total(), 0.75)
+        self.assertIs(self.rows[-1][0], self.child)
+        self.call(None, store=self.child)
+        self.assertIsNone(self.costs.total())
+
+    def test_work_without_a_reported_start_adds_its_price(self):
+        self.call(0.25)
+        self.image(0.04)
+        self.assertAlmostEqual(self.costs.total(), 0.29)
+
+    def test_a_priced_record_does_not_hide_an_unpriced_one(self):
+        def missing_title():
+            self.fire("pre_auxiliary_call", aux_task="title_generation")
+        hidden = {
+            "title without a price": lambda: self.auxiliary(None),
+            "title without usage": missing_title,
+            "image without a price": lambda: self.image(None),
+            "main record without a price": lambda: self.store.queue_token_counts("worker"),
+        }
+        for name, work in hidden.items():
+            with self.subTest(name):
+                self.setUp()
+                self.call(0.25)
+                work()
+                self.image(0.04)
+                self.assertIsNone(self.costs.total())
+
+    def test_the_task_of_an_auxiliary_record_may_be_a_keyword(self):
+        self.call(0.25)
+        self.fire("pre_auxiliary_call", aux_task="background_review")
+        self.store.record_auxiliary_usage("worker", task="background_review", estimated_cost_usd=0.5)
+        self.assertEqual(self.costs.total(), 0.75)
 
     def test_no_call_states_no_cost(self):
         self.assertIsNone(self.costs.total())
@@ -521,7 +599,7 @@ class CostTests(unittest.TestCase):
             "not a number": lambda: self.call(float("nan")),
             "failed or without usage": lambda: self.fire("pre_api_request"),
             "auxiliary without a price": lambda: self.auxiliary(None),
-            "auxiliary without usage": lambda: self.fire("pre_auxiliary_call"),
+            "auxiliary without usage": lambda: self.fire("pre_auxiliary_call", aux_task="title_generation"),
         }
         for name, call in unpriced.items():
             with self.subTest(name):
@@ -533,7 +611,7 @@ class CostTests(unittest.TestCase):
 
     def test_store_without_the_native_methods_states_no_cost(self):
         manager = SimpleNamespace(_hooks={})
-        costs = runtime.Costs(manager, SimpleNamespace())
+        costs = runtime.Costs(manager, type("Store", (), {}))
         manager._hooks["pre_api_request"][0]()
         self.assertIsNone(costs.total())
 
@@ -572,6 +650,8 @@ if __name__ == "__main__":
         native_profile_proof()
     elif sys.argv[1:] == ["--native-kernel"]:
         native_kernel_proof()
+    elif sys.argv[1:] == ["--native-costs"]:
+        native_costs_proof()
     elif len(sys.argv) == 3 and sys.argv[1] == "--native-remote-kernel":
         native_remote_kernel_proof(sys.argv[2])
     else:
