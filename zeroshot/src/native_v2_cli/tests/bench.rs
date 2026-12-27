@@ -85,6 +85,8 @@ fn bench_run_takes_a_scenario_and_optional_labels() {
             warmup: false,
             push: false,
             allow_pr: false,
+            source_provider: None,
+            source_base_url: None,
         }
     );
     let arguments = [
@@ -109,6 +111,8 @@ fn bench_run_takes_a_scenario_and_optional_labels() {
             warmup: true,
             push: false,
             allow_pr: false,
+            source_provider: None,
+            source_base_url: None,
         }
     );
 }
@@ -123,6 +127,46 @@ fn bench_run_delivers_only_on_request() {
         let arguments = [&["fix"], options].concat();
         let run = bench_run(&arguments).assert_value();
         assert_eq!((run.push, run.allow_pr), (push, allow_pr), "{options:?}");
+    }
+}
+
+#[test]
+fn bench_run_selects_a_forge_only_as_a_pair_and_for_a_pull_request() {
+    let provider = ["--source-provider", "source.forgejo"];
+    let base_url = ["--source-base-url", "https://forge.example/install"];
+    let selection = [&provider[..], &base_url].concat();
+    let run = bench_run(&[&["fix", "--allow-pr"], &selection[..]].concat()).assert_value();
+    let selected = (run.source_provider, run.source_base_url);
+    assert_eq!(
+        (
+            selected.0.assert_value().as_str(),
+            selected.1.assert_value().as_str()
+        ),
+        (provider[1], base_url[1])
+    );
+
+    for (options, problem) in [
+        (
+            [&["--allow-pr"], &provider[..]].concat(),
+            "--source-base-url",
+        ),
+        (
+            [&["--allow-pr"], &base_url[..]].concat(),
+            "--source-provider",
+        ),
+        (selection.clone(), "--allow-pr"),
+        ([&["--push"], &selection[..]].concat(), "--allow-pr"),
+        (
+            vec![
+                "--allow-pr",
+                "--source-provider=x",
+                "--source-base-url=http://forge.example",
+            ],
+            "--source-base-url",
+        ),
+    ] {
+        let error = bench_run(&[&["fix"], &options[..]].concat()).assert_error();
+        assert!(error.contains(problem), "{options:?}: {error}");
     }
 }
 

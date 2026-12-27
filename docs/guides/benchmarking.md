@@ -117,6 +117,8 @@ the run ID, so you can follow the run with `zeroshot watch RUN_ID` in another te
 | `--warmup`          | First runs the scenario once without measuring it, for example to fill dependency caches |
 | `--push`            | Pushes the result branch of the measured run to your Git remote                          |
 | `--allow-pr`        | Pushes the result branch and opens a draft pull request for it                           |
+| `--source-provider` | With `--allow-pr`: selects the [forge of the remote](#remote-and-login)                  |
+| `--source-base-url` | With `--source-provider`: the base URL of that forge                                     |
 
 To compare a baseline with a change to your workflow, run the scenario several times for each. One
 sample says little, because agents solve the same task differently every time.
@@ -193,6 +195,21 @@ because a shared file must not decide where your code goes.
 - `--push` works with every Git host and uses your normal Git login for that remote.
 - `--allow-pr` also needs a [supported forge](forge-delivery.md) and your login for it, the same as a
   local run that opens a pull request.
+
+Like a run, `--allow-pr` identifies GitHub.com, GitLab.com and Azure DevOps Services by the remote and
+other hosts by your `gh` or `glab` login. Select any other forge yourself, and also a host that both
+tools have a login for. Forgejo always needs this, with its login in `FORGEJO_HOST` and
+`FORGEJO_TOKEN`:
+
+```console
+export FORGEJO_HOST=https://forge.example FORGEJO_TOKEN=...
+zeroshot bench run status-json --allow-pr \
+  --source-provider source.forgejo --source-base-url https://forge.example
+```
+
+The base URL includes the installation path when there is one. These options select the forge of the
+remote; they do not change the remote. See [forge delivery](forge-delivery.md) for the providers and
+their logins.
 
 The remote, the login and branches that would be in the way are checked before anything runs, so a
 long run does not end at a problem that was there from the start.

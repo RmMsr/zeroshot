@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 mod delivery;
 #[path = "native_v2_cli_bench_run/fixture.rs"]
 mod fixture;
+#[path = "native_v2_cli_bench_run/forgejo.rs"]
+mod forgejo;
 #[path = "native_v2_cli_bench_run/isolation.rs"]
 mod isolation;
 #[path = "native_v2_cli_bench_run/lfs.rs"]

@@ -76,8 +76,19 @@ pub(crate) fn select_local_source(
     let source = request.source.as_mut().ok_or_else(|| {
         local_message("explicit source instances require an attached Git checkout")
     })?;
+    select_source_forge(&mut source.resolved, selection)?;
+    if let Some(remote) = &mut source.resolved.remote {
+        remote.connection = run.source_connection.clone();
+    }
+    Ok(())
+}
+
+/// Binds the remote to the instance that the user selected, or refuses a remote outside of it.
+pub(crate) fn select_source_forge(
+    source: &mut ResolvedSource,
+    selection: &crate::native_v2_cli::RunSourceForge,
+) -> Result<(), NativeV2CliError> {
     let remote = source
-        .resolved
         .remote
         .as_mut()
         .ok_or_else(|| local_message("explicit source instances require a Git remote"))?;
@@ -87,9 +98,8 @@ pub(crate) fn select_local_source(
         &selection.base_url,
     )
     .map_err(|error| local_message(error.to_string()))?;
-    source.resolved.repository = forge.repository.clone();
+    source.repository = forge.repository.clone();
     remote.forge = Some(forge);
-    remote.connection = run.source_connection.clone();
     Ok(())
 }
 

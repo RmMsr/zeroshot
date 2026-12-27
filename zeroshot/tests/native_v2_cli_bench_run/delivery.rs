@@ -12,24 +12,28 @@ use super::untouched;
 const URL: &str = "https://git.example.invalid/acme/widgets.git";
 
 /// A fixture whose `origin` is a bare repository with the branch `trunk`.
-struct Published {
-    fixture: Fixture,
-    remote: PathBuf,
+pub(super) struct Published {
+    pub(super) fixture: Fixture,
+    pub(super) remote: PathBuf,
 }
 
 impl Published {
-    /// The remote needs a network URL. `git remote get-url` applies one rewriting rule and gives
-    /// `URL`; Git itself applies the second one when it connects, and reaches the folder.
     fn new() -> Self {
+        Self::at(URL)
+    }
+
+    /// The remote needs a network URL. `git remote get-url` applies one rewriting rule and gives
+    /// `url`; Git itself applies the second one when it connects, and reaches the folder.
+    pub(super) fn at(url: &str) -> Self {
         let fixture = Fixture::new();
         let remote = fixture.path("remote.git");
         let folder = remote.to_str().assert_value();
         fixture.git(&["init", "--quiet", "--bare", folder]);
         fixture.git(&["push", "--quiet", folder, "trunk"]);
         fixture.git(&["remote", "add", "origin", "widgets:"]);
-        fixture.git(&["config", &format!("url.{URL}.insteadOf"), "widgets:"]);
-        fixture.git(&["config", &format!("url.{folder}.insteadOf"), URL]);
-        assert_eq!(fixture.git(&["remote", "get-url", "origin"]), URL);
+        fixture.git(&["config", &format!("url.{url}.insteadOf"), "widgets:"]);
+        fixture.git(&["config", &format!("url.{folder}.insteadOf"), url]);
+        assert_eq!(fixture.git(&["remote", "get-url", "origin"]), url);
         Self { fixture, remote }
     }
 
@@ -38,7 +42,7 @@ impl Published {
     }
 
     /// All refs of the remote except the branch it started with.
-    fn received(&self) -> Vec<String> {
+    pub(super) fn received(&self) -> Vec<String> {
         self.remote_git(&["for-each-ref", "--format=%(refname) %(objectname)"])
             .lines()
             .filter(|line| !line.starts_with("refs/heads/trunk "))

@@ -6,8 +6,8 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use openengine_cluster_protocol::{
-    RunForceParams, RunId, RunStatus, RunStatusParams, RunTitle, SourceRevisionId, TerminalResult,
-    TokenUsage, UnixTimestampMillis,
+    RunForceParams, RunId, RunStatus, RunStatusParams, RunTitle, SourceForgeBaseUrl,
+    SourceForgeProviderId, SourceRevisionId, TerminalResult, TokenUsage, UnixTimestampMillis,
 };
 use serde_json::json;
 
@@ -24,7 +24,7 @@ use crate::native_v2_cli::execution::{
 use crate::native_v2_cli::support::{default_local_state_root, invalid};
 use crate::native_v2_cli::{
     CliOutcome, CliRunStatus, DetachSignal, NamedRunSource, NativeV2CliBackend, NativeV2CliError,
-    PreparedRunRequest,
+    PreparedRunRequest, RunSourceForge,
 };
 use crate::native_v2_local::{
     benchmark_checkouts, capture_local_native_environment, check_lane_executables,
@@ -63,6 +63,33 @@ pub struct BenchRunArgs {
     /// --push. Needs a supported forge and your login for it.
     #[arg(long)]
     pub allow_pr: bool,
+    /// Forge provider ID for the Git remote, for example source.forgejo or source.gitlab. Only for
+    /// --allow-pr, and only needed when the forge is not identified automatically, as with Forgejo.
+    #[arg(
+        long,
+        value_name = "PROVIDER",
+        value_parser = parse_provider,
+        requires = "source_base_url",
+        requires = "allow_pr"
+    )]
+    pub source_provider: Option<SourceForgeProviderId>,
+    /// Public HTTPS base URL of the forge instance, including any installation path.
+    #[arg(
+        long,
+        value_name = "URL",
+        value_parser = parse_base_url,
+        requires = "source_provider",
+        requires = "allow_pr"
+    )]
+    pub source_base_url: Option<SourceForgeBaseUrl>,
+}
+
+fn parse_provider(value: &str) -> Result<SourceForgeProviderId, String> {
+    SourceForgeProviderId::new(value).map_err(|error| error.to_string())
+}
+
+fn parse_base_url(value: &str) -> Result<SourceForgeBaseUrl, String> {
+    SourceForgeBaseUrl::new(value).map_err(|error| error.to_string())
 }
 
 fn parse_experiment(value: &str) -> Result<String, String> {
@@ -86,6 +113,12 @@ impl BenchRunArgs {
             (true, false) => DeliveryLevel::Pushed,
             (false, false) => DeliveryLevel::Local,
         }
+    }
+
+    fn source_forge(&self) -> Option<RunSourceForge> {
+        let provider = self.source_provider.clone()?;
+        let base_url = self.source_base_url.clone()?;
+        Some(RunSourceForge { provider, base_url })
     }
 
     fn unique_tags(&self) -> Result<BTreeMap<String, String>, NativeV2CliError> {
@@ -268,6 +301,7 @@ async fn prepare<B: NativeV2CliBackend>(
     identify_source(&mut request, &root, &scenario.start_commit)?;
     let destination = Destination::prepare(DestinationRequest {
         level: arguments.delivery_level(),
+        forge: arguments.source_forge(),
         root: &root,
         state_root: &state_root,
         scenario: name,

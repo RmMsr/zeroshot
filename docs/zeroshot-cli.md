@@ -451,6 +451,12 @@ Options:
       --allow-pr
           Push the result branch and open a draft pull request marked as a benchmark. Also pushes the start commit as zeroshot-bench/SCENARIO/base, the base branch of the pull request. Includes --push. Needs a supported forge and your login for it
 
+      --source-provider <PROVIDER>
+          Forge provider ID for the Git remote, for example source.forgejo or source.gitlab. Only for --allow-pr, and only needed when the forge is not identified automatically, as with Forgejo
+
+      --source-base-url <URL>
+          Public HTTPS base URL of the forge instance, including any installation path
+
   -h, --help
           Print help (see a summary with '-h')
 ```

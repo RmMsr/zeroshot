@@ -8,7 +8,7 @@ use std::time::Duration;
 use openengine_cluster_protocol::{ResolvedSource, RunId, SourceRevisionId};
 use serde::{Deserialize, Serialize};
 
-use super::super::NativeV2CliError;
+use super::super::{NativeV2CliError, RunSourceForge};
 use super::super::local::native_forge::{self, NativeContext};
 use super::super::support::invalid;
 use super::run::BRANCH_ROOT;
@@ -17,6 +17,7 @@ use crate::execution::platform::private_directory;
 use crate::native_v2_delivery::command::redact;
 use crate::native_v2_delivery::transport::{GitTransport, GitTransportConfig};
 use crate::native_v2_local::{local_checkout_remote, local_delivery_git, remote_source};
+use crate::source_code_provider::adapters::contributed::forgejo::FORGEJO_PROVIDER_ID;
 use crate::source_code_provider::adapters::core::network::ForgeNetwork;
 use crate::source_code_provider::adapters::core::{
     SourceDeliveryFactoryRequest, delivery_authority, delivery_uses_github, source_remote,
@@ -56,6 +57,8 @@ pub(super) struct Delivery {
 
 pub(super) struct DestinationRequest<'a> {
     pub(super) level: DeliveryLevel,
+    /// The user's choice. Without it the forge must be known by its host name or a login.
+    pub(super) forge: Option<RunSourceForge>,
     pub(super) root: &'a Path,
     pub(super) state_root: &'a Path,
     pub(super) scenario: &'a str,
@@ -398,9 +401,20 @@ async fn forge_login(
              any Git host"
         ))
     };
-    native_forge::enrich_source(source, context)
-        .await
-        .map_err(refused)?;
+    match &request.forge {
+        Some(selection) => {
+            native_forge::select_source_forge(source, selection).map_err(refused)?;
+        }
+        None => native_forge::enrich_source(source, context)
+            .await
+            .map_err(|error| {
+                invalid(&format!(
+                    "--allow-pr could not identify the forge of your remote: {error}. Or select it \
+                     with `--source-provider PROVIDER --source-base-url URL`; Forgejo always needs \
+                     this, with the provider {FORGEJO_PROVIDER_ID}. `--push` works with any Git host"
+                ))
+            })?,
+    }
     let forge = source
         .remote
         .as_ref()
