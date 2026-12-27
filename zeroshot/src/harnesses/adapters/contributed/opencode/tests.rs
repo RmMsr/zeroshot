@@ -119,6 +119,25 @@ fn native_cost_sums_each_step_once_and_needs_every_step() {
 }
 
 #[test]
+fn a_subagent_leaves_the_cost_unknown() {
+    for (name, expected) in [("bash", Some(750_000_000)), ("subagent", None)] {
+        let mut transcript = transcript::OpenCodeTranscript::new(None, vec![]);
+        let mut tool = event("tool_use", "t1", "m1");
+        tool["part"]["tool"] = json!(name);
+        let steps = [("f1", 0.25), ("f2", 0.5)].map(|(id, cost)| {
+            let mut step = finish_event(id, "m1", "tool-calls");
+            step["part"]["cost"] = json!(cost);
+            step
+        });
+        push(&mut transcript, &steps[0]);
+        push(&mut transcript, &tool);
+        push(&mut transcript, &steps[1]);
+        assert_eq!(transcript.cost_nano_usd(), expected, "{name}");
+        assert!(transcript.token_usage().is_some());
+    }
+}
+
+#[test]
 fn native_tool_parts_leave_tool_time_unknown() {
     let mut transcript = transcript::OpenCodeTranscript::new(None, vec![]);
     let mut tool = event("tool_use", "t1", "m1");

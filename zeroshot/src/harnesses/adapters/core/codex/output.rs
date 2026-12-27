@@ -363,6 +363,7 @@ impl CodexOutput {
                 | "file_change"
                 | "mcp_tool_call"
                 | "collab_tool_call"
+                | "tool_call"
                 | "web_search"
         ) {
             return self.accept_tool(item, item_type, phase);
@@ -391,7 +392,9 @@ impl CodexOutput {
                 item["server"].as_str().unwrap_or("unknown"),
                 item["tool"].as_str().unwrap_or("unknown")
             ),
-            "collab_tool_call" => item["tool"].as_str().unwrap_or("unknown").to_owned(),
+            "collab_tool_call" | "tool_call" => {
+                item["tool"].as_str().unwrap_or("unknown").to_owned()
+            }
             _ => kind.to_owned(),
         };
         let identity = ToolIdentity {
@@ -413,6 +416,8 @@ impl CodexOutput {
                     "sender_thread_id":item["sender_thread_id"],
                     "receiver_thread_ids":item["receiver_thread_ids"], "prompt":item["prompt"]
                 }),
+                // Codex states only the name: `ThreadItemDetails::ToolCall` in its exec_events.rs.
+                "tool_call" => Value::Null,
                 // `query` may only summarize the first query; retain the complete native action.
                 _ => serde_json::json!({"action":item["action"], "query":item["query"]}),
             };
@@ -437,6 +442,7 @@ impl CodexOutput {
                         "receiver_thread_ids":item["receiver_thread_ids"],
                         "agents_states":item["agents_states"]
                     }),
+                    "tool_call" => Value::Null,
                     _ => serde_json::json!({"action":item["action"], "query":item["query"]}),
                 };
                 emissions.push(CodexEmission::Tool(ToolEntry::completed(

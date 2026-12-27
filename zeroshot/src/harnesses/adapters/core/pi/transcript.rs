@@ -47,10 +47,12 @@ pub(crate) struct PiTranscript {
     current_usage: Option<TokenUsageDelta>,
     /// Malformed counts or overflow make the turn total permanently incomplete.
     usage_invalid: bool,
-    /// Sum of the costs Pi states on the assistant messages that have ended.
+    /// Sum of the costs Pi states on the assistant messages and compactions that have ended.
     cost: StatedCost,
     /// An assistant message has started and not ended, so its cost is not stated yet.
     message_open: bool,
+    /// The same for the model calls of a compaction.
+    compaction_open: bool,
     output: ProviderText,
     tools: ToolActivity,
     /// Receives the text of each user message Pi puts into the conversation: the prompt, and
@@ -69,6 +71,7 @@ impl PiTranscript {
             usage_invalid: false,
             cost: StatedCost::default(),
             message_open: false,
+            compaction_open: false,
             output: ProviderText::new(&redactions),
             tools: ToolActivity::default(),
             user_messages: None,
@@ -115,7 +118,9 @@ impl ProviderTranscript for PiTranscript {
     }
 
     fn cost_nano_usd(&self) -> Option<u64> {
-        self.cost.total().filter(|_| !self.message_open)
+        self.cost
+            .total()
+            .filter(|_| !self.message_open && !self.compaction_open)
     }
 
     /// True only when the provider reported a usable answer. A failed or aborted model response is
@@ -296,11 +301,24 @@ impl PiTranscript {
                 }
             }
             "compaction_start" => {
+                if std::mem::replace(&mut self.compaction_open, true) {
+                    self.cost.add(None);
+                }
                 self.output.emit(
                     emissions,
                     LiveOutputStream::System,
                     "Pi compacted the session context",
                 );
+            }
+            // One usage covers all summary calls of the compaction. It is missing when the compaction
+            // failed or an extension did it. An end without a start is Pi giving up on an overflow
+            // before any request. See badlogic/pi-mono at 749d88d70047ef9053b0ab35efb192bca7d5a301,
+            // packages/coding-agent/src/core/agent-session.ts.
+            "compaction_end" => {
+                if std::mem::take(&mut self.compaction_open) {
+                    let usage = value.pointer("/result/usage");
+                    self.cost.add(usage.and_then(message_cost));
+                }
             }
             "auto_retry_start" => {
                 let attempt = value.get("attempt").and_then(Value::as_i64).unwrap_or(0);

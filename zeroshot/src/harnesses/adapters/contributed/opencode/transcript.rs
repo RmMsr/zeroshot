@@ -19,6 +19,8 @@ use crate::native_v2_runner::{LiveOutputStream, NodeRunnerError};
 
 const MAX_EVENT_IDENTITIES: usize = 16_384;
 const MAX_NATIVE_SESSION_BYTES: usize = 1024;
+/// packages/core/src/tool/plugin/subagent.ts
+const SUBAGENT_TOOL: &str = "subagent";
 
 pub(super) struct OpenCodeTranscript {
     lines: ProviderJsonLines,
@@ -122,6 +124,9 @@ impl OpenCodeTranscript {
                         LiveOutputStream::System,
                         &format!("OpenCode tool: {name}"),
                     );
+                    if name == SUBAGENT_TOOL {
+                        self.cost.add(None);
+                    }
                 }
             }
             _ => {}
@@ -242,6 +247,8 @@ fn usage(value: &Value) -> Option<TokenUsageDelta> {
 // A step carries the cost its endpoint reported or else OpenCode's own price, and zero without
 // either: `record` in packages/core/src/session/usage.ts and `reconcile` in
 // packages/cli/src/run/noninteractive.ts.
+// The steps of a subagent have a cost too, but they belong to a session of their own, and
+// noninteractive.ts writes no event of another session. So the cost is unknown once one ran.
 // https://github.com/anomalyco/opencode/tree/44aed4fd144611879046ae923c25541f913780ad
 fn step_cost(part: &Value) -> Option<u64> {
     stated_cost(part.get("cost"), part.get("tokens").and_then(usage))

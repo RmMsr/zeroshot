@@ -62,6 +62,29 @@ fn a_message_without_a_price_leaves_the_cost_unknown() {
     }
 }
 
+#[test]
+fn a_started_compaction_needs_a_cost_of_its_own() {
+    let message = message_end(&json!(0.25));
+    let start = json!({"type": "compaction_start", "reason": "threshold"});
+    let compacted = json!({"type": "compaction_end", "result": {"summary": "short",
+        "usage": {"input": 9, "output": 2, "cost": {"total": 0.5}}}});
+    let events = [message.clone(), start.clone(), compacted.clone()];
+    assert_eq!(cost(&events), Some(750_000_000));
+    // Aborted, failed, or done by an extension that states no usage.
+    for result in [json!(null), json!({"summary": "short"})] {
+        let end = json!({"type": "compaction_end", "result": result});
+        let events = [message.clone(), start.clone(), end, message.clone()];
+        assert_eq!(cost(&events), None, "{result}");
+    }
+    // The process ended first, or the end was lost.
+    assert_eq!(cost(&[message.clone(), start.clone()]), None);
+    let lost = [message.clone(), start.clone(), start, compacted];
+    assert_eq!(cost(&lost), None);
+    // Pi gave up on an overflow without another request.
+    let refused = json!({"type": "compaction_end", "reason": "overflow", "aborted": false});
+    assert_eq!(cost(&[message, refused]), Some(250_000_000));
+}
+
 #[tokio::test(start_paused = true)]
 async fn tool_time_is_kept_when_a_message_starts_tool_ids_over() {
     let mut transcript = PiTranscript::new(Vec::new());
