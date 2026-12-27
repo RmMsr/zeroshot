@@ -3,13 +3,18 @@ started_at: 2026-12-27T06:32:13Z
 updated_at: 2026-12-27T11:40:39Z
 issue_url:
 requested_reviews:
-merge_url:
+merge_url: https://github.com/RmMsr/zeroshot/pull/5
 runner_type: zeroshot
 runner_instance:
 runner_reference: zeroshot:01a2b6f5-a40e-74a1-9d16-17b8b4d61b0a
 runner_attempts: 2
 runner_seconds: 14928
 runner_stats:
+  runner: zeroshot 17.7.0
+  tokens: {input: 324, output: 157782, cache_read: 17558874, cache_creation: 2201655, incomplete: true}
+  attempts:
+    - {seconds: 9167, tokens: unknown}
+    - {seconds: 5761, after: stopped by user, tokens: {input: 324, output: 157782, cache_read: 17558874, cache_creation: 2201655}}
 ---
 Benchmark runs push their branch or open a pull request only on request (5/7)
 
