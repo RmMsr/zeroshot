@@ -1267,6 +1267,7 @@ exec /usr/bin/git "${{arguments[@]}}"
             forge_network: Default::default(),
             required_capabilities: crate::native_v2_delivery::DeliveryMode::Push
                 .required_capabilities(),
+            named_refs_only: false,
             operator_diagnostics: None,
         },
         None,

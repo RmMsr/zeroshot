@@ -10,8 +10,12 @@ use serde_json::{Value, json};
 mod breakdown;
 #[path = "native_v2_cli_bench_run/conditions.rs"]
 mod conditions;
+#[path = "native_v2_cli_bench_run/delivery.rs"]
+mod delivery;
 #[path = "native_v2_cli_bench_run/fixture.rs"]
 mod fixture;
+#[path = "native_v2_cli_bench_run/forgejo.rs"]
+mod forgejo;
 #[path = "native_v2_cli_bench_run/isolation.rs"]
 mod isolation;
 #[path = "native_v2_cli_bench_run/lfs.rs"]
@@ -153,8 +157,10 @@ fn a_succeeded_run_leaves_a_sample_a_branch_and_nothing_else() {
             "runId": stored.text("runId"),
             "branch": branch,
             "headCommit": head,
+            "delivery": {"remoteBranch": null, "pullRequest": null, "timeMs": 0},
         })
     );
+    assert_eq!(stored.text("fingerprint").len(), 64);
     assert_eq!(stored.sample["tokenUsage"]["inputTokens"], 100);
     assert_eq!(stored.sample["tokenUsage"]["outputTokens"], 7);
     assert_eq!(files(&fixture, &head), ["added.txt", "seed.txt"]);

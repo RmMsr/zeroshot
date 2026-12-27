@@ -8,6 +8,7 @@ fn request(source_issue: Option<u64>, issue_link: Option<&str>) -> SourceReviewR
         target: DeliveryTarget::new("group/project", "main", "a".repeat(40)).unwrap(),
         head_branch: "zeroshot/run".to_owned(),
         head_revision: "b".repeat(40),
+        draft: false,
         title: "fix: refunds".to_owned(),
         description: "Refund partial payments.".to_owned(),
         source_issue: source_issue.map(|number| SourceDeliveryIssue { number }),

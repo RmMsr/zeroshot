@@ -261,6 +261,7 @@ async fn registered_contribution_executes_existing_pr_and_merge_nodes_with_opaqu
                 local_environment: None,
                 forge_network: Default::default(),
                 required_capabilities: mode.required_capabilities(),
+                named_refs_only: false,
                 operator_diagnostics: None,
             },
             &registry,

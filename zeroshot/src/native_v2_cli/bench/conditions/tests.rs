@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use openengine_cluster_testkit::assertions::AssertValue as _;
 use serde_json::{Value, json};
 
@@ -40,6 +42,10 @@ fn planned(plan: &Value) -> Conditions {
 }
 
 fn planned_with(only_node: Value, plan: &Value) -> Conditions {
+    delivered((only_node, plan), DeliveryLevel::Local)
+}
+
+fn delivered((only_node, plan): (Value, &Value), delivery: DeliveryLevel) -> Conditions {
     let intent = json!({
         "title": "Benchmark fix",
         "graph": full_graph(vec![only_node]),
@@ -47,7 +53,8 @@ fn planned_with(only_node: Value, plan: &Value) -> Conditions {
         "runtime": plan,
         "submissionKey": "benchmark-fix",
     });
-    Conditions::planned(&serde_json::from_value(intent).assert_value()).assert_value()
+    let intent = serde_json::from_value(intent).assert_value();
+    Conditions::planned(&intent, delivery).assert_value()
 }
 
 fn facts(versions: Value) -> ControllerConditions {
@@ -182,6 +189,25 @@ fn the_digests_cover_what_is_stored_beside_them() {
         conditions.runtime_plan.digest,
         sorted_digest(&conditions.runtime_plan.plan).assert_value()
     );
+}
+
+#[test]
+fn every_delivery_level_has_its_name_and_a_fingerprint_of_its_own() {
+    let mut fingerprints = BTreeSet::new();
+    for (level, name) in [
+        (DeliveryLevel::Local, "local"),
+        (DeliveryLevel::Pushed, "pushed"),
+        (DeliveryLevel::PullRequest, "pull_request"),
+    ] {
+        let conditions = delivered((success_node(), &plan()), level);
+        let stored = serde_json::to_value(&conditions).assert_value();
+        assert_eq!(stored["delivery"], name);
+        let read: Conditions = serde_json::from_value(stored).assert_value();
+        assert_eq!(read, conditions);
+        assert_eq!(fingerprint(&read), fingerprint(&conditions));
+        fingerprints.insert(fingerprint(&conditions).as_str().to_owned());
+    }
+    assert_eq!(fingerprints.len(), 3);
 }
 
 #[test]

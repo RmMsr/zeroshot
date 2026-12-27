@@ -590,24 +590,35 @@ impl AzureDevOpsAuthority {
             )
             .temporary_review_sync());
         }
-        let body = json!({
+        let mut body = json!({
             "title": req.title.trim(), "description": description,
             "sourceRefName": ref_name(&req.head_branch), "targetRefName": ref_name(&req.target.target_branch),
         });
-        let number = match self
+        if req.draft {
+            body["isDraft"] = Value::Bool(true);
+        }
+        let (number, draft) = match self
             .api
             .json::<Value>(ApiRequest::write(&path, Method::POST, body), cred)
             .await
         {
-            Ok(created) => created["pullRequestId"].as_u64().ok_or_else(mismatch),
+            Ok(created) => (
+                created["pullRequestId"].as_u64().ok_or_else(mismatch)?,
+                created["isDraft"] == true,
+            ),
             Err(error) => {
                 self.release_if_rejected(&key, &error)?;
                 self.find(req.review_read(), cred)
                     .await?
-                    .map(|pr| pr.pull_request_id)
-                    .ok_or(error)
+                    .map(|pr| (pr.pull_request_id, pr.is_draft))
+                    .ok_or(error)?
             }
-        }?;
+        };
+        if req.draft && !draft {
+            return Err(SourceDeliveryError::identity(format!(
+                "Azure did not create pull request {number} as the requested draft"
+            )));
+        }
         Ok((number, description))
     }
     async fn update_existing(

@@ -11,7 +11,8 @@ tokens and cost of each node.
 
 Scenarios are JSON files in `.zeroshot/benchmarks/` at the root of the checkout. Creating and listing
 them needs Git, but no account, target or network access. Running one is a normal
-[local run](../concepts/targets.md) with the connections and costs of its workflow.
+[local run](../concepts/targets.md) with the connections and costs of its workflow. The result stays
+on your machine unless you ask for a [push or a pull request](#push-the-result-or-open-a-pull-request).
 
 ## Create a scenario from a commit
 
@@ -115,6 +116,10 @@ the run ID, so you can follow the run with `zeroshot watch RUN_ID` in another te
 | `--experiment NAME` | Records the sample as part of this experiment. Without it, the sample is a baseline      |
 | `--tag KEY=VALUE`   | Stores a label with the sample. Repeat it for several labels; each key may occur once    |
 | `--warmup`          | First runs the scenario once without measuring it, for example to fill dependency caches |
+| `--push`            | Pushes the result branch of the measured run to your Git remote                          |
+| `--allow-pr`        | Pushes the result branch and opens a draft pull request for it                           |
+| `--source-provider` | With `--allow-pr`: selects the [forge of the remote](#remote-and-login)                  |
+| `--source-base-url` | With `--source-provider`: the base URL of that forge                                     |
 
 To compare a baseline with a change to your workflow, run the scenario several times for each. One
 sample says little, because agents solve the same task differently every time.
@@ -124,10 +129,11 @@ fails, the command reports that and still performs the measured run.
 
 ### Workflows that deliver
 
-A benchmark never publishes its result. A graph with a node that delivers to a repository, comment or
-issue is refused before anything starts, also when it comes from your default profile. Select a
-workflow without delivery: name another `profile` in the scenario, or a `graph` with its
-`runtimePlan`. Save such a profile with
+The workflow of a benchmark must not publish anything itself; only the
+[options of the command](#push-the-result-or-open-a-pull-request) do that. A graph with a node that
+delivers to a repository, comment or issue is refused before anything starts, also when it comes from
+your default profile and also with `--push` or `--allow-pr`. Select a workflow without delivery: name
+another `profile` in the scenario, or a `graph` with its `runtimePlan`. Save such a profile with
 [`zeroshot profile set`](../zeroshot-cli.md#zeroshot-profile-set).
 
 A script that declares an external
@@ -152,8 +158,113 @@ from earlier runs can still describe it.
 plan. The [postmortem](active-memory.md#configuration) is always off, so repeated runs of one task
 neither change your lessons nor pay for learning them. `zeroshot memory init` skips benchmark runs.
 
-Your files, index, current branch, stash and remotes stay unchanged. The only additions to your
-repository are the result branch and its objects.
+Your files, index, current branch, stash and configured remotes stay unchanged. The only additions to
+your repository are the result branch and its objects.
+
+## Push the result or open a pull request
+
+Without these options, the command contacts no remote and reads no login for one. To look at a result
+on your forge, or to share it, ask for it:
+
+```console
+zeroshot bench run status-json --push
+zeroshot bench run status-json --allow-pr
+```
+
+`--push` pushes the result branch after the measured run, under the same name. `--allow-pr` also opens
+a draft pull request titled `[Benchmark] SCENARIO SAMPLE-ID`. It includes the push, so you need only
+one of the two. Failed runs are delivered as well, the warm-up is not.
+
+These things leave your machine:
+
+- the result branch `zeroshot-bench/SCENARIO/SAMPLE-ID`
+- for a pull request, its base branch `zeroshot-bench/SCENARIO/base` with the start commit
+- with either branch, all history of the start commit that the remote does not have yet, for example
+  commits that you never pushed
+- in the text of the pull request, the names of the scenario and the sample, the run ID, the start
+  commit and the outcome, but not the scenario's input
+
+Tags, other branches and submodules are not pushed. Your `pre-push` hook does not run. Pushed branches
+and pull requests can trigger CI and send notifications, like any others in that repository.
+
+### Remote and login
+
+The command uses the remote and URL that `git push` uses for the current branch. The first of these Git
+settings that exists names the remote:
+
+1. `branch.NAME.pushRemote`
+2. `remote.pushDefault`, also with a detached `HEAD`
+3. `branch.NAME.remote`, the remote of the branch's upstream
+
+If none of them does, the command uses the only remote and stops if there are several. A branch that
+tracks another local branch counts as having no remote.
+
+The remote needs exactly one push URL, as `git remote get-url --push --all NAME` shows it, and that must
+be an HTTPS or SSH URL without credentials. Everything uses this URL, also reading and the pull
+request. If it is unusable, for example because you blocked pushes with `no_push`, the command stops
+before the run. It never uses the fetch URL or another remote instead. The scenario's `repository` is
+never used, because a shared file must not decide where your code goes.
+
+- `--push` works with every Git host and uses your normal Git login for that remote.
+- `--allow-pr` also needs a [supported forge](forge-delivery.md) and your login for it. GitHub offers
+  draft pull requests in private repositories only with its Team and Enterprise plans; use `--push`
+  with the others.
+
+`--allow-pr` takes the forge login from the same sources as a local run that opens a pull request. The
+first one that exists is used:
+
+1. for GitHub.com with `ZEROSHOT_GITHUB_TOKEN_FILE` set: `GH_TOKEN`, otherwise that file
+2. the connection that you saved under the provider's
+   [default name](forge-delivery.md#docker-and-platform), for example with
+   `zeroshot connection set github --field GH_TOKEN`
+3. the token variables of the forge, then your login with `gh`, `glab` or `az`
+
+It reads the login again when the run has ended, so a token that you or a tool renewed in the meantime
+is used.
+
+Like a run, `--allow-pr` identifies GitHub.com, GitLab.com and Azure DevOps Services by the remote and
+other hosts by your `gh` or `glab` login. Select any other forge yourself, and also a host that both
+tools have a login for. Forgejo always needs this. Its login is the saved connection `forgejo` or, as
+here, `FORGEJO_HOST` and `FORGEJO_TOKEN`:
+
+```console
+export FORGEJO_HOST=https://forge.example FORGEJO_TOKEN=...
+zeroshot bench run status-json --allow-pr \
+  --source-provider source.forgejo --source-base-url https://forge.example
+```
+
+The base URL includes the installation path when there is one. These options select the forge of the
+remote; they do not change the remote. See [forge delivery](forge-delivery.md) for the providers and
+their logins.
+
+Before anything runs, the command checks the remote, your login, its permission to push and branches
+that would be in the way, so a long run does not end at a problem that was there from the start. The
+check starts a push without completing it, so it leaves nothing on the remote. Branch protection rules
+and server hooks answer only to the real push and can still refuse it.
+
+### Base branch
+
+All pull requests of a scenario go into `zeroshot-bench/SCENARIO/base`, never into your default
+branch. That branch stays at the start commit, so a pull request shows exactly what the run changed.
+The first pull request creates it, and it is never moved.
+
+If it exists at another commit, for example because you edited `startCommit`, the command stops before
+the run. Rename the scenario to keep the older pull requests, or delete the remote branch if you no
+longer need them.
+
+If a run changed nothing, its branch is pushed, but there is no pull request, because forges refuse
+one without commits.
+
+### Delete remote benchmark branches
+
+The command never deletes remote branches. Close the pull requests, then delete the branches of a
+scenario. Both commands use the push URL, which is where the benchmark pushed. Replace `origin` if your
+remote has another name:
+
+```console
+url="$(git remote get-url --push origin)"
+git ls-remote --heads "$url" 'refs/heads/zeroshot-bench/status-json/*' | cut -f 2 | xargs git push "$url" --delete
+```
 
 ## Read a sample
 
@@ -180,21 +291,24 @@ A folder without `sample.json` is not a sample. It is left over from an interrup
 | `fingerprint`    | Digest of `conditions`. Runs under equal conditions have the same one                    |
 | `host`           | The [machine](#host) that the command ran on                                             |
 | `outcome`        | `status` is `succeeded` or `failed`. A failure has a `reason`                            |
-| `wallTimeMs`     | Time from submitting the run until its end was observed                                  |
+| `wallTimeMs`     | Time from submitting the run until its end was observed, plus `delivery.timeMs`          |
 | `tokenUsage`     | Tokens as [reported by the run](observe-and-control.md), or `null` when it reported none |
 | `retries`        | Loop rounds after the first                                                              |
 | `loopIterations` | All loop rounds                                                                          |
 | `executions`     | Started node executions                                                                  |
 | `attemptRetries` | Executions that repeat a failed attempt of a node                                        |
-| `time`           | [How the time was spent](#time), in milliseconds                                         |
+| `time`           | [How the time of the run was spent](#time), in milliseconds                              |
 | `cost`           | [What the harnesses say the run cost](#cost), left out when none of them says            |
 | `nodes`          | [The same values for each node](#nodes) and loop of the graph                            |
 | `runId`          | The run, for `zeroshot status`, `zeroshot logs` and `zeroshot watch`                     |
 | `branch`         | Local branch with the result, or `null` when it could not be collected                   |
 | `headCommit`     | Commit of that branch, or `null`                                                         |
+| `delivery`       | What reached the remote: `remoteBranch`, `pullRequest` and `timeMs`                      |
 
-Samples from earlier versions of Zeroshot lack fields that were added later, such as `conditions`. For
-such a sample, a missing field means unknown.
+Samples from earlier versions of Zeroshot lack fields that were added later, such as `host`. For such a
+sample, a missing field means unknown; without `delivery`, nothing was delivered. If `conditions` holds
+only `delivery`, the other conditions are unknown and `fingerprint` does not cover them. Do not compare
+the fingerprints of such samples.
 
 `retries` counts every round of a loop after its first, over all loops of the graph and each time a
 loop is entered. A review loop that passes in its third round has 3 `loopIterations` and 2 `retries`.
@@ -211,6 +325,11 @@ and the counts are only the known part.
 `startCommit`, `referenceCommit` and `input`, written as compact JSON with sorted keys and `null` for
 missing fields. `graph`, `profile` and `runtimePlan` are left out because they select how the task is
 solved: samples with the same digest solved the same task, even with different workflows.
+
+`delivery` holds only what the remote confirmed. `remoteBranch` is the name of the pushed branch and
+`pullRequest` the link of the pull request, or `null`. `timeMs` is the time for both, 0 without
+delivery. It is part of `wallTimeMs`, but collecting the result between the run and the delivery is
+not. Subtract `timeMs` to get the time of the run alone.
 
 The reason of a failed outcome is the one that the run reports, with three additions:
 
@@ -229,6 +348,7 @@ records what the measured run started with:
 | ----------------- | ------------------------------------------------------------------------------------------- |
 | `zeroshotVersion` | Version of Zeroshot                                                                         |
 | `target`          | Always `local`, the only place where benchmarks run                                         |
+| `delivery`        | Requested level of delivery: `local`, `pushed` or `pull_request`                            |
 | `size`            | Run size, `host` for a local run                                                            |
 | `graph`           | The complete graph with saved profiles expanded as `spec`, and its `digest`                 |
 | `runtimePlan`     | The runtime plan as `plan` in a [common form](#equal-conditions), and its `digest`          |
@@ -251,7 +371,8 @@ Script, decision and request nodes have no entry in `conditions.nodes`; the runt
 `fingerprint` is the SHA-256 of `conditions`, written as compact JSON with sorted keys. The digests of
 the graph and the runtime plan are computed the same way from the stored `spec` and `plan`. The
 fingerprint leaves out everything else: the scenario, which has its own digest, the host, role,
-experiment, tags, times, outcome and other measurements. An unknown value takes part as `null`.
+experiment, tags, times, outcome, what really reached the remote and other measurements. An unknown
+value takes part as `null`.
 
 Some differences between runtime plans have no effect on the run. In these cases the plans have the
 same digest, because Zeroshot changes the recorded `plan`, not the one that runs:
@@ -354,9 +475,10 @@ map. A failed or interrupted run has a breakdown of the work it did.
 The time of a script is tool time, that of a decision is agent time, and that of a node which waits
 for an answer is waiting time.
 
-`outsideNodesMs` is the part of `wallTimeMs` in which no node was executing, such as the start and end
-of the run. Without parallel nodes, `totalMs` and `outsideNodesMs` add up to `wallTimeMs`. Nodes that
-run in parallel each count their own time, so their sum can exceed the wall time.
+`outsideNodesMs` is the part of the run in which no node was executing, such as its start and end. It
+does not include the delivery. Without parallel nodes, `totalMs`, `outsideNodesMs` and
+`delivery.timeMs` add up to `wallTimeMs`. Nodes that run in parallel each count their own time, so
+their sum can exceed the wall time.
 
 One unknown part makes the sum unknown. `agentMs` and `toolMs` are `null` when a
 [harness does not report](#what-each-harness-reports) when its tool calls start and end. `waitingMs` is
@@ -413,8 +535,8 @@ git diff REFERENCE_COMMIT zeroshot-bench/status-json/SAMPLE-ID
 `result.patch` holds the same change for `git apply`. If the run changed nothing, the patch is empty
 and the branch points to the start commit.
 
-Result branches are never pushed or removed for you. Delete those of a scenario when you no longer
-need them; the samples and patches stay:
+Local result branches are never removed for you, also not after a push. Delete those of a scenario
+when you no longer need them; the samples and patches stay:
 
 ```console
 git for-each-ref --format='%(refname:short)' refs/heads/zeroshot-bench/status-json/ | xargs git branch -D
@@ -425,19 +547,31 @@ branches. The command asks you to rename it before it starts anything.
 
 ## Exit code and interruption
 
-The exit code is 0 as soon as the complete sample is stored. That includes a sample whose run failed,
-because the failure is a result: read `outcome.status`. Any other exit code means that there is no
-complete sample.
+The exit code is 0 when the complete sample is stored and everything you asked for was delivered. That
+includes a sample whose run failed, because the failure is a result: read `outcome.status`. Any other
+exit code means that there is no complete sample or that its delivery is incomplete.
+
+In two cases the exit code is 0 without the delivery you asked for: you pressed Ctrl-C during the
+measured run, or the run changed nothing, which gives no pull request. Scripts should read
+`delivery.remoteBranch` and `delivery.pullRequest`.
 
 - **Ctrl-C during the measured run** force-stops the run and stores its sample as `failed`, with the
-  exit code 0. Press it once and wait for the output.
+  exit code 0. Press it once and wait for the output. The result is not pushed; stderr names the
+  command to push it yourself.
 - **Ctrl-C before that**, for example during the warm-up, stops and cleans up without a sample.
-- **The result cannot be collected**: the sample is stored with `branch` and `headCommit` set to
-  `null`, the exit code is not 0, and the temporary checkout stays. See
+- **The delivery fails or you press Ctrl-C during it**: the sample is stored and printed with what was
+  confirmed until then, and the exit code is not 0. The result is on the local branch. The message
+  names the cause and the `git push` command to deliver it yourself.
+- **The result cannot be collected**: nothing is delivered. The sample is stored with `branch`
+  and `headCommit` set to `null`, the exit code is not 0, and the temporary checkout stays. See
   [the reasons and what to do](#when-the-result-cannot-be-collected).
-- **The command itself is killed**: the run continues without anyone to store its sample. Stop it with
-  [`zeroshot force-stop RUN_ID`](observe-and-control.md#stop-only-with-explicit-intent) and delete its
-  checkout in the `zeroshot-worktrees/benchmarks` folder beside the state folder.
+- **The command itself is killed during a run**: the run continues without anyone to store its sample.
+  Stop it with [`zeroshot force-stop RUN_ID`](observe-and-control.md#stop-only-with-explicit-intent)
+  and delete its checkout in the `zeroshot-worktrees/benchmarks` folder beside the state folder.
+- **The command itself is killed during the delivery**: the run has ended, so there is nothing to stop.
+  The sample is stored, but without a confirmed delivery: `remoteBranch` and `pullRequest` are `null`
+  and `timeMs` is 0. The remote may have received the branch or the pull request all the same, so look
+  there before you push the local branch yourself.
 
 ### When the result cannot be collected
 

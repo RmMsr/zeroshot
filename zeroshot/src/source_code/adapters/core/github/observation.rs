@@ -73,7 +73,7 @@ async fn find_identity(
         .map_err(|error| error.with_context("GitHub discover PR"))?;
     let mut identities = reviews
         .into_iter()
-        .map(|wire| read_review_receipt(wire, request.target, request.head_branch))
+        .map(|wire| read_review_receipt(&wire, request.target, request.head_branch))
         .collect::<Result<Vec<_>, _>>()?;
     if identities.len() > 1 {
         return Err(SourceDeliveryError::identity(
@@ -97,7 +97,7 @@ async fn observe_review(
     let wire: ObservedReview = authority
         .decode_response(value, credential)
         .map_err(|error| error.with_context("GitHub observe PR"))?;
-    let receipt = read_review_receipt(wire.identity, request.target, request.head_branch)?;
+    let receipt = read_review_receipt(&wire.identity, request.target, request.head_branch)?;
     if receipt.review_id != identity.review_id {
         return Err(SourceDeliveryError::identity(
             "GitHub observe PR: PR number differs from the bound review",

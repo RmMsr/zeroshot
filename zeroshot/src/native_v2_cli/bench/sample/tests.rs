@@ -19,6 +19,7 @@ fn document() -> Value {
         "conditions": {
             "zeroshotVersion": "1.2.3",
             "target": "local",
+            "delivery": "pull_request",
             "size": "host",
             "graph": {
                 "digest": "b".repeat(64),
@@ -54,6 +55,7 @@ fn document() -> Value {
         "runId": "01a2af6c-1956-7d03-9e83-2ed49698a8c6",
         "branch": null,
         "headCommit": null,
+        "delivery": {"remoteBranch": null, "pullRequest": null, "timeMs": 0},
     })
 }
 
@@ -110,6 +112,11 @@ fn a_sample_from_an_earlier_version_has_unknown_values() {
     for missing in [[&conditions[..], &breakdown].concat(), conditions.to_vec()] {
         let mut old = document();
         let mut expected = document();
+        // They could not deliver, so this is known.
+        old.as_object_mut()
+            .assert_value()
+            .remove("delivery")
+            .assert_value();
         for field in missing {
             old.as_object_mut()
                 .assert_value()
@@ -120,6 +127,18 @@ fn a_sample_from_an_earlier_version_has_unknown_values() {
         let sample: Sample = serde_json::from_value(old).assert_value();
         assert_eq!(serde_json::to_value(&sample).assert_value(), expected);
     }
+}
+
+#[test]
+fn conditions_that_hold_only_the_delivery_are_unknown() {
+    let mut old = document();
+    old["conditions"] = json!({"delivery": "pushed"});
+    old.as_object_mut().assert_value().remove("host");
+    let mut expected = document();
+    expected["conditions"] = Value::Null;
+    expected["host"] = Value::Null;
+    let sample: Sample = serde_json::from_value(old).assert_value();
+    assert_eq!(serde_json::to_value(&sample).assert_value(), expected);
 }
 
 #[test]
@@ -137,6 +156,7 @@ fn unknown_fields_are_rejected_at_every_level() {
         "/conditions/nodes/worker",
         "/host",
         "/host/operatingSystem",
+        "/delivery",
         "/time",
         "/cost",
         "/nodes/0",
@@ -158,6 +178,7 @@ fn unknown_fields_are_rejected_at_every_level() {
 #[test]
 fn incomplete_starting_conditions_are_rejected() {
     for (place, field) in [
+        ("/conditions", "delivery"),
         ("/conditions", "runtimePlan"),
         ("/conditions/runtimePlan", "digest"),
         ("/host", "operatingSystem"),
@@ -170,6 +191,24 @@ fn incomplete_starting_conditions_are_rejected() {
             .to_string();
         assert!(error.contains(field), "{place}: {error}");
     }
+}
+
+#[test]
+fn what_was_delivered_does_not_change_the_fingerprint() {
+    let requested: Sample = serde_json::from_value(document()).assert_value();
+    let mut delivered = document();
+    delivered["delivery"] = json!({
+        "remoteBranch": "zeroshot-bench/fix/1",
+        "pullRequest": "https://forge.example/acme/widgets/pull/7",
+        "timeMs": 4200,
+    });
+    let delivered: Sample = serde_json::from_value(delivered).assert_value();
+    assert_ne!(delivered.delivery, requested.delivery);
+    let [delivered, requested] = [delivered, requested].map(|sample| {
+        let conditions = sample.conditions.assert_value();
+        conditions.fingerprint().assert_value()
+    });
+    assert_eq!(delivered, requested);
 }
 
 #[test]

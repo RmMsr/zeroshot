@@ -4,9 +4,11 @@ use super::*;
 
 #[derive(Deserialize)]
 pub(super) struct PullRequestWire {
-    number: u64,
+    pub(super) number: u64,
     pub(super) title: Option<String>,
     pub(super) body: Option<String>,
+    #[serde(default)]
+    pub(super) draft: bool,
     base: ReviewBranchWire,
     head: ReviewBranchWire,
 }
@@ -49,7 +51,7 @@ struct ReviewRepositoryWire {
 }
 
 pub(super) fn review_receipt(
-    wire: PullRequestWire,
+    wire: &PullRequestWire,
     request: &SourceReviewRequest,
 ) -> Result<SourceReviewReceipt, SourceDeliveryError> {
     let receipt = read_review_receipt(wire, &request.target, &request.head_branch)?;
@@ -60,16 +62,16 @@ pub(super) fn review_receipt(
 }
 
 pub(super) fn read_review_receipt(
-    wire: PullRequestWire,
+    wire: &PullRequestWire,
     target: &super::super::DeliveryTarget,
     head_branch: &str,
 ) -> Result<SourceReviewReceipt, SourceDeliveryError> {
     let receipt = SourceReviewReceipt {
         review_id: wire.number.to_string(),
-        repository: wire.base.repo.full_name,
-        target_branch: wire.base.branch,
-        head_branch: wire.head.branch,
-        head_revision: wire.head.sha,
+        repository: wire.base.repo.full_name.clone(),
+        target_branch: wire.base.branch.clone(),
+        head_branch: wire.head.branch.clone(),
+        head_revision: wire.head.sha.clone(),
     };
     for (valid, reason) in [
         (

@@ -6,10 +6,12 @@ use openengine_cluster_protocol::{
     PositiveInteger, PostmortemConfig, ProviderId, ReasoningEffort, RunSize, RuntimePlan,
     Sha256Digest,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use super::super::support::invalid;
 use super::super::{NativeV2CliError, TargetRunIntent};
+use super::delivery::DeliveryLevel;
 use super::digest::sorted_digest;
 use crate::native_v2_admission::resolve_runtime_size;
 use crate::native_v2_hosting::host_run_sizes;
@@ -25,6 +27,8 @@ const TARGET: &str = "local";
 pub(super) struct Conditions {
     zeroshot_version: String,
     target: String,
+    /// The requested level. What was really delivered is a result and belongs to the sample.
+    delivery: DeliveryLevel,
     size: RunSize,
     graph: SampledGraph,
     runtime_plan: SampledPlan,
@@ -69,8 +73,11 @@ struct NodeConditions {
 }
 
 impl Conditions {
-    /// Everything that the submitted request fixes. What only the controller knows is unknown.
-    pub(super) fn planned(intent: &TargetRunIntent) -> Result<Self, NativeV2CliError> {
+    /// Everything that is fixed before the run starts. What only its controller knows is unknown.
+    pub(super) fn planned(
+        intent: &TargetRunIntent,
+        delivery: DeliveryLevel,
+    ) -> Result<Self, NativeV2CliError> {
         let plan = normalized(&intent.runtime)?;
         let size = plan
             .size
@@ -98,6 +105,7 @@ impl Conditions {
         Ok(Self {
             zeroshot_version: env!("CARGO_PKG_VERSION").to_owned(),
             target: TARGET.to_owned(),
+            delivery,
             size,
             graph: SampledGraph {
                 digest: sorted_digest(&intent.graph)?,
@@ -129,6 +137,21 @@ impl Conditions {
     pub(super) fn fingerprint(&self) -> Result<Sha256Digest, NativeV2CliError> {
         sorted_digest(self)
     }
+}
+
+/// Reads the conditions of a stored sample. An earlier version recorded only the requested delivery,
+/// which leaves the conditions as a whole unknown.
+pub(super) fn stored<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Conditions>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    let delivery_only = value
+        .as_object()
+        .is_some_and(|fields| fields.keys().eq(["delivery"]));
+    if delivery_only {
+        return Ok(None);
+    }
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
 }
 
 /// Brings settings that make no difference to the run to one form, because plans for the same run

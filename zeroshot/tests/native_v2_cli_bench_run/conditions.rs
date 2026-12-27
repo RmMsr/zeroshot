@@ -32,6 +32,7 @@ pub(super) fn expected(fixture: &Fixture) -> Value {
     json!({
         "zeroshotVersion": env!("CARGO_PKG_VERSION"),
         "target": "local",
+        "delivery": "local",
         "size": "host",
         "graph": {"digest": sorted_digest(&graph), "spec": graph},
         "runtimePlan": {"digest": sorted_digest(&plan), "plan": plan},

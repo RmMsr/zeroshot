@@ -65,6 +65,7 @@ pub struct GitTransport {
     commit_co_author: Option<openengine_cluster_protocol::CommitIdentity>,
     forge_network: ForgeNetwork,
     checkout_references: Vec<String>,
+    named_refs_only: bool,
     diagnostics: Option<(
         openengine_cluster_protocol::RunId,
         Arc<OperatorDiagnosticStore>,
@@ -87,6 +88,7 @@ impl GitTransport {
             commit_co_author: None,
             forge_network: ForgeNetwork::default(),
             checkout_references: Vec::new(),
+            named_refs_only: false,
             diagnostics: None,
         }
     }
@@ -145,6 +147,14 @@ impl GitTransport {
         store: Arc<OperatorDiagnosticStore>,
     ) -> Self {
         self.diagnostics = Some((run_id, store));
+        self
+    }
+
+    /// Pushes exactly the requested ref, whatever `push.followTags` and `push.recurseSubmodules`
+    /// of the caller's configuration would add.
+    #[must_use]
+    pub(crate) fn with_named_refs_only(mut self, named_refs_only: bool) -> Self {
+        self.named_refs_only = named_refs_only;
         self
     }
 
@@ -432,6 +442,37 @@ impl GitTransport {
         Ok(())
     }
 
+    fn push_arguments(&self, branch: &str, revision: &str) -> Vec<OsString> {
+        let mut arguments: Vec<OsString> =
+            vec!["push".into(), "--porcelain".into(), "--no-verify".into()];
+        if self.named_refs_only {
+            arguments.extend(["--no-follow-tags".into(), "--recurse-submodules=no".into()]);
+        }
+        arguments.extend([
+            "--".into(),
+            self.remote.clone(),
+            format!("{revision}:refs/heads/{branch}").into(),
+        ]);
+        arguments
+    }
+
+    /// Whether the remote would let this login start the same push. It changes no ref, and hooks and
+    /// branch rules of the server take no part.
+    pub(crate) async fn check_push(
+        &self,
+        branch: &str,
+        revision: &str,
+        credential: SourceDeliveryCredential<'_>,
+    ) -> Result<(), SourceDeliveryError> {
+        require_identity(branch, revision)?;
+        let mut arguments = self.push_arguments(branch, revision);
+        arguments.insert(1, "--dry-run".into());
+        self.execute(&arguments, credential, self.config.deadline)
+            .await?
+            .require_success()?;
+        Ok(())
+    }
+
     /// Publishes the captured candidate, then confirms its exact ref through Git. A lost response
     /// is reconciled before any caller can retry the effect or route a repair.
     pub async fn push(
@@ -441,19 +482,9 @@ impl GitTransport {
         credential: SourceDeliveryCredential<'_>,
     ) -> Result<(), SourceDeliveryError> {
         require_identity(branch, revision)?;
+        let arguments = self.push_arguments(branch, revision);
         let result = self
-            .execute(
-                &[
-                    "push".into(),
-                    "--porcelain".into(),
-                    "--no-verify".into(),
-                    "--".into(),
-                    self.remote.clone(),
-                    format!("{revision}:refs/heads/{branch}").into(),
-                ],
-                credential,
-                self.config.deadline,
-            )
+            .execute(&arguments, credential, self.config.deadline)
             .await
             .and_then(GitCommandOutput::require_success);
         match result {

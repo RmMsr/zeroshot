@@ -58,6 +58,7 @@ async fn interrupted_target_reconciliation(interruption: Interruption) {
             target: target(&repo),
             head_branch: branch.to_owned(),
             head_revision: git_output(&repo.workspace, &["rev-parse", "HEAD"]),
+            draft: false,
             title: "existing review".to_owned(),
             description: "existing work".to_owned(),
             source_issue: None,

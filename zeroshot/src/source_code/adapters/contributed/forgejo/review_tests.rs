@@ -19,6 +19,8 @@ use super::http_fixture::{Fixture, Request, Response};
 use super::review;
 use super::wire;
 
+mod draft_tests;
+
 const TOKEN: &str = "forgejo-test-token";
 const BASE: &str = "https://forge.example";
 const REPOSITORY: &str = "owner/name";
@@ -53,6 +55,7 @@ fn review_request(target: &DeliveryTarget, title: &str, description: &str) -> So
         target: target.clone(),
         head_branch: HEAD_BRANCH.to_owned(),
         head_revision: REVISION.to_owned(),
+        draft: false,
         title: title.to_owned(),
         description: description.to_owned(),
         source_issue: None,

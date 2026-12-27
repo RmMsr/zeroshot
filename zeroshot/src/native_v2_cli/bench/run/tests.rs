@@ -387,7 +387,7 @@ impl Prepared {
         });
         let intent = serde_json::from_value(intent).assert_value();
         let benchmark = Benchmark {
-            planned: Conditions::planned(&intent).assert_value(),
+            planned: Conditions::planned(&intent, DeliveryLevel::Local).assert_value(),
             root,
             state_root: path.join("state"),
             checkouts: path.join("checkouts"),
@@ -410,6 +410,7 @@ impl Prepared {
                 source: None,
                 profile: None,
             },
+            destination: None,
         };
         Self {
             _directory: directory,
@@ -494,12 +495,19 @@ async fn a_run_that_may_exist_keeps_its_checkout_and_is_named() {
             "host": Host::describe(&prepared.benchmark.state_root),
             "outcome": run.end.outcome, "wallTimeMs": 1, "tokenUsage": null, "retries": null,
             "runId": id, "branch": null, "headCommit": null,
+            "delivery": {"remoteBranch": null, "pullRequest": null, "timeMs": 0},
         }))
         .assert_value();
         let mut printed = Vec::new();
+        let mut signal = NeverDetach;
+        let mut interrupt = Interrupt::new(&mut signal);
+        let measured = MeasuredRun {
+            run,
+            sample: sample.clone(),
+        };
         let concluded = prepared
             .benchmark
-            .conclude(run, sample.clone(), &mut printed);
+            .conclude(measured, &mut interrupt, &mut printed);
         let error = concluded.await.assert_error().to_string();
         assert!(error.contains(&format!("force-stop {id}")), "{error}");
         assert_eq!(prepared.checkouts(), 1);

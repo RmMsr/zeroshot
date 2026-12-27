@@ -145,6 +145,24 @@ impl LocalConnectionStore {
         Ok(missing)
     }
 
+    /// The value of `field` in the saved connection `key`. `None` means that no such connection is
+    /// saved; one without the field is an error.
+    pub(super) fn saved_field(
+        &self,
+        key: &ConnectionKey,
+        field: &EnvironmentVariableName,
+    ) -> Result<Option<String>, NativeV2CliError> {
+        let lock = self.lock()?;
+        FileExt::lock_shared(&lock).map_err(local_io)?;
+        let stored = self.read()?;
+        if !stored.contains_key(key) {
+            return Ok(None);
+        }
+        let fields = BTreeSet::from([field.clone()]);
+        let mut values = resolve_connection(key, &fields, &RunConnectionValues::new(), &stored)?;
+        Ok(values.remove(field))
+    }
+
     fn resolve_requirements(
         &self,
         requirements: BTreeMap<ConnectionKey, BTreeSet<EnvironmentVariableName>>,

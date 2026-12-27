@@ -155,6 +155,8 @@ pub struct SourceReviewRequest {
     pub target: DeliveryTarget,
     pub head_branch: String,
     pub head_revision: String,
+    /// Creates the review as a draft that the forge confirms. An existing review keeps its state.
+    pub draft: bool,
     pub title: String,
     pub description: String,
     pub source_issue: Option<SourceDeliveryIssue>,

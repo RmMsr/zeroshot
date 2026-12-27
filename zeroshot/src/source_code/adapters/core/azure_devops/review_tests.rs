@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "draft_tests.rs"]
+mod draft_tests;
+
 fn wire_pull() -> Value {
     json!({
         "pullRequestId": 5,

@@ -29,7 +29,7 @@ pub(in super::super) struct RunTime {
     agent_ms: Option<u64>,
     tool_ms: Option<u64>,
     waiting_ms: Option<u64>,
-    /// Wall time in which no node was executing.
+    /// Time of the run in which no node was executing. The delivery comes after the run.
     outside_nodes_ms: Option<u64>,
 }
 
@@ -100,8 +100,9 @@ pub(in super::super) fn total_usage(
 }
 
 impl Measured {
-    /// `None` is a breakdown that could not be read.
-    pub(in super::super) fn new(breakdown: Option<RunBreakdown>, wall_time_ms: u64) -> Self {
+    /// `None` is a breakdown that could not be read. `run_time_ms` is the wall time without the
+    /// delivery.
+    pub(in super::super) fn new(breakdown: Option<RunBreakdown>, run_time_ms: u64) -> Self {
         let Some(breakdown) = breakdown else {
             return Self::default();
         };
@@ -136,7 +137,7 @@ impl Measured {
                 waiting_ms: time.waiting_ms,
                 outside_nodes_ms: breakdown
                     .busy_ms
-                    .map(|busy_ms| wall_time_ms.saturating_sub(busy_ms)),
+                    .map(|busy_ms| run_time_ms.saturating_sub(busy_ms)),
             }),
             cost: stated(cost),
             nodes: Some(breakdown.nodes.into_iter().map(Node::from).collect()),

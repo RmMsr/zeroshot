@@ -7,9 +7,10 @@ use openengine_cluster_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::conditions::Conditions;
-use super::host::Host;
 use super::super::NativeV2CliError;
+use super::conditions::{self, Conditions};
+use super::delivery::Delivery;
+use super::host::Host;
 use super::super::support::{CommitPaths, cleanup_temporary, invalid, write_and_commit};
 use crate::execution::platform::{FileAccess, private_directory, private_file};
 
@@ -22,8 +23,9 @@ pub(super) const FOLDER: &str = "benchmarks";
 const RECORD: &str = "sample.json";
 const PATCH: &str = "result.patch";
 
-/// `conditions`, `fingerprint`, `host` and the fields from `loop_iterations` to `nodes` came after
-/// the first version of this format. A sample from before then lacks them, which reads as unknown.
+/// `conditions`, `fingerprint`, `host`, `delivery` and the fields from `loop_iterations` to `nodes`
+/// came after the first version of this format. A sample from before then lacks them, which reads as
+/// unknown, except for the delivery: nothing was delivered then.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Sample {
@@ -36,14 +38,15 @@ pub(super) struct Sample {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) experiment: Option<String>,
     pub(super) tags: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "conditions::stored")]
     pub(super) conditions: Option<Conditions>,
-    /// See [`Conditions::fingerprint`].
+    /// See [`Conditions::fingerprint`]. It says nothing about a sample whose conditions are unknown.
     #[serde(default)]
     pub(super) fingerprint: Option<Sha256Digest>,
     #[serde(default)]
     pub(super) host: Option<Host>,
     pub(super) outcome: Outcome,
+    /// From the submission of the run to its observed end, plus the time of the delivery.
     pub(super) wall_time_ms: u64,
     /// Null when the run reported no usage, which differs from zero tokens.
     pub(super) token_usage: Option<TokenUsage>,
@@ -66,9 +69,12 @@ pub(super) struct Sample {
     #[serde(default)]
     pub(super) nodes: Option<Vec<Node>>,
     pub(super) run_id: RunId,
-    /// Null together with `head_commit` when the result could not be collected.
+    /// The local branch. Null together with `head_commit` when the result could not be collected.
     pub(super) branch: Option<String>,
     pub(super) head_commit: Option<SourceRevisionId>,
+    /// What came of the requested level, which is one of the conditions.
+    #[serde(default)]
+    pub(super) delivery: Delivery,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -124,7 +130,8 @@ impl SampleFolder {
         self.path.join(PATCH)
     }
 
-    /// Writes the record last and at once, so a folder with a record is complete.
+    /// Creates or replaces the record at once. It follows the patch, so a folder with a record is
+    /// complete, except that only a second record has the delivery.
     pub(super) fn store(&self, sample: &Sample) -> Result<(), NativeV2CliError> {
         let mut contents = serde_json::to_vec_pretty(sample)?;
         contents.push(b'\n');
