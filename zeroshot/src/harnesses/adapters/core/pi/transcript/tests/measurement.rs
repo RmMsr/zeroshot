@@ -62,27 +62,64 @@ fn a_message_without_a_price_leaves_the_cost_unknown() {
     }
 }
 
+/// The cost, input tokens and output tokens after these events.
+fn accounting(events: &[Value]) -> (Option<u64>, Option<(u64, u64)>) {
+    let mut transcript = PiTranscript::new(Vec::new());
+    for event in events {
+        push(&mut transcript, event);
+    }
+    let usage = transcript.token_usage();
+    let tokens = usage.map(|usage| (usage.input_tokens.get(), usage.output_tokens.get()));
+    (transcript.cost_nano_usd(), tokens)
+}
+
 #[test]
-fn a_started_compaction_needs_a_cost_of_its_own() {
+fn a_started_compaction_needs_a_cost_and_usage_of_its_own() {
+    let unknown = (None, None);
     let message = message_end(&json!(0.25));
     let start = json!({"type": "compaction_start", "reason": "threshold"});
     let compacted = json!({"type": "compaction_end", "result": {"summary": "short",
         "usage": {"input": 9, "output": 2, "cost": {"total": 0.5}}}});
-    let events = [message.clone(), start.clone(), compacted.clone()];
-    assert_eq!(cost(&events), Some(750_000_000));
-    // Aborted, failed, or done by an extension that states no usage.
-    for result in [json!(null), json!({"summary": "short"})] {
+    let events = [
+        message.clone(),
+        start.clone(),
+        compacted.clone(),
+        message.clone(),
+    ];
+    assert_eq!(accounting(&events[..3]), (Some(750_000_000), Some((14, 3))));
+    assert_eq!(accounting(&events), (Some(1_000_000_000), Some((19, 4))));
+    // Aborted, failed, or done by an extension that states no usage or an unreadable one.
+    for result in [
+        json!(null),
+        json!({"summary": "short"}),
+        json!({"summary": "short", "usage": {"input": -1, "output": 2}}),
+    ] {
         let end = json!({"type": "compaction_end", "result": result});
         let events = [message.clone(), start.clone(), end, message.clone()];
-        assert_eq!(cost(&events), None, "{result}");
+        assert_eq!(accounting(&events), unknown, "{result}");
     }
     // The process ended first, or the end was lost.
-    assert_eq!(cost(&[message.clone(), start.clone()]), None);
-    let lost = [message.clone(), start.clone(), start, compacted];
-    assert_eq!(cost(&lost), None);
+    assert_eq!(accounting(&[message.clone(), start.clone()]), unknown);
+    let lost = [message.clone(), start.clone(), start.clone(), compacted];
+    assert_eq!(accounting(&lost), unknown);
     // Pi gave up on an overflow without another request.
     let refused = json!({"type": "compaction_end", "reason": "overflow", "aborted": false});
-    assert_eq!(cost(&[message, refused]), Some(250_000_000));
+    let kept = (Some(250_000_000), Some((5, 1)));
+    assert_eq!(accounting(&[message.clone(), refused]), kept);
+    // A sum that cannot be represented.
+    let largest = json!({"type": "compaction_end", "result": {"usage": {
+        "input": openengine_cluster_protocol::MAX_SAFE_GENERATION, "output": 2}}});
+    assert_eq!(accounting(&[message, start, largest]).1, None);
+}
+
+#[test]
+fn a_compaction_keeps_the_running_usage_of_a_message() {
+    let update = json!({"type": "message_update", "usage": {"input": 3, "output": 1}});
+    let start = json!({"type": "compaction_start", "reason": "threshold"});
+    let compacted = json!({"type": "compaction_end", "result": {
+        "usage": {"input": 9, "output": 2, "cost": {"total": 0.5}}}});
+    let events = [message_start(), update, start, compacted];
+    assert_eq!(accounting(&events).1, Some((12, 3)));
 }
 
 #[tokio::test(start_paused = true)]

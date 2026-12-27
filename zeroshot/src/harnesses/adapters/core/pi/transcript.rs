@@ -38,20 +38,21 @@ pub(crate) struct PiTranscript {
     lines: ProviderJsonLines,
     session_id: Option<String>,
     terminal: Option<Terminal>,
-    /// Usage already committed from assistant messages that have ended this turn. Pi resets usage
-    /// for each assistant message, and one turn runs one model request per tool step, so the turn
-    /// total is the sum across messages.
+    /// Usage already committed from assistant messages and compactions that have ended this turn.
+    /// Pi resets usage for each assistant message, and one turn runs one model request per tool
+    /// step, so the turn total is the sum across messages and the summary calls of compactions.
     usage: Option<TokenUsageDelta>,
     /// Latest cumulative usage for the assistant message currently streaming. Pi reports usage as
     /// the running total of its message, so each update replaces this rather than adding to it.
     current_usage: Option<TokenUsageDelta>,
-    /// Malformed counts or overflow make the turn total permanently incomplete.
+    /// Malformed counts, overflow or a compaction without usage make the turn total permanently
+    /// incomplete.
     usage_invalid: bool,
     /// Sum of the costs Pi states on the assistant messages and compactions that have ended.
     cost: StatedCost,
     /// An assistant message has started and not ended, so its cost is not stated yet.
     message_open: bool,
-    /// The same for the model calls of a compaction.
+    /// The same for the model calls of a compaction, whose usage is not stated earlier either.
     compaction_open: bool,
     output: ProviderText,
     tools: ToolActivity,
@@ -103,7 +104,7 @@ impl ProviderTranscript for PiTranscript {
     }
 
     fn token_usage(&self) -> Option<TokenUsageDelta> {
-        if self.usage_invalid {
+        if self.usage_invalid || self.compaction_open {
             return None;
         }
         match (self.usage, self.current_usage) {
@@ -303,6 +304,7 @@ impl PiTranscript {
             "compaction_start" => {
                 if std::mem::replace(&mut self.compaction_open, true) {
                     self.cost.add(None);
+                    self.add_usage(None);
                 }
                 self.output.emit(
                     emissions,
@@ -310,14 +312,16 @@ impl PiTranscript {
                     "Pi compacted the session context",
                 );
             }
-            // One usage covers all summary calls of the compaction. It is missing when the compaction
-            // failed or an extension did it. An end without a start is Pi giving up on an overflow
-            // before any request. See badlogic/pi-mono at 749d88d70047ef9053b0ab35efb192bca7d5a301,
+            // One usage covers the tokens and cost of all summary calls of the compaction, and no
+            // assistant message repeats it. It is missing when the compaction failed or an extension
+            // did it. An end without a start is Pi giving up on an overflow before any request. See
+            // badlogic/pi-mono at 749d88d70047ef9053b0ab35efb192bca7d5a301,
             // packages/coding-agent/src/core/agent-session.ts.
             "compaction_end" => {
                 if std::mem::take(&mut self.compaction_open) {
                     let usage = value.pointer("/result/usage");
                     self.cost.add(usage.and_then(message_cost));
+                    self.add_usage(usage.and_then(parse_usage));
                 }
             }
             "auto_retry_start" => {
@@ -398,12 +402,17 @@ impl PiTranscript {
     /// Folds the in-flight assistant message's usage into the turn total.
     fn commit_usage(&mut self) {
         if let Some(current) = self.current_usage.take() {
-            self.usage = match self.usage {
-                Some(total) => TokenUsageDelta::checked_add(total, current),
-                None => Some(current),
-            };
-            self.usage_invalid |= self.usage.is_none();
+            self.add_usage(Some(current));
         }
+    }
+
+    /// Adds settled usage to the turn total. `None` is model work whose usage is unknown.
+    fn add_usage(&mut self, settled: Option<TokenUsageDelta>) {
+        self.usage = match (self.usage, settled) {
+            (Some(total), Some(settled)) => TokenUsageDelta::checked_add(total, settled),
+            (_, settled) => settled,
+        };
+        self.usage_invalid |= self.usage.is_none();
     }
 
     fn safe(&self, text: &str) -> String {
