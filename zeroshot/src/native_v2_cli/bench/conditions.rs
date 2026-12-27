@@ -140,19 +140,14 @@ fn normalized(plan: &RuntimePlan) -> Result<RuntimePlan, NativeV2CliError> {
     let max_concurrency = PositiveInteger::new(plan.effective_max_concurrency())
         .map_err(|error| invalid(&error.to_string()))?;
     plan.max_concurrency = Some(max_concurrency);
-    let run_lane = plan.lane();
-    for binding in plan.nodes_mut().values_mut() {
-        if let NodeRuntimeBinding::Agent { lane, .. } = binding {
-            lane.take_if(|lane| *lane == run_lane);
-        }
-    }
+    normalize_lanes(&mut plan);
+    let defaults = ActiveMemoryConfig::default();
     let memory = plan.active_memory_mut();
-    if !memory.enabled() {
-        *memory = ActiveMemoryConfig {
-            repository: false,
-            graph: false,
-            ..Default::default()
-        };
+    if !memory.repository {
+        memory.hook_injection_tokens = defaults.hook_injection_tokens;
+    }
+    if !memory.graph {
+        memory.node_injection_tokens = defaults.node_injection_tokens;
     }
     let postmortem = &mut plan.global_agents_mut().postmortem;
     if !postmortem.enabled {
@@ -162,6 +157,23 @@ fn normalized(plan: &RuntimePlan) -> Result<RuntimePlan, NativeV2CliError> {
         };
     }
     Ok(plan)
+}
+
+/// The run-level lane is only the default of agent nodes without their own, so the same lanes can
+/// be written in several ways. States the first lane in use for the run, and the others per node.
+fn normalize_lanes(plan: &mut RuntimePlan) {
+    let Some(run_lane) = plan.lanes().into_iter().next() else {
+        return;
+    };
+    let default_lane = plan.lane();
+    for binding in plan.nodes_mut().values_mut() {
+        if let NodeRuntimeBinding::Agent { lane, .. } = binding {
+            let effective = lane.take().unwrap_or_else(|| default_lane.clone());
+            *lane = (effective != run_lane).then_some(effective);
+        }
+    }
+    plan.harness = run_lane.harness;
+    plan.provider = run_lane.provider;
 }
 
 #[cfg(test)]

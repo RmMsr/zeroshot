@@ -102,6 +102,31 @@ fn plans_for_the_same_run_are_equal_conditions() {
             json!({"activeMemory": {"repository": false, "graph": false,
                 "nodeInjectionTokens": 1, "hookInjectionTokens": 2}}),
         ),
+        (
+            "disabled repository memory",
+            json!({"activeMemory": {"repository": false, "graph": true}}),
+            json!({"activeMemory": {"repository": false, "graph": true,
+                "hookInjectionTokens": 2}}),
+        ),
+        (
+            "disabled graph memory",
+            json!({"activeMemory": {"repository": true, "graph": false}}),
+            json!({"activeMemory": {"repository": true, "graph": false,
+                "nodeInjectionTokens": 1}}),
+        ),
+        (
+            "unused run lane",
+            json!({"nodes": {"inherited": {"lane": {"harness": "codex", "provider": "openai"}}}}),
+            json!({"harness": "hermes", "provider": "openrouter",
+                "nodes": {"inherited": {"lane": {"harness": "codex", "provider": "openai"}}}}),
+        ),
+        (
+            "swapped lanes",
+            json!({}),
+            json!({"harness": "claude", "provider": "anthropic", "nodes": {
+                "inherited": {"lane": {"harness": "codex", "provider": "openai"}},
+                "own": {"lane": null}}}),
+        ),
     ] {
         let one = planned(&patched(plan(), one));
         let other = planned(&patched(plan(), other));
@@ -112,6 +137,38 @@ fn plans_for_the_same_run_are_equal_conditions() {
         );
         assert_eq!(fingerprint(&one), fingerprint(&other), "{setting}");
     }
+}
+
+#[test]
+fn the_recorded_plan_keeps_the_lane_of_every_node() {
+    // The recorded run lane is the one of `own`, so `inherited` has to state the submitted one.
+    let conditions = planned(&plan());
+
+    let recorded = serde_json::to_value(&conditions.runtime_plan.plan).assert_value();
+    assert_eq!(recorded["harness"], "claude");
+    assert_eq!(recorded["provider"], "anthropic");
+    assert_eq!(
+        recorded["nodes"]["inherited"]["lane"],
+        json!({"harness": "codex", "provider": "openai"})
+    );
+    assert_eq!(recorded["nodes"]["own"].get("lane"), None);
+    let nodes = serde_json::to_value(&conditions.nodes).assert_value();
+    for (node, harness, provider) in [
+        ("inherited", "codex", "openai"),
+        ("own", "claude", "anthropic"),
+    ] {
+        assert_eq!(nodes[node]["harness"], harness, "{node}");
+        assert_eq!(nodes[node]["provider"], provider, "{node}");
+    }
+}
+
+#[test]
+fn a_plan_without_agent_nodes_keeps_its_lane() {
+    let without_agents = json!({"nodes": {"inherited": null, "own": null}});
+    let conditions = planned(&patched(plan(), without_agents));
+
+    assert_eq!(conditions.runtime_plan.plan.lane().harness_name(), "codex");
+    assert!(conditions.nodes.is_empty());
 }
 
 #[test]
@@ -164,5 +221,24 @@ fn the_fingerprint_changes_with_every_condition_and_survives_storing() {
     ] {
         let changed = planned(&patched(plan.clone(), change.clone()));
         assert_ne!(fingerprint(&changed), baseline, "{change}");
+    }
+    // The limit of a scope that is on still counts while the other scope is off.
+    for (scopes, limit) in [
+        (
+            json!({"activeMemory": {"repository": false}}),
+            json!({"activeMemory": {"nodeInjectionTokens": 1}}),
+        ),
+        (
+            json!({"activeMemory": {"graph": false}}),
+            json!({"activeMemory": {"hookInjectionTokens": 1}}),
+        ),
+    ] {
+        let one_scope = patched(plan.clone(), scopes);
+        let limited = patched(one_scope.clone(), limit.clone());
+        assert_ne!(
+            fingerprint(&planned(&limited)),
+            fingerprint(&planned(&one_scope)),
+            "{limit}"
+        );
     }
 }

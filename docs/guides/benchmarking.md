@@ -253,13 +253,16 @@ the graph and the runtime plan are computed the same way from the stored `spec` 
 fingerprint leaves out everything else: the scenario, which has its own digest, the host, role,
 experiment, tags, times, outcome and other measurements. An unknown value takes part as `null`.
 
-Runtime plans that differ only in settings without effect on the run have the same digest. For this,
-Zeroshot changes the recorded `plan`, not the one that runs:
+Some differences between runtime plans have no effect on the run. In these cases the plans have the
+same digest, because Zeroshot changes the recorded `plan`, not the one that runs:
 
 - The run size and `maxConcurrency` are always filled in.
-- A node's `lane` is left out when it equals the lane of the run.
-- The other settings of the disabled postmortem, and the token limits of Active Memory when both of its
-  scopes are off, are set to their defaults.
+- The `harness` and `provider` of the run are chosen from the lanes that the agent nodes use, so they
+  can differ from the ones in your plan file. A node's `lane` is left out when it equals them, and
+  stated otherwise. The effective harness and provider of each node are in `conditions.nodes`.
+- The token limit of each Active Memory scope that is off is set to its default: `hookInjectionTokens`
+  belongs to `repository`, `nodeInjectionTokens` to `graph`.
+- The other settings of the postmortem are set to their defaults when it is disabled.
 
 Other settings can be missing from `plan` when they have their default value. The lists in the graph
 keep the order in which you wrote them, so reordering one can change the digest and the fingerprint
