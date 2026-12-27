@@ -128,6 +128,75 @@ async fn a_lost_reused_session_fails_without_replacement() {
     assert_eq!(factory.opened.load(Ordering::SeqCst), 1);
 }
 
+struct UnavailableFactory;
+
+#[async_trait]
+impl SessionFactory for UnavailableFactory {
+    async fn open(
+        &self,
+        _invocation: &NodeInvocation,
+        _environment: &ResolvedEnvironment,
+    ) -> Result<Arc<dyn NodeSession>, NodeRunnerError> {
+        Err(NodeRunnerError::SessionOpen)
+    }
+}
+
+/// How one execution ended and the measurements it recorded.
+async fn measured_execution(
+    runner: &NativeNodeRunner,
+    request: NodeRunRequest,
+) -> (NodeRunnerError, Vec<Option<InvocationMeasurement>>) {
+    let mut handle = runner.start(request).await.assert_value();
+    let mut durable = handle.take_initial_output().assert_value();
+    let error = handle.completion().await.unwrap_err();
+    let mut measurements = Vec::new();
+    while let Ok(event) = durable.recv().await {
+        if let DurableNodeEvent::InvocationMeasured(measurement) = event {
+            measurements.push(measurement);
+        }
+    }
+    (error, measurements)
+}
+
+#[tokio::test]
+async fn an_agent_without_a_session_records_that_no_harness_ran() {
+    let mut admitted = admitted();
+    let script = serde_json::json!({"kind":"script","command":["true"]});
+    let script: NodeRuntimeBinding = serde_json::from_value(script).assert_value();
+    let name = NodeName::new("worker1").assert_value();
+    admitted.runtime.nodes_mut().insert(name, script.clone());
+    // A script has no instructions.
+    let mut root = serde_json::to_value(&admitted.graph.root).assert_value();
+    for child in root["children"].as_array_mut().assert_value() {
+        if child["name"] == "worker1" {
+            child.as_object_mut().assert_value().remove("instructions");
+        }
+    }
+    admitted.graph.root = serde_json::from_value(root).assert_value();
+    let driver = Arc::new(FakeDriver::default());
+    let runner = NativeNodeRunner::new(&admitted, driver.clone(), Arc::new(UnavailableFactory))
+        .assert_value();
+    let not_started = Some(InvocationMeasurement::NOT_STARTED);
+    let agent = request("run", "worker", (1, 1));
+    let expected = (NodeRunnerError::SessionOpen, vec![not_started]);
+    assert_eq!(measured_execution(&runner, agent).await, expected);
+    let mut scripted = request("run", "worker1", (2, 2));
+    scripted.invocation.binding = script;
+    scripted.invocation.instructions = None;
+    let expected = (NodeRunnerError::SessionOpen, vec![]);
+    assert_eq!(measured_execution(&runner, scripted).await, expected);
+    assert!(driver.slots.lock().assert_value().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_driver_of_an_embedder_keeps_its_accounting_unknown() {
+    let factory = Arc::new(FakeFactory::default());
+    let driver = Arc::new(UnconfirmedCleanupDriver);
+    let runner = NativeNodeRunner::new(&admitted(), driver, factory).assert_value();
+    let failed = measured_execution(&runner, request("run", "worker", (1, 1))).await;
+    assert_eq!(failed, (NodeRunnerError::CleanupUnconfirmed, vec![]));
+}
+
 #[tokio::test]
 async fn native_conversation_exports_require_an_attached_and_enabled_checkpoint_store() {
     let factory = Arc::new(FakeFactory::default());

@@ -1262,7 +1262,8 @@ async fn run_with_adapter_token(
                 crate::native_v2_runner::DurableNodeEvent::DeliveryState(state) => durable
                     .acknowledge_delivery_state(state.generation.get())
                     .unwrap(),
-                crate::native_v2_runner::DurableNodeEvent::TokenUsage(_) => {}
+                crate::native_v2_runner::DurableNodeEvent::TokenUsage(_)
+                | crate::native_v2_runner::DurableNodeEvent::InvocationMeasured(_) => {}
             }
         }
         output

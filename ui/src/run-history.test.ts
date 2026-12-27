@@ -335,6 +335,26 @@ test('timeline includes trailing output without manufacturing a completion check
   assert.deepEqual(historyMoments([]), [{ index: -1, cursor: 'v2:0', label: 'Before the run' }]);
 });
 
+test('a measured invocation creates no stop on the timeline', () => {
+  const measured = (measurement: object | null) =>
+    ({ kind: 'invocation_measured', execution: '1', measurement }) as HistoryEvent['event'];
+  const history = events({ kind: 'run_started' }, start(), complete());
+  const known = { durationMs: 1200, toolMs: 300, costNanoUsd: null };
+  const expanded = events(
+    { kind: 'run_started' },
+    start(),
+    measured(known),
+    measured(null),
+    complete()
+  );
+  const labels = (list: HistoryEvent[]) => historyMoments(list).map((moment) => moment.label);
+  assert.deepEqual(labels(expanded), labels(history));
+  assert.deepEqual(
+    historyMoments(expanded).map((moment) => moment.index),
+    [-1, 0, 1, 4]
+  );
+});
+
 test('a paused log cursor stays exact as new live logs and lifecycle events arrive', () => {
   const history = events(start(), log('1', 'First message'));
   const expanded = events(

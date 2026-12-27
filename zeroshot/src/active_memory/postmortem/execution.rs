@@ -364,7 +364,9 @@ async fn bridge(
             Err(AttachReceiveError::Closed) => return Ok(()),
             Err(AttachReceiveError::Lagged) => return Err(PostmortemError::Storage),
         };
-        let event = global_event(role, event)?;
+        let Some(event) = global_event(role, event)? else {
+            continue;
+        };
         request
             .ledger
             .append(&request.run_id, vec![event])
@@ -373,8 +375,10 @@ async fn bridge(
     }
 }
 
-fn global_event(role: Role, event: DurableNodeEvent) -> Result<RunEvent, PostmortemError> {
-    Ok(match event {
+fn global_event(role: Role, event: DurableNodeEvent) -> Result<Option<RunEvent>, PostmortemError> {
+    Ok(Some(match event {
+        // Auxiliary agents have no graph node to attribute the time or cost to.
+        DurableNodeEvent::InvocationMeasured(_) => return Ok(None),
         DurableNodeEvent::DeliveryState(_) => return Err(PostmortemError::Storage),
         DurableNodeEvent::TokenUsage(usage) => RunEvent::RunTokenUsageObserved { usage },
         DurableNodeEvent::Output { output, timestamp } => RunEvent::SafeLog {
@@ -392,7 +396,7 @@ fn global_event(role: Role, event: DurableNodeEvent) -> Result<RunEvent, Postmor
             // Auxiliary failures do not establish the primary graph's failure context.
             diagnostic: None,
         },
-    })
+    }))
 }
 
 pub(super) async fn log(request: &PostmortemRequest, line: String) -> Result<(), PostmortemError> {

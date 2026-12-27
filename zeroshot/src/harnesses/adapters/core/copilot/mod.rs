@@ -382,6 +382,16 @@ async fn finish_rpc(
     // Stop the owned tree while draining its remaining events, including token usage.
     // Releasing an intentionally completed headless server is not a provider cancellation.
     let (completion, drained) = tokio::join!(process.release(), connection.drain());
+    let ended = tokio::time::Instant::now();
+    if drained.is_err() {
+        connection.tools.lose_record();
+    }
+    // Usage is recorded for each model call, the measurement once for the process. Copilot's `cost`
+    // is a premium request multiplier and no amount of money.
+    let measurement = process
+        .clock()
+        .measure(ended, connection.tools.time(ended), None);
+    control.record_invocation(Some(measurement)).await;
     let retryable_grammar_rate_limit = (connection.initialized
         || connection
             .invocation

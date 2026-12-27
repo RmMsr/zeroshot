@@ -486,9 +486,13 @@ const quietVectors = new Set(['suspend_request', 'wait']);
 
 function quietHistoryMoment(event: HistoryEvent['event'], index: number, pinnedIndex?: number) {
   return (
-    (['safe_log', 'token_usage_observed', 'prior_execution', 'control_position'].includes(
-      event.kind
-    ) ||
+    ([
+      'safe_log',
+      'token_usage_observed',
+      'invocation_measured',
+      'prior_execution',
+      'control_position',
+    ].includes(event.kind) ||
       (event.kind === 'vector' && quietVectors.has(event.vector?.kind ?? ''))) &&
     index !== pinnedIndex
   );

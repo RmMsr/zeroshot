@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""A fake Codex. It runs `agent.sh` of the fixture as the agent's work and keeps what it was given."""
+"""A fake Codex. It runs `agent.sh` of the fixture as the agent's work and keeps what it was given.
+
+`agent.sh` can replace the answer of its turn with JSON in `$RECORD/answer-$TURN`."""
 import json
 import os
 import pathlib
 import subprocess
 import sys
+import time
 import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -40,6 +43,20 @@ def call_tool():
                           capture_output=True, check=True).stdout
 
 
+def report_tool():
+    """Reports a tool call the way that the fixture's file `tool` names."""
+    path = ROOT / "tool"
+    mode = path.read_text() if path.exists() else None
+    item = {"id": "item_0", "type": "command_execution", "command": "make test",
+            "aggregated_output": ""}
+    if mode == "timed":
+        emit({"type": "item.started", "item": {**item, "status": "in_progress"}})
+        time.sleep(0.32)
+    if mode is not None:
+        done = {**item, "status": "completed", "exit_code": 0}
+        emit({"type": "item.completed", "item": done})
+
+
 def main():
     if sys.argv[1:] == ["--version"]:
         print(f"codex-cli {(ROOT / 'version').read_text()}")
@@ -56,6 +73,7 @@ def main():
     (RECORD / f"pid-{turn}").write_text(str(os.getpid()))
     emit({"type": "thread.started", "thread_id": f"thread-{turn}"})
     emit({"type": "turn.started"})
+    report_tool()
     environment = {**os.environ, "RECORD": str(RECORD), "TURN": str(turn)}
     work = subprocess.run(["/bin/sh", "-eu", str(ROOT / "agent.sh")], env=environment,
                           stdout=sys.stderr)
@@ -66,6 +84,9 @@ def main():
     if os.environ["ZEROSHOT_NODE_KIND"] == "verifier":
         done = "yes" if os.environ["ZEROSHOT_NODE_ITERATION"] == "3" else "no"
         response = {"output": None, "signals": {"done": done}, "diagnostic": None}
+    own_answer = RECORD / f"answer-{turn}"
+    if own_answer.exists():
+        response = json.loads(own_answer.read_text())
     message = json.dumps({"response": response})
     emit({"type": "item.completed", "item": {"type": "agent_message", "text": message}})
     emit({"type": "turn.completed", "usage": {"input_tokens": 100, "output_tokens": 7}})

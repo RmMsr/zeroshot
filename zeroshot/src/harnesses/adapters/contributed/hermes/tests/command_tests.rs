@@ -539,15 +539,13 @@ async fn active_memory_capability_is_private_and_failed_installation_reports_unk
     assert!(tail.snapshot.failure_context.is_none());
 }
 
-#[test]
-fn steer_hermes_native_carrier_handles_maximum_text() {
+fn assert_native_tests(file: &str, tests: &[&str]) {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/harnesses/adapters/contributed/hermes/tests");
     let output =
         std::process::Command::new(openengine_cluster_testkit::fixture::python3_interpreter())
-            .arg(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/src/harnesses/adapters/contributed/hermes/tests/native_memory_test.py"
-            ))
-            .arg("NativeMemoryTest.test_steer_maximum_text_survives_native_bookkeeping")
+            .arg(directory.join(file))
+            .args(tests)
             .output()
             .assert_value();
     assert!(
@@ -555,6 +553,19 @@ fn steer_hermes_native_carrier_handles_maximum_text() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn steer_hermes_native_carrier_handles_maximum_text() {
+    assert_native_tests(
+        "native_memory_test.py",
+        &["NativeMemoryTest.test_steer_maximum_text_survives_native_bookkeeping"],
+    );
+}
+
+#[test]
+fn hermes_bridge_reports_complete_costs_and_ended_tool_calls() {
+    assert_native_tests("native_runtime_test.py", &["CostTests", "ToolCallTests"]);
 }
 
 #[test]

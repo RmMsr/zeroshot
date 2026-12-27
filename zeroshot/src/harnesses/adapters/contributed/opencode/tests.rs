@@ -91,6 +91,95 @@ fn push(transcript: &mut transcript::OpenCodeTranscript, event: &Value) {
     transcript.push(&bytes);
 }
 
+/// The cost after steps that state these values.
+fn cost(steps: &[Value]) -> Option<u64> {
+    let mut transcript = transcript::OpenCodeTranscript::new(None, vec![]);
+    for (index, cost) in steps.iter().enumerate() {
+        let mut event = finish_event(&format!("f{index}"), "m1", "tool-calls");
+        event["part"]["cost"] = cost.clone();
+        push(&mut transcript, &event);
+        push(&mut transcript, &event);
+    }
+    transcript.cost_nano_usd()
+}
+
+#[test]
+fn native_cost_sums_each_step_once_and_needs_every_step() {
+    assert_eq!(cost(&[]), None);
+    assert_eq!(cost(&[json!(0.25), json!(0.5)]), Some(750_000_000));
+    for unpriced in [json!(0), json!(null), json!(-1)] {
+        assert_eq!(cost(&[json!(0.25), unpriced.clone()]), None, "{unpriced}");
+    }
+    let mut transcript = transcript::OpenCodeTranscript::new(None, vec![]);
+    let mut finished = finish_event("f1", "m1", "tool-calls");
+    finished["part"]["cost"] = json!(0.25);
+    push(&mut transcript, &finished);
+    push(&mut transcript, &event("step_start", "s2", "m1"));
+    assert_eq!(transcript.cost_nano_usd(), None);
+}
+
+#[test]
+fn a_subagent_leaves_cost_and_token_usage_unknown() {
+    for (name, expected) in [("bash", Some(750_000_000)), ("subagent", None)] {
+        let mut transcript = transcript::OpenCodeTranscript::new(None, vec![]);
+        let mut tool = event("tool_use", "t1", "m1");
+        tool["part"]["tool"] = json!(name);
+        let steps = [("f1", 0.25), ("f2", 0.5)].map(|(id, cost)| {
+            let mut step = finish_event(id, "m1", "tool-calls");
+            step["part"]["cost"] = json!(cost);
+            step
+        });
+        push(&mut transcript, &steps[0]);
+        push(&mut transcript, &tool);
+        push(&mut transcript, &steps[1]);
+        assert_eq!(transcript.cost_nano_usd(), expected, "{name}");
+        let usage = transcript.token_usage();
+        let input_tokens = usage.map(|usage| usage.input_tokens.get());
+        assert_eq!(input_tokens, expected.map(|_| 22), "{name}");
+    }
+}
+
+#[test]
+fn a_lost_record_leaves_the_cost_unknown() {
+    let mut step = finish_event("f1", "m1", "stop");
+    step["part"]["cost"] = json!(0.25);
+    let oversized = vec![
+        b'x';
+        crate::native_v2_capsule::provider_json_lines::MAX_PROVIDER_JSONL_RECORD_BYTES
+            + 1
+    ];
+    for lost in [b"{damaged-native-event}".to_vec(), oversized] {
+        let mut transcript = transcript::OpenCodeTranscript::new(None, vec![]);
+        push(&mut transcript, &step);
+        assert_eq!(transcript.cost_nano_usd(), Some(250_000_000));
+        transcript.push(&[lost, b"\n".to_vec()].concat());
+        assert_eq!(transcript.cost_nano_usd(), None);
+        assert!(transcript.token_usage().is_none());
+    }
+}
+
+#[test]
+fn malformed_tokens_keep_the_stated_cost() {
+    let mut transcript = transcript::OpenCodeTranscript::new(None, vec![]);
+    let mut step = finish_event("f1", "m1", "stop");
+    step["part"]["cost"] = json!(0.25);
+    step["part"]["tokens"]["input"] = json!(-1);
+    push(&mut transcript, &step);
+    assert_eq!(transcript.cost_nano_usd(), Some(250_000_000));
+    assert!(transcript.token_usage().is_none());
+}
+
+#[test]
+fn native_tool_parts_leave_tool_time_unknown() {
+    let mut transcript = transcript::OpenCodeTranscript::new(None, vec![]);
+    let mut tool = event("tool_use", "t1", "m1");
+    tool["part"]["tool"] = json!("bash");
+    tool["part"]["state"] = json!({"status": "completed", "time": {"start": 1, "end": 5}});
+    push(&mut transcript, &tool);
+    push(&mut transcript, &finish_event("f1", "m1", "stop"));
+    assert_eq!(transcript.tool_time(tokio::time::Instant::now()), None);
+}
+
 #[test]
 fn native_usage_accumulates_steps_and_deduplicates_part_updates() {
     let mut transcript = transcript::OpenCodeTranscript::new(None, vec![]);

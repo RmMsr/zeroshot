@@ -110,6 +110,7 @@ pub(super) fn changes_public_status(event: &RunEvent) -> bool {
             | RunEvent::DeliveryState { .. }
             | RunEvent::SafeLog { .. }
             | RunEvent::TokenUsageObserved { .. }
+            | RunEvent::InvocationMeasured { .. }
             | RunEvent::RunTokenUsageObserved { .. }
     )
 }

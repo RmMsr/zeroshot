@@ -8,6 +8,7 @@ mod file_inputs;
 mod recovery;
 use checkpoints::{local_restore_selection, restore_command};
 use crate::native_v2_cli::RunSelector;
+use crate::native_v2_observability::history::breakdown::{RunBreakdown, run_breakdown};
 use crate::native_v2_observability::lineage::UnrecordedCut;
 use crate::native_v2_contract::RuntimePlan;
 use std::collections::BTreeMap;
@@ -797,12 +798,12 @@ impl NativeV2CliBackend for LocalCliBackend {
         self.released(run_id).await
     }
 
-    async fn local_run_retries(&self, run_id: &RunId) -> Result<Option<u64>, NativeV2CliError> {
+    async fn local_run_breakdown(
+        &self,
+        run_id: &RunId,
+    ) -> Result<Option<RunBreakdown>, NativeV2CliError> {
         let ledger = self.history_ledger(run_id)?;
-        Ok(
-            crate::native_v2_observability::history::retries::loop_retries(ledger.as_ref(), run_id)
-                .await,
-        )
+        Ok(run_breakdown(ledger.as_ref(), run_id).await)
     }
 
     async fn local_run_conditions(

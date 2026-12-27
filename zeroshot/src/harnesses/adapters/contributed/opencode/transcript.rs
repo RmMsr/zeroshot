@@ -12,13 +12,15 @@ use crate::native_v2_capsule::provider_process::text::ProviderText;
 use crate::native_v2_capsule::provider_process::turn::ProviderTranscript;
 use crate::native_v2_capsule::provider_process::{
     ProviderAttempt, ProviderEmission, ProviderProcessFailure, ProviderProcessFailureKind,
-    ProviderResult, ProviderTurnFailure,
+    ProviderResult, ProviderTurnFailure, StatedCost, stated_cost,
 };
 use crate::native_v2_contract::TokenUsageDelta;
 use crate::native_v2_runner::{LiveOutputStream, NodeRunnerError};
 
 const MAX_EVENT_IDENTITIES: usize = 16_384;
 const MAX_NATIVE_SESSION_BYTES: usize = 1024;
+/// packages/core/src/tool/plugin/subagent.ts
+const SUBAGENT_TOOL: &str = "subagent";
 
 pub(super) struct OpenCodeTranscript {
     lines: ProviderJsonLines,
@@ -33,6 +35,7 @@ pub(super) struct OpenCodeTranscript {
     seen: BTreeSet<String>,
     usage: Option<TokenUsageDelta>,
     usage_invalid: bool,
+    cost: StatedCost,
 }
 
 impl OpenCodeTranscript {
@@ -50,6 +53,7 @@ impl OpenCodeTranscript {
             seen: BTreeSet::new(),
             usage: None,
             usage_invalid: false,
+            cost: StatedCost::default(),
         }
     }
 
@@ -63,13 +67,13 @@ impl OpenCodeTranscript {
                 ProviderJsonLine::Record(bytes) => match parse_provider_json(&bytes) {
                     Ok(value) => self.accept_record(&value, &mut emissions),
                     Err(_) if bytes.iter().any(|byte| !byte.is_ascii_whitespace()) => {
-                        self.usage_invalid = true
+                        self.lose_accounting();
                     }
                     Err(_) => {}
                 },
                 _ => {
                     self.failure = Some("OpenCode emitted an oversized native event".to_owned());
-                    self.usage_invalid = true;
+                    self.lose_accounting();
                 }
             }
         }
@@ -120,6 +124,12 @@ impl OpenCodeTranscript {
                         LiveOutputStream::System,
                         &format!("OpenCode tool: {name}"),
                     );
+                    // The steps of a subagent have tokens and a cost too, but they belong to a
+                    // session of their own, and noninteractive.ts writes no event of another
+                    // session. So both are unknown once one ran.
+                    if name == SUBAGENT_TOOL {
+                        self.lose_accounting();
+                    }
                 }
             }
             _ => {}
@@ -128,6 +138,7 @@ impl OpenCodeTranscript {
 
     fn accept_finish(&mut self, part: &Value, emissions: &mut Vec<ProviderEmission>) {
         self.record_usage(part.get("tokens"));
+        self.cost.add(step_cost(part));
         let reason = part.get("reason").and_then(Value::as_str);
         self.complete = matches!(reason, Some("stop" | "end-turn"));
         self.output.boundary(emissions);
@@ -147,7 +158,7 @@ impl OpenCodeTranscript {
         }
         if self.seen.len() >= MAX_EVENT_IDENTITIES {
             self.failure = Some("OpenCode native event identity budget was exceeded".to_owned());
-            self.usage_invalid = true;
+            self.lose_accounting();
             return None;
         }
         self.seen.insert(id.to_owned());
@@ -193,6 +204,12 @@ impl OpenCodeTranscript {
         true
     }
 
+    /// Some model work of this invocation is not in the events that were read.
+    fn lose_accounting(&mut self) {
+        self.usage_invalid = true;
+        self.cost.add(None);
+    }
+
     fn record_usage(&mut self, value: Option<&Value>) {
         if self.usage_invalid {
             return;
@@ -236,6 +253,14 @@ fn usage(value: &Value) -> Option<TokenUsageDelta> {
     })
 }
 
+// A step carries the cost its endpoint reported or else OpenCode's own price, and zero without
+// either: `record` in packages/core/src/session/usage.ts and `reconcile` in
+// packages/cli/src/run/noninteractive.ts.
+// https://github.com/anomalyco/opencode/tree/44aed4fd144611879046ae923c25541f913780ad
+fn step_cost(part: &Value) -> Option<u64> {
+    stated_cost(part.get("cost"), part.get("tokens").and_then(usage))
+}
+
 fn optional_token(value: Option<&Value>) -> Option<Option<TokenCount>> {
     match value {
         Some(value) => token(value).map(Some),
@@ -243,6 +268,9 @@ fn optional_token(value: Option<&Value>) -> Option<Option<TokenCount>> {
     }
 }
 
+// Tool time stays unknown. `opencode run` writes a tool part only after the call has finished, and
+// its `state.time.start` is the moment the model began to write the tool input, not the start of
+// the call: packages/cli/src/run/noninteractive.ts at the revision above.
 impl ProviderTranscript for OpenCodeTranscript {
     fn push(&mut self, bytes: &[u8]) -> Vec<ProviderEmission> {
         let records = self.lines.push(bytes);
@@ -264,6 +292,10 @@ impl ProviderTranscript for OpenCodeTranscript {
         } else {
             self.usage
         }
+    }
+
+    fn cost_nano_usd(&self) -> Option<u64> {
+        self.cost.total().filter(|_| !self.step_open)
     }
 
     fn is_success(&self) -> bool {

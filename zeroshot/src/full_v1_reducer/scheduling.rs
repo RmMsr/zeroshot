@@ -202,12 +202,15 @@ impl LoopWork {
         Ok(())
     }
 
-    /// One span is one visit of a loop, so its first round is the only one that is no repeat.
-    pub(super) fn repeated(&self) -> u64 {
-        self.spans
-            .values()
-            .map(|rounds| rounds.saturating_sub(1))
-            .sum()
+    /// One span is one visit of a loop.
+    pub(super) fn per_loop(&self) -> BTreeMap<NodeName, LoopRounds> {
+        let mut loops = BTreeMap::<NodeName, LoopRounds>::new();
+        for ((node, _, _), rounds) in &self.spans {
+            let entry = loops.entry(node.clone()).or_default();
+            entry.visits += 1;
+            entry.rounds += rounds;
+        }
+        loops
     }
 
     pub(super) fn retain_scope(&mut self, scope: &[u64]) {

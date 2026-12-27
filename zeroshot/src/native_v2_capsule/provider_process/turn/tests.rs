@@ -2,6 +2,7 @@ use super::*;
 use crate::execution::process::{ProcessCleanupEvidence, ProcessLaunchEvidence};
 use crate::native_v2_capsule::provider_process::text::ProviderText;
 use crate::native_v2_runner::DurableNodeEvent;
+use crate::native_v2_runner::test_support::control_with_capacity;
 use openengine_cluster_protocol::FailureDiagnosticKind;
 use openengine_cluster_testkit::assertions::AssertValue;
 
@@ -155,13 +156,14 @@ async fn input_cleanup_failure_records_original_evidence_after_control_cancellat
         input_error: ProcessRunnerError::Io("stdin rejected private-token".to_owned()),
         completion: Ok(cleanup_completion(true)),
     };
-    let result = finish_input_failure(FixtureTranscript::default(), failure, &control).await;
+    let result = finish_input_failure(ended(&control), failure).await;
     assert!(matches!(result, Err(NodeRunnerError::CleanupUnconfirmed)));
     drop(control);
     assert!(matches!(
         output.recv().await.assert_value(),
         DurableNodeEvent::TokenUsage(None)
     ));
+    assert_measured(&mut output).await;
     let diagnostic = recorded_cleanup_failure(&mut output).await;
     assert!(diagnostic.text.contains("stdin rejected [REDACTED]"));
 
@@ -173,9 +175,8 @@ async fn output_cleanup_failure_records_original_evidence_after_control_cancella
     let (cancellation, control, mut output) = crate::native_v2_runner::test_support::control();
     cancellation.send(true).assert_value();
     let result = finish_output_failure(
+        ended(&control),
         Ok(cleanup_completion(true)),
-        FixtureTranscript::default(),
-        &control,
         NodeRunnerError::DriverDetail("publication rejected private-token".to_owned()),
     )
     .await;
@@ -188,12 +189,13 @@ async fn output_cleanup_failure_records_original_evidence_after_control_cancella
         output.recv().await.assert_value(),
         DurableNodeEvent::TokenUsage(None)
     ));
+    assert_measured(&mut output).await;
     assert!(output.recv().await.is_err());
 }
 
 #[tokio::test]
 async fn confirmed_input_failure_combines_io_and_process_evidence_without_cleanup_diagnostic() {
-    let (_cancellation, control, mut output) = crate::native_v2_runner::test_support::control();
+    let (_cancellation, control, mut output) = control_with_capacity(2);
     let mut completion = cleanup_completion(false);
     completion.cleanup = ProcessCleanupEvidence::Reaped;
     let failure = ProcessInputFailure {
@@ -201,10 +203,9 @@ async fn confirmed_input_failure_combines_io_and_process_evidence_without_cleanu
         input_error: ProcessRunnerError::Io("stdin closed".to_owned()),
         completion: Ok(completion),
     };
-    let ProviderAttempt::Failed(failure) =
-        finish_input_failure(FixtureTranscript::default(), failure, &control)
-            .await
-            .assert_value()
+    let ProviderAttempt::Failed(failure) = finish_input_failure(ended(&control), failure)
+        .await
+        .assert_value()
     else {
         panic!("expected input failure")
     };
@@ -226,7 +227,45 @@ async fn confirmed_input_failure_combines_io_and_process_evidence_without_cleanu
         output.recv().await.assert_value(),
         DurableNodeEvent::TokenUsage(None)
     ));
+    assert_measured(&mut output).await;
     assert!(output.recv().await.is_err());
+}
+
+/// A turn that took 30 ms.
+fn ended(control: &DriverControl) -> EndedTurn<'_, FixtureTranscript> {
+    let clock = InvocationClock::start();
+    let mut turn = EndedTurn::new(FixtureTranscript::default(), clock, control);
+    turn.ended += Duration::from_millis(30);
+    turn
+}
+
+/// Every end of a process records one measurement, and the fixture states no tool time or cost.
+async fn assert_measured(output: &mut crate::native_v2_runner::DurableOutput) {
+    let DurableNodeEvent::InvocationMeasured(Some(measured)) = output.recv().await.assert_value()
+    else {
+        panic!("expected a measurement")
+    };
+    assert!(measured.duration_ms >= 30, "{measured:?}");
+    assert_eq!((measured.tool_ms, measured.cost_nano_usd), (None, None));
+}
+
+#[tokio::test]
+async fn a_completed_process_records_usage_and_one_measurement_even_when_cancelled() {
+    for cancelled in [false, true] {
+        let (cancellation, control, mut output) = control_with_capacity(2);
+        cancellation.send(cancelled).assert_value();
+        let mut completion = cleanup_completion(cancelled);
+        completion.cleanup = ProcessCleanupEvidence::Reaped;
+        let result = finish_process_completion(ended(&control), Ok(completion)).await;
+        assert_eq!(matches!(result, Err(NodeRunnerError::Cancelled)), cancelled);
+        drop(control);
+        assert!(matches!(
+            output.recv().await.assert_value(),
+            DurableNodeEvent::TokenUsage(None)
+        ));
+        assert_measured(&mut output).await;
+        assert!(output.recv().await.is_err());
+    }
 }
 
 async fn recorded_cleanup_failure(

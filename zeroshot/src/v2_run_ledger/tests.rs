@@ -207,6 +207,17 @@ fn state_projection_rejects_invalid_cursors_dispatches_and_log_references() {
     );
 }
 
+fn measured(execution: ExecutionId) -> RunEvent {
+    RunEvent::InvocationMeasured {
+        execution,
+        measurement: Some(crate::native_v2_contract::InvocationMeasurement {
+            duration_ms: 1_500,
+            tool_ms: Some(400),
+            cost_nano_usd: None,
+        }),
+    }
+}
+
 #[test]
 fn state_projection_rejects_usage_and_settlement_identity_corruption() {
     let (mut snapshot, active) = active_snapshot("settlement-boundaries");
@@ -219,13 +230,23 @@ fn state_projection_rejects_usage_and_settlement_identity_corruption() {
         },
         "token usage references an unknown execution",
     );
+    assert_invalid_projection(
+        &mut snapshot,
+        measured(ExecutionId::new(2).assert_value()),
+        "measurement references no active execution",
+    );
+    let mut unmeasured = snapshot.clone();
+    apply_event(&mut snapshot, &measured(active.execution), 5).assert_value();
+    // A measurement moves the cursor and changes nothing else.
+    unmeasured.cursor = snapshot.cursor.clone();
+    assert_eq!(snapshot, unmeasured);
     apply_event(
         &mut snapshot,
         &RunEvent::TokenUsageObserved {
             execution: active.execution,
             usage: Some(usage(MAX_SAFE_GENERATION, 0, None, None)),
         },
-        5,
+        6,
     )
     .assert_value();
     assert_invalid_projection(
@@ -251,7 +272,7 @@ fn state_projection_rejects_usage_and_settlement_identity_corruption() {
         "execution was not dispatched",
     );
 
-    apply_event(&mut snapshot, &completed(active.clone(), Value::Null), 6).assert_value();
+    apply_event(&mut snapshot, &completed(active.clone(), Value::Null), 7).assert_value();
     assert_invalid_projection(
         &mut snapshot,
         completed(active.clone(), Value::Null),
@@ -265,6 +286,11 @@ fn state_projection_rejects_usage_and_settlement_identity_corruption() {
         },
         "token usage references a settled execution",
     );
+    assert_invalid_projection(
+        &mut snapshot,
+        measured(active.execution),
+        "measurement references no active execution",
+    );
     apply_event(
         &mut snapshot,
         &RunEvent::Terminal {
@@ -272,7 +298,7 @@ fn state_projection_rejects_usage_and_settlement_identity_corruption() {
                 output: Value::Null,
             },
         },
-        7,
+        8,
     )
     .assert_value();
     assert_invalid_projection(&mut snapshot, safe_log(None), "run is already terminal");

@@ -513,7 +513,7 @@ impl<'a> CopilotRpc<'a> {
     async fn drain_ready(&mut self) -> Result<(), NodeRunnerError> {
         while let Some(message) = self.frames.pop() {
             if message["method"].as_str() == Some("session.event") {
-                events::receive_usage(self, &message["params"]).await?;
+                events::receive_final(self, &message["params"]).await?;
             }
         }
         Ok(())

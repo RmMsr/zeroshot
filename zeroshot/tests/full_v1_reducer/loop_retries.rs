@@ -45,6 +45,30 @@ fn history(entries: &[(&str, &[u64], &str)]) -> Vec<DurableExecution> {
 }
 
 fn retries(graph: &VerifiedGraph, history: &[DurableExecution]) -> u64 {
+    loops(graph, history)
+        .values()
+        .map(|rounds| rounds.repeated())
+        .sum()
+}
+
+/// Asserts the visits and rounds of each entered loop, in name order.
+fn assert_loops(
+    graph: &VerifiedGraph,
+    history: &[DurableExecution],
+    expected: &[(&str, u64, u64)],
+) {
+    let loops = loops(graph, history);
+    let actual: Vec<_> = loops
+        .iter()
+        .map(|(name, rounds)| (name.as_str(), rounds.visits, rounds.rounds))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+fn loops(
+    graph: &VerifiedGraph,
+    history: &[DurableExecution],
+) -> std::collections::BTreeMap<openengine_cluster_protocol::NodeName, LoopRounds> {
     let initial = json!({"items":[null,null]});
     let input = ReductionInput {
         initial_input: &initial,
@@ -68,6 +92,7 @@ async fn a_graph_without_loops_has_no_retries() {
         retries(&graph, &history(&[("only_check", &[], "rejected")])),
         0
     );
+    assert_loops(&graph, &history(&[("only_check", &[], "rejected")]), &[]);
 }
 
 #[tokio::test]
@@ -81,6 +106,8 @@ async fn every_round_after_the_first_is_a_retry() {
     assert_eq!(retries(&graph, &history(&rounds[2..])), 0);
     assert_eq!(retries(&graph, &history(&rounds[1..])), 1);
     assert_eq!(retries(&graph, &history(&rounds)), 2);
+    assert_loops(&graph, &history(&rounds), &[("fix", 1, 3)]);
+    assert_loops(&graph, &[], &[]);
 }
 
 #[tokio::test]
@@ -123,6 +150,8 @@ async fn nested_loops_add_up_over_every_visit() {
         ("outer_check", &[], "accepted"),
     ]);
     assert_eq!(retries(&graph, &history), 2 + 1 + 1);
+    // Each outer round visits the inner loop anew.
+    assert_loops(&graph, &history, &[("inner", 2, 5), ("outer", 1, 2)]);
 }
 
 #[tokio::test]
@@ -140,6 +169,8 @@ async fn each_map_item_has_its_own_visit_of_a_loop() {
         ("fix_check", &[0], "accepted"),
     ]);
     assert_eq!(retries(&graph, &history), 2);
+    // Three rounds for the first item and one for the second.
+    assert_loops(&graph, &history, &[("fix", 2, 4)]);
 }
 
 /// An embedded profile that ends with `terminal` once its `body` is done.
@@ -199,4 +230,5 @@ async fn loops_around_and_inside_a_profile_are_counted_once() {
     for (length, expected) in [(3, 2), (4, 2), (5, 2 + 1), (6, 2 + 1 + 1), (7, 2 + 1 + 1)] {
         assert_eq!(retries(&graph, &history[..length]), expected, "{length}");
     }
+    assert_loops(&graph, &history, &[("inner", 2, 5), ("outer", 1, 2)]);
 }
