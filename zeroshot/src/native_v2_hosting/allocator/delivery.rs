@@ -123,6 +123,7 @@ impl ProductionCapsuleAllocator {
                     local_environment: None,
                     forge_network: self.config.forge_network.clone(),
                     required_capabilities: &capabilities,
+                    named_refs_only: false,
                     operator_diagnostics: Some((
                         request.run_id.clone(),
                         self.operator_diagnostics.clone(),

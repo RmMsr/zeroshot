@@ -70,8 +70,9 @@ gates refresh forge policy and require ordinary reconciliation if the forge no l
 An adapter must observe remote identity before effects, preserve the reviewed candidate SHA and
 published ancestry, and reconcile confirmed success after a lost response. It must distinguish
 transport errors, authentication refusal, provider policy/schema errors, and candidate repair.
-Review creation may allocate a new opaque ID. Merge receipts record the observed integrated revision;
-requests cannot predict it.
+Review creation may allocate a new opaque ID. When the request asks for a draft, creation must use the
+forge's own way to make one and confirm it; a later refresh leaves the draft state alone. Merge
+receipts record the observed integrated revision; requests cannot predict it.
 
 Source credential values stay out of source records, receipts, profiles, and history.
 Shared transport owns bounded capture, redaction, private SSH files, cancellation, and

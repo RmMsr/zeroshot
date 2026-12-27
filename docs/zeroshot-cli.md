@@ -421,11 +421,13 @@ Options:
 ```text
 Run a benchmark scenario locally, measure it and store the sample.
 
-Runs the task of .zeroshot/benchmarks/SCENARIO.json with your default profile, or with the profile, graph or runtime plan named in the scenario. The run works in a temporary checkout that holds the start commit and its history: no later commit, tag, remote or uncommitted file of your repository. Your files, index, current branch and remotes stay unchanged. A graph that delivers to a repository, comment or issue, or a script with a declared external effect, is refused before anything starts.
+Runs the task of .zeroshot/benchmarks/SCENARIO.json with your default profile, or with the profile, graph or runtime plan named in the scenario. The run works in a temporary checkout that holds the start commit and its history: no later commit, tag, remote or uncommitted file of your repository. Your files, index, current branch and Git configuration stay unchanged. A graph that delivers to a repository, comment or issue, or a script with a declared external effect, is refused before anything starts.
 
-The final files become one commit on the start commit, on the new local branch zeroshot-bench/SCENARIO/SAMPLE-ID. The sample and a patch of the same change are stored in benchmarks/SCENARIO/SAMPLE-ID of the Zeroshot state folder. Prints one JSON document with this path and the sample: outcome, wall time, token usage and loop retries. Progress is written to stderr.
+The final files become one commit on the start commit, on the new local branch zeroshot-bench/SCENARIO/SAMPLE-ID. The sample and a patch of the same change are stored in benchmarks/SCENARIO/SAMPLE-ID of the Zeroshot state folder. Prints one JSON document with this path and the sample: outcome, wall time, token usage, loop retries and delivery. Progress is written to stderr.
 
-The exit code is 0 once the complete sample is stored, also when the run itself failed: its outcome is part of the result. Any other exit code means that there is no complete sample. Ctrl-C stops the measured run and stores its sample; before that run it stores nothing.
+Without --push or --allow-pr no remote is contacted and the result stays on this machine. Both use the remote and push URL that `git push` uses for the current branch, and stop if that URL is unusable. If neither a push setting nor the branch names a remote, they use the only remote and stop if there are several. They never use the repository named in the scenario. The remote, your login and its permission to push are checked before anything starts. The result of a failed run is delivered as well, that of a warm-up never. A pushed branch may start the CI of the remote repository.
+
+The exit code is 0 once the complete sample is stored and its result delivered as requested, also when the run itself failed: its outcome is part of the result. Any other exit code means that there is no complete sample, or that the delivery failed; then the sample and the local branch are stored. Ctrl-C stops the measured run and stores its sample without delivering it, with exit code 0; before that run it stores nothing. A run that changed nothing gets no pull request, also with exit code 0. Read `delivery` in the sample for what was delivered.
 
 Usage: zeroshot bench run [OPTIONS] <SCENARIO>
 
@@ -442,6 +444,18 @@ Options:
 
       --warmup
           First run the scenario once without measuring it, for example to fill caches
+
+      --push
+          Push the result branch to your remote after the measured run. The branch leaves this machine, with all history of the start commit that the remote does not have yet
+
+      --allow-pr
+          Push the result branch and open a draft pull request marked as a benchmark. Also pushes the start commit as zeroshot-bench/SCENARIO/base, the base branch of the pull request. Includes --push. Needs a supported forge and your login for it
+
+      --source-provider <PROVIDER>
+          Forge provider ID for the Git remote, for example source.forgejo or source.gitlab. Only for --allow-pr, and only needed when the forge is not identified automatically, as with Forgejo
+
+      --source-base-url <URL>
+          Public HTTPS base URL of the forge instance, including any installation path
 
   -h, --help
           Print help (see a summary with '-h')

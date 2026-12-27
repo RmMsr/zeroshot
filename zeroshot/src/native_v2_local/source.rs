@@ -7,7 +7,7 @@ use openengine_cluster_protocol::{
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-use super::{LocalCompositionError, git_line, git_output};
+use super::{LocalCompositionError, git_line, git_optional, git_output, is_line};
 
 pub(super) fn resolved_git_source(
     workspace: &Path,
@@ -37,6 +37,21 @@ pub(super) fn resolved_git_source(
         upstream.as_ref().map(|value| value.0.as_str()),
     )?;
     let branch = upstream.map_or(branch, |value| value.1);
+    let revision =
+        SourceRevisionId::new(revision).map_err(|_| LocalCompositionError::ResolvedSource)?;
+    let mut source = remote_source(remote, &branch, revision)?;
+    if let Some(remote) = &mut source.remote {
+        remote.connection = connection;
+    }
+    Ok(source)
+}
+
+/// A branch and revision of `remote`, independent of what is checked out.
+pub(crate) fn remote_source(
+    remote: GitRemoteUrl,
+    branch: &str,
+    revision: SourceRevisionId,
+) -> Result<ResolvedSource, LocalCompositionError> {
     let forge = crate::source_code_provider::adapters::core::forge_identity(&remote)
         .map_err(|_| LocalCompositionError::RepositoryIdentity)?;
     let repository = forge.as_ref().map_or_else(
@@ -47,14 +62,33 @@ pub(super) fn resolved_git_source(
         comparison: None,
         repository,
         branch: SourceBranchId::new(branch).map_err(|_| LocalCompositionError::ResolvedSource)?,
-        revision: SourceRevisionId::new(revision)
-            .map_err(|_| LocalCompositionError::ResolvedSource)?,
+        revision,
         remote: Some(ResolvedGitRemote {
             url: remote,
             forge,
-            connection,
+            connection: None,
         }),
     })
+}
+
+/// The checked-out branch. `None` is a detached `HEAD`.
+pub(super) fn current_branch(
+    workspace: &Path,
+    git_program: &Path,
+) -> Result<Option<String>, LocalCompositionError> {
+    let head = git_optional(git_program, workspace, &["symbolic-ref", "--quiet", "HEAD"])?;
+    Ok(head.and_then(|head| head.strip_prefix("refs/heads/").map(str::to_owned)))
+}
+
+/// The value of `branch.BRANCH.remote`, unless it says that the upstream is another local branch.
+fn branch_remote(
+    workspace: &Path,
+    git_program: &Path,
+    branch: &str,
+) -> Result<Option<String>, LocalCompositionError> {
+    let key = format!("branch.{branch}.remote");
+    let remote = git_optional(git_program, workspace, &["config", "--get", &key])?;
+    Ok(remote.filter(|remote| remote != "."))
 }
 
 pub(super) fn branch_upstream(
@@ -62,15 +96,9 @@ pub(super) fn branch_upstream(
     git_program: &Path,
     branch: &str,
 ) -> Option<(String, String)> {
-    let remote = git_line(
-        git_program,
-        workspace,
-        &["config", "--get", &format!("branch.{branch}.remote")],
-    )
-    .ok()?;
-    if remote == "." {
-        return None;
-    }
+    let remote = branch_remote(workspace, git_program, branch)
+        .ok()?
+        .filter(|remote| is_line(remote))?;
     let branch = git_line(
         git_program,
         workspace,
@@ -98,6 +126,86 @@ pub(super) fn select_remote(
         [] => Err(LocalCompositionError::RepositoryIdentity),
         _ => Err(LocalCompositionError::AmbiguousRemote),
     }
+}
+
+/// Why [`checkout_delivery_remote`] has no answer. A configured value or URL stays out of here,
+/// because it can hold credentials.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum DeliveryRemoteError {
+    /// Git did not tell the branch, its settings or the remotes.
+    Unreadable,
+    /// The value of `setting` is not the name of a remote. Git also accepts a URL there.
+    UnknownRemote {
+        setting: String,
+    },
+    /// The selected remote does not have exactly one push URL, and an eligible one.
+    Unusable {
+        remote: String,
+        /// Null when it is the only remote.
+        setting: Option<String>,
+    },
+    NoRemote,
+    /// No setting selects one of several remotes.
+    SeveralRemotes {
+        detached: bool,
+    },
+}
+
+/// Remote that may receive code of the checkout: where `git push` sends the current branch, and no
+/// other in its place. Without a setting that names a remote it is the only remote.
+pub(crate) fn checkout_delivery_remote(
+    workspace: &Path,
+) -> Result<GitRemoteUrl, DeliveryRemoteError> {
+    let git_program = Path::new("git");
+    let unreadable = |_| DeliveryRemoteError::Unreadable;
+    let branch = current_branch(workspace, git_program).map_err(unreadable)?;
+    let selected = push_setting(workspace, git_program, branch.as_deref()).map_err(unreadable)?;
+    let remotes = git_output(git_program, workspace, &["remote"]).map_err(unreadable)?;
+    let remotes: Vec<_> = remotes.lines().collect();
+    let (setting, remote) = match (selected, remotes.as_slice()) {
+        (Some((setting, remote)), names) if names.contains(&remote.as_str()) => {
+            (Some(setting), remote)
+        }
+        (Some((setting, _)), _) => return Err(DeliveryRemoteError::UnknownRemote { setting }),
+        (None, []) => return Err(DeliveryRemoteError::NoRemote),
+        (None, [only]) => (None, (*only).to_owned()),
+        (None, _) => {
+            let detached = branch.is_none();
+            return Err(DeliveryRemoteError::SeveralRemotes { detached });
+        }
+    };
+    push_url(workspace, git_program, &remote)
+        .ok_or(DeliveryRemoteError::Unusable { remote, setting })
+}
+
+/// The setting that decides where `git push` sends `branch`, with its value.
+fn push_setting(
+    workspace: &Path,
+    git_program: &Path,
+    branch: Option<&str>,
+) -> Result<Option<(String, String)>, LocalCompositionError> {
+    let push_remote = branch.map(|branch| format!("branch.{branch}.pushRemote"));
+    for key in push_remote
+        .into_iter()
+        .chain(["remote.pushDefault".to_owned()])
+    {
+        if let Some(remote) = git_optional(git_program, workspace, &["config", "--get", &key])? {
+            return Ok(Some((key, remote)));
+        }
+    }
+    let Some(branch) = branch else {
+        return Ok(None);
+    };
+    let remote = branch_remote(workspace, git_program, branch)?;
+    Ok(remote.map(|remote| (format!("branch.{branch}.remote"), remote)))
+}
+
+/// The one address that `git push` uses for `remote`. A blocked, local or additional one is no
+/// reason to use the fetch URL.
+fn push_url(workspace: &Path, git_program: &Path, remote: &str) -> Option<GitRemoteUrl> {
+    let arguments = ["remote", "get-url", "--push", "--all", remote];
+    let url = git_line(git_program, workspace, &arguments).ok()?;
+    crate::source_code_provider::adapters::core::instance::git_remote(&url).ok()
 }
 
 fn remote_url(

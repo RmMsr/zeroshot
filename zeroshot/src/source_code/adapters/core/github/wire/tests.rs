@@ -24,14 +24,14 @@ fn stale_review_head_is_retryable_but_changed_identity_is_rejected() {
         }
     });
     let stale = serde_json::from_value(value.clone()).assert_value();
-    let error = review_receipt(stale, &request()).assert_error_with("stale head must defer");
+    let error = review_receipt(&stale, &request()).assert_error_with("stale head must defer");
     assert_eq!(error, SourceDeliveryError::review_head_not_visible());
     assert!(error.retryable_review_sync());
 
     *value.pointer_mut("/base/ref").assert_value() = json!("other");
     let changed = serde_json::from_value(value).assert_value();
     assert!(matches!(
-        review_receipt(changed, &request()),
+        review_receipt(&changed, &request()),
         Err(SourceDeliveryError::Identity(_))
     ));
 }

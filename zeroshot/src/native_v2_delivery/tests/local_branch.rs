@@ -474,6 +474,7 @@ async fn merged_review_binding_never_confirms_unpublished_local_work() {
                     target: target(&repo),
                     head_branch: branch.clone(),
                     head_revision: published.clone(),
+                    draft: false,
                     title: "previously observed review".to_owned(),
                     description: "merged before this run published".to_owned(),
                     source_issue: None,

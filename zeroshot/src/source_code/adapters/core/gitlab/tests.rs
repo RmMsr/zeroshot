@@ -9,6 +9,8 @@ use super::*;
 mod ci_tests;
 #[path = "conversation_tests.rs"]
 mod conversation_tests;
+#[path = "draft_tests.rs"]
+mod draft_tests;
 #[path = "feedback_tests.rs"]
 mod feedback_tests;
 #[path = "merge_completion_tests.rs"]
@@ -45,6 +47,7 @@ struct StateData {
     lose_reply_response: bool,
     calls: Vec<(String, String, Value)>,
     lose_create: bool,
+    ignore_draft: bool,
     disconnect_create: bool,
     lose_merge: bool,
     move_head_during_feedback: bool,
@@ -93,6 +96,7 @@ impl Fixture {
             lose_reply_response: false,
             calls: Vec::new(),
             lose_create: false,
+            ignore_draft: false,
             disconnect_create: false,
             lose_merge: false,
             move_head_during_feedback: false,
@@ -231,6 +235,7 @@ fn request() -> SourceReviewRequest {
         target: DeliveryTarget::new(REPOSITORY, "main", BASE).unwrap(),
         head_branch: "zeroshot/test".into(),
         head_revision: HEAD.into(),
+        draft: false,
         title: "Fix the behavior".into(),
         description: "Preserve behavior.".into(),
         source_issue: None,
@@ -441,6 +446,8 @@ fn list_or_create(state: &mut StateData, method: &Method, body: Value, query: &s
     let mut created = merge_request();
     created["title"] = body["title"].clone();
     created["description"] = body["description"].clone();
+    let draft = body["title"].as_str().unwrap().starts_with("Draft:");
+    created["draft"] = json!(draft && !state.ignore_draft);
     state.review = Some(created.clone());
     if state.lose_create {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();

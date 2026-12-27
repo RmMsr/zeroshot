@@ -240,6 +240,7 @@ async fn ordinary_runtime_factory_binds_the_contributed_context_transport() {
             local_environment: None,
             forge_network: Default::default(),
             required_capabilities: &[SourceCapability::PullRequest, SourceCapability::Checks],
+            named_refs_only: false,
             operator_diagnostics: None,
         },
         None,

@@ -38,6 +38,8 @@ mod forge;
 mod source;
 pub(crate) use forge::{check_forge_access, check_restored_forge_access};
 use source::resolved_git_source;
+pub(crate) use source::remote_source;
+pub(crate) use source::{DeliveryRemoteError, checkout_delivery_remote};
 pub(crate) use source::validate_remote_base_branch;
 pub(crate) use source::verified_detached_branch;
 mod workspace;
@@ -386,15 +388,17 @@ pub(crate) fn local_memory_remote(
 /// Remote that identifies the checkout where naming one is optional: the remote of the attached
 /// branch's upstream if it is eligible, otherwise the only eligible remote. `None` means that no
 /// remote is eligible or that several are and no upstream decides between them. A run reports
-/// these cases as errors instead, see [`source::resolved_git_source`].
+/// these cases as errors instead, see [`source::resolved_git_source`]. It must not decide where code
+/// is sent, see [`checkout_delivery_remote`].
 pub(crate) fn local_checkout_remote(
     workspace: &Path,
 ) -> Option<openengine_cluster_protocol::GitRemoteUrl> {
     let git_program = Path::new("git");
-    let head = git_line(git_program, workspace, &["symbolic-ref", "--quiet", "HEAD"]).ok();
-    let upstream = head
+    let branch = source::current_branch(workspace, git_program)
+        .ok()
+        .flatten();
+    let upstream = branch
         .as_deref()
-        .and_then(|reference| reference.strip_prefix("refs/heads/"))
         .and_then(|branch| source::branch_upstream(workspace, git_program, branch));
     upstream
         .and_then(|(remote, _)| source::select_remote(workspace, git_program, Some(&remote)).ok())
@@ -416,10 +420,14 @@ fn git_line(
     arguments: &[&str],
 ) -> Result<String, LocalCompositionError> {
     let value = git_output(git_program, workspace, arguments)?;
-    if value.is_empty() || value.contains(['\r', '\n', '\0']) {
+    if !is_line(&value) {
         return Err(LocalCompositionError::Workspace);
     }
     Ok(value)
+}
+
+fn is_line(value: &str) -> bool {
+    !value.is_empty() && !value.contains(['\r', '\n', '\0'])
 }
 
 fn git_output(
@@ -427,6 +435,16 @@ fn git_output(
     workspace: &Path,
     arguments: &[&str],
 ) -> Result<String, LocalCompositionError> {
+    git_optional(git_program, workspace, arguments)?.ok_or(LocalCompositionError::Workspace)
+}
+
+/// `None` is the exit code 1, with which quiet queries such as `config --get` and
+/// `symbolic-ref --quiet` answer that there is no value. Every other failure is an error.
+fn git_optional(
+    git_program: &Path,
+    workspace: &Path,
+    arguments: &[&str],
+) -> Result<Option<String>, LocalCompositionError> {
     let mut command = Command::new(git_program);
     crate::native_v2_delivery::command::remove_repository_environment(&mut command);
     let output = command
@@ -438,11 +456,14 @@ fn git_output(
         .stderr(Stdio::null())
         .output()
         .map_err(|_| LocalCompositionError::Workspace)?;
+    if output.status.code() == Some(1) {
+        return Ok(None);
+    }
     if !output.status.success() || output.stdout.len() > MAX_GIT_OUTPUT_BYTES {
         return Err(LocalCompositionError::Workspace);
     }
     let value = String::from_utf8(output.stdout).map_err(|_| LocalCompositionError::Workspace)?;
-    Ok(value.trim_end_matches(['\r', '\n']).to_owned())
+    Ok(Some(value.trim_end_matches(['\r', '\n']).to_owned()))
 }
 
 /// Builds a local-user process candidate rooted in the existing workspace.
@@ -598,6 +619,7 @@ fn build_local_candidate_config(
                 local_environment: Some(native_environment.clone()),
                 forge_network: Default::default(),
                 required_capabilities: &required_capabilities,
+                named_refs_only: false,
                 operator_diagnostics: None,
             },
             git_credentials,
@@ -799,7 +821,7 @@ pub(crate) async fn check_lane_versions(
 }
 
 /// Pin the executable from the caller's search path before the controller clears its environment.
-fn local_delivery_git(
+pub(crate) fn local_delivery_git(
     native_environment: &BTreeMap<String, String>,
     working_directory: &Path,
 ) -> Result<PathBuf, LocalCompositionError> {

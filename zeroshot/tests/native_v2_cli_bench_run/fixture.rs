@@ -291,7 +291,11 @@ impl Started {
     }
 
     pub(super) fn interrupt(&self) {
-        signal(self.child.id(), libc::SIGINT).assert_value();
+        self.signal(libc::SIGINT);
+    }
+
+    pub(super) fn signal(&self, value: i32) {
+        signal(self.child.id(), value).assert_value();
     }
 
     pub(super) fn finish(self) -> Output {

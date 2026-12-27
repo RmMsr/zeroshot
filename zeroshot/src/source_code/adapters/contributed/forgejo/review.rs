@@ -17,12 +17,18 @@ use super::checks::{OpenReview, observe_open};
 use super::wire::{self, PullRequest};
 
 const MAX_TITLE_CHARS: usize = 255;
+/// Forgejo has no draft field for writes; this prefix of the title makes the draft.
+const DRAFT_PREFIX: &str = "WIP: ";
 const DEFAULT_TITLE: &str = "Zeroshot change";
 const WIP_PREFIXES: [&str; 2] = ["WIP:", "[WIP]"];
 const REF_RECHECKS: usize = 2;
 const REF_RECHECK_DELAY: Duration = Duration::from_secs(1);
 
 pub(super) fn normalized_title(title: &str) -> String {
+    bounded_title(title, MAX_TITLE_CHARS)
+}
+
+fn bounded_title(title: &str, limit: usize) -> String {
     let mut title = title.trim();
     while let Some(prefix) = WIP_PREFIXES.into_iter().find(|prefix| {
         title
@@ -38,7 +44,7 @@ pub(super) fn normalized_title(title: &str) -> String {
     };
     title
         .chars()
-        .take(MAX_TITLE_CHARS)
+        .take(limit)
         .collect::<String>()
         .trim_end()
         .to_owned()
@@ -231,7 +237,12 @@ fn require_consistent_ref(
 fn normalized_request(
     request: &SourceReviewRequest,
 ) -> Result<SourceReviewRequest, SourceDeliveryError> {
-    let title = normalized_title(&request.title);
+    let limit = if request.draft {
+        MAX_TITLE_CHARS - DRAFT_PREFIX.len()
+    } else {
+        MAX_TITLE_CHARS
+    };
+    let title = bounded_title(&request.title, limit);
     let description = literal_body(&normalize_body(&request.description));
     if !valid_delivery_description(&description) {
         return Err(SourceDeliveryError::Rejected);
@@ -306,6 +317,11 @@ async fn create(
             wire::branch_identity(&request.target.target_branch),
         )));
     }
+    let title = if request.draft {
+        format!("{DRAFT_PREFIX}{}", request.title)
+    } else {
+        request.title.clone()
+    };
     let (owner, name) = split_repository(repository)?;
     let key = effect_key(repository, &request.head_branch);
     begin_creation(authority, &key)?;
@@ -316,7 +332,7 @@ async fn create(
                 &["repos", owner, name, "pulls"],
                 Method::POST,
                 json!({
-                    "title": request.title,
+                    "title": title,
                     "body": description,
                     "base": request.target.target_branch,
                     "head": request.head_branch,
@@ -342,7 +358,14 @@ async fn create(
         &request.target.target_branch,
         &request.head_branch,
     );
-    require_metadata(&pull, &request.title, description, &receipt)?;
+    require_metadata(&pull, &title, description, &receipt)?;
+    if request.draft && !pull.draft {
+        return Err(SourceDeliveryError::identity(format!(
+            "Forgejo did not create {} as the requested draft; check the work-in-progress prefixes \
+             of the server",
+            review_identity(&receipt)
+        )));
+    }
     confirm_creation(authority, &key)?;
     Ok(receipt)
 }

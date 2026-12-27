@@ -15,6 +15,8 @@ fn document() -> Value {
         "startedAt": 1_798_239_426_902_u64,
         "role": "baseline",
         "tags": {},
+        "conditions": {"delivery": "pull_request"},
+        "fingerprint": "d".repeat(64),
         "outcome": {"status": "succeeded"},
         "wallTimeMs": 1078,
         "tokenUsage": null,
@@ -27,6 +29,7 @@ fn document() -> Value {
         "runId": "01a2af6c-1956-7d03-9e83-2ed49698a8c6",
         "branch": null,
         "headCommit": null,
+        "delivery": {"remoteBranch": null, "pullRequest": null, "timeMs": 0},
     })
 }
 
@@ -92,6 +95,8 @@ fn unknown_fields_are_rejected_at_every_level() {
         "",
         "/scenario",
         "/outcome",
+        "/conditions",
+        "/delivery",
         "/time",
         "/cost",
         "/nodes/0",
@@ -108,6 +113,35 @@ fn unknown_fields_are_rejected_at_every_level() {
             .to_string();
         assert!(error.contains("surprise"), "{place}: {error}");
     }
+}
+
+#[test]
+fn a_sample_without_its_conditions_or_delivery_is_rejected() {
+    for field in ["conditions", "fingerprint", "delivery"] {
+        let mut sample = document();
+        sample.as_object_mut().assert_value().remove(field);
+        let error = serde_json::from_value::<Sample>(sample)
+            .assert_error()
+            .to_string();
+        assert!(error.contains(field), "{error}");
+    }
+}
+
+#[test]
+fn what_was_delivered_does_not_change_the_fingerprint() {
+    let requested: Sample = serde_json::from_value(document()).assert_value();
+    let mut delivered = document();
+    delivered["delivery"] = json!({
+        "remoteBranch": "zeroshot-bench/fix/1",
+        "pullRequest": "https://forge.example/acme/widgets/pull/7",
+        "timeMs": 4200,
+    });
+    let delivered: Sample = serde_json::from_value(delivered).assert_value();
+    assert_ne!(delivered.delivery, requested.delivery);
+    assert_eq!(
+        delivered.conditions.fingerprint().assert_value(),
+        requested.conditions.fingerprint().assert_value()
+    );
 }
 
 #[test]

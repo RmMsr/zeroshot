@@ -746,6 +746,7 @@ impl NativeV2DeliveryAdapter {
             target: self.config.target.clone(),
             head_branch: self.config.head_branch(),
             head_revision,
+            draft: false,
             title: input.title,
             description: input.description,
             source_issue,

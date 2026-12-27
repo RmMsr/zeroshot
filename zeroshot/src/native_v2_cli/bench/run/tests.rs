@@ -395,6 +395,7 @@ impl Prepared {
                 source: None,
                 profile: None,
             },
+            destination: None,
         };
         Self {
             _directory: directory,
@@ -475,14 +476,22 @@ async fn a_run_that_may_exist_keeps_its_checkout_and_is_named() {
         let sample: Sample = serde_json::from_value(json!({
             "schema": sample::SCHEMA, "id": "sample", "scenario": prepared.benchmark.scenario,
             "startedAt": run.started_at, "role": "baseline", "tags": {},
+            "conditions": {"delivery": "pushed"}, "fingerprint": "b".repeat(64),
             "outcome": run.end.outcome, "wallTimeMs": 1, "tokenUsage": null, "retries": null,
             "runId": id, "branch": null, "headCommit": null,
+            "delivery": {"remoteBranch": null, "pullRequest": null, "timeMs": 0},
         }))
         .assert_value();
         let mut printed = Vec::new();
+        let mut signal = NeverDetach;
+        let mut interrupt = Interrupt::new(&mut signal);
+        let measured = MeasuredRun {
+            run,
+            sample: sample.clone(),
+        };
         let concluded = prepared
             .benchmark
-            .conclude(run, sample.clone(), &mut printed);
+            .conclude(measured, &mut interrupt, &mut printed);
         let error = concluded.await.assert_error().to_string();
         assert!(error.contains(&format!("force-stop {id}")), "{error}");
         assert_eq!(prepared.checkouts(), 1);

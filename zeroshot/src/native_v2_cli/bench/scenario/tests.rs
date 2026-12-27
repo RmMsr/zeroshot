@@ -1,4 +1,5 @@
 use openengine_cluster_testkit::assertions::AssertValue as _;
+use sha2::{Digest as _, Sha256};
 
 use super::*;
 

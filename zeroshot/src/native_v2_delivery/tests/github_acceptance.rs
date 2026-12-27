@@ -26,6 +26,7 @@ fn review_request(source_issue: Option<u64>) -> SourceReviewRequest {
         target: DeliveryTarget::new("acme/project", "main", BASE).unwrap(),
         head_branch: "zeroshot/v2-test".into(),
         head_revision: HEAD.to_owned(),
+        draft: false,
         title: "fix: repair checkout".into(),
         description: "Repair the checkout flow.".into(),
         source_issue: source_issue.map(|number| SourceDeliveryIssue { number }),

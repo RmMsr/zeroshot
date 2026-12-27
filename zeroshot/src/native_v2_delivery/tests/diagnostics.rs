@@ -348,6 +348,7 @@ async fn resumed_delivery_reports_saved_publication_when_the_first_forge_read_fa
                 target: target(&repo),
                 head_branch: branch.to_owned(),
                 head_revision: head.clone(),
+                draft: false,
                 title: "Existing review".to_owned(),
                 description: "Committed work.".to_owned(),
                 source_issue: None,

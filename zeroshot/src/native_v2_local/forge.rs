@@ -121,6 +121,7 @@ async fn check_access(
             local_environment: Some(prepared.native_environment.clone()),
             forge_network: Default::default(),
             required_capabilities: &required,
+            named_refs_only: false,
             operator_diagnostics: None,
         },
         None,

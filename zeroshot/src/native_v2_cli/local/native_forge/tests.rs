@@ -934,3 +934,92 @@ async fn azure_shell_tokens_require_the_exact_organization() {
         );
     }
 }
+
+/// The logins of a user with a checkout, a token file and possibly a saved connection.
+struct SavedLogins {
+    root: tempfile::TempDir,
+    environment: BTreeMap<String, String>,
+}
+
+impl SavedLogins {
+    fn new(environment: &[(&str, &str)]) -> Self {
+        let root = tempfile::tempdir().assert_value();
+        for path in ["checkout/token", "token"] {
+            let path = root.path().join(path);
+            std::fs::create_dir_all(path.parent().assert_value()).assert_value();
+            let access = crate::execution::platform::FileAccess::CreateNew;
+            let mut file = crate::execution::platform::private_file(&path, access).assert_value();
+            std::io::Write::write_all(&mut file, b"file-token\n").assert_value();
+        }
+        // No `gh` of the machine can answer.
+        let search = ("PATH", root.path().to_str().assert_value());
+        let environment = environment
+            .iter()
+            .chain([&search])
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        Self { root, environment }
+    }
+
+    fn save(self, field: &str) -> Self {
+        let field = EnvironmentVariableName::new(field).assert_value();
+        let values = BTreeMap::from([(field, "saved-token".to_owned())]);
+        LocalConnectionStore::new(self.root.path().join("state"))
+            .set(openengine_cluster_protocol::ConnectionSetRequest {
+                key: ConnectionKey::new("github").assert_value(),
+                scope: openengine_cluster_protocol::ConnectionScope::User,
+                values: StaticConnectionValues::new(values).assert_value(),
+            })
+            .assert_value();
+        self
+    }
+
+    async fn token(&self, host: &str) -> Result<String, NativeV2CliError> {
+        let logins = LocalLogins {
+            environment: &self.environment,
+            invoking_directory: self.root.path(),
+            workspace: &self.root.path().join("checkout"),
+            state_root: &self.root.path().join("state"),
+        };
+        review_token_for(&fixture_forge(GITHUB, host), logins).await
+    }
+}
+
+#[tokio::test]
+async fn a_review_login_has_the_order_of_a_local_run() {
+    let file = (GITHUB_TOKEN_FILE_ENV, "token");
+    let variable = ("GH_TOKEN", "environment-token");
+    for (environment, host, expected) in [
+        (&[file][..], "github.com", "file-token"),
+        (&[file, variable], "github.com", "environment-token"),
+        (&[variable], "github.com", "saved-token"),
+        (&[file], "git.example.test", "saved-token"),
+    ] {
+        let logins = SavedLogins::new(environment).save("GH_TOKEN");
+        assert_eq!(logins.token(host).await.assert_value(), expected);
+    }
+    let unsaved = SavedLogins::new(&[variable]);
+    let token = unsaved.token("github.com").await.assert_value();
+    assert_eq!(token, "environment-token");
+}
+
+#[tokio::test]
+async fn an_unusable_review_login_is_refused_and_not_replaced() {
+    let variable = ("GH_TOKEN", "environment-token");
+    let inside = SavedLogins::new(&[(GITHUB_TOKEN_FILE_ENV, "checkout/token")]).save("GH_TOKEN");
+    let missing = SavedLogins::new(&[(GITHUB_TOKEN_FILE_ENV, "absent")]).save("GH_TOKEN");
+    let partial = SavedLogins::new(&[variable]).save("ANOTHER_FIELD");
+    let none = SavedLogins::new(&[]);
+    for (logins, expected) in [
+        (inside, "must be outside the checkout"),
+        (missing, GITHUB_TOKEN_FILE_ENV),
+        (partial, "missing required field GH_TOKEN"),
+        (none, "`zeroshot connection set github --field GH_TOKEN`"),
+    ] {
+        let problem = logins.token("github.com").await.assert_error().to_string();
+        assert!(problem.contains(expected), "{expected}: {problem}");
+        for secret in ["file-token", "saved-token", "environment-token"] {
+            assert!(!problem.contains(secret), "{problem}");
+        }
+    }
+}
