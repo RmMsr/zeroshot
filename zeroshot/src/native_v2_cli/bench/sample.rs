@@ -11,6 +11,10 @@ use super::super::NativeV2CliError;
 use super::super::support::{CommitPaths, cleanup_temporary, invalid, write_and_commit};
 use crate::execution::platform::{FileAccess, private_directory, private_file};
 
+#[path = "sample/measured.rs"]
+mod measured;
+pub(super) use measured::{Cost, Measured, Node, RunTime, total_usage};
+
 pub(super) const SCHEMA: &str = "zeroshot.benchmark-sample/v1";
 const FOLDER: &str = "benchmarks";
 const RECORD: &str = "sample.json";
@@ -34,6 +38,23 @@ pub(super) struct Sample {
     pub(super) token_usage: Option<TokenUsage>,
     /// Loop rounds after the first one, over all loops and visits. Null when unknown.
     pub(super) retries: Option<u64>,
+    /// Loop rounds, the first of each visit included. This and the fields below are null as well in
+    /// a sample from before they existed.
+    #[serde(default)]
+    pub(super) loop_iterations: Option<u64>,
+    #[serde(default)]
+    pub(super) executions: Option<u64>,
+    /// Executions that repeat a failed attempt. They are no loop rounds, so `retries` has none.
+    #[serde(default)]
+    pub(super) attempt_retries: Option<u64>,
+    #[serde(default)]
+    pub(super) time: Option<RunTime>,
+    /// Left out when no harness stated a cost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) cost: Option<Cost>,
+    /// Executable nodes and loops in graph order.
+    #[serde(default)]
+    pub(super) nodes: Option<Vec<Node>>,
     pub(super) run_id: RunId,
     /// Null together with `head_commit` when the result could not be collected.
     pub(super) branch: Option<String>,

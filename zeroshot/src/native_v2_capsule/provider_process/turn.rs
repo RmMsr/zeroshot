@@ -1,14 +1,17 @@
 //! Shared streamed-turn exchange, cancellation, usage, and confirmed cleanup.
 
 use std::sync::Arc;
+use std::time::Duration;
+
 use futures_util::FutureExt;
+use tokio::time::Instant;
 
 use crate::execution::process::{ProcessRunnerError, ProcessSessionCommand, ProcessSessionOutput};
 use crate::native_v2_capsule::provider_process::{
-    LiveInput, ProcessExchange, ProcessInputFailure, ProviderExecutionFiles, ProviderProcess,
-    ProviderProcessFailure, ProviderProcessFailureKind, exchange_process_io, open_provider_process,
-    process_failure_context, process_failure_detail, process_failure_evidence,
-    report_cleanup_failure, require_process_cleanup,
+    InvocationClock, LiveInput, ProcessExchange, ProcessInputFailure, ProviderExecutionFiles,
+    ProviderProcess, ProviderProcessFailure, ProviderProcessFailureKind, exchange_process_io,
+    open_provider_process, process_failure_context, process_failure_detail,
+    process_failure_evidence, report_cleanup_failure, require_process_cleanup,
 };
 use crate::native_v2_runner::{DriverControl, LiveOutput, NodeRunnerError};
 
@@ -21,6 +24,16 @@ pub(crate) trait ProviderTranscript: Send {
     fn push(&mut self, bytes: &[u8]) -> Vec<ProviderEmission>;
     fn finish_stream(&mut self) -> Vec<ProviderEmission>;
     fn token_usage(&self) -> Option<TokenUsageDelta>;
+    /// Time up to `ended` in which at least one tool call ran, a call still open included. `None`
+    /// unless the harness reports the start and the end of every call.
+    fn tool_time(&self, _ended: Instant) -> Option<Duration> {
+        None
+    }
+    /// Cost of the whole invocation as the harness states it, in billionths of a US dollar. Never
+    /// computed from tokens.
+    fn cost_nano_usd(&self) -> Option<u64> {
+        None
+    }
     fn is_success(&self) -> bool;
     /// Harness-owned machine diagnostics can also arrive on stderr.
     fn observe_stderr(&mut self, _stderr: &[u8]) {}
@@ -88,6 +101,7 @@ pub(crate) async fn finish_live_process<T: ProviderTranscript>(
     mut transcript: T,
     control: &DriverControl,
 ) -> Result<ProviderAttempt, NodeRunnerError> {
+    let clock = process.clock();
     let stdout = process.detach_stdout();
     let (failed, failure) = tokio::sync::oneshot::channel();
     // Stdin can remain pending after the collector finishes. Keep a separate observation of its
@@ -109,34 +123,76 @@ pub(crate) async fn finish_live_process<T: ProviderTranscript>(
             // Signal cleanup as soon as publication fails, while parsing buffered output and usage.
             let (completion, result) = tokio::join!(process.release(), output);
             let error = result.err().unwrap_or(NodeRunnerError::DurableOutputClosed);
-            return finish_output_failure(completion, transcript, control, error).await;
+            let turn = EndedTurn::new(transcript, clock, control);
+            return finish_output_failure(turn, completion, error).await;
         }
     };
     drop(output);
     match exchange {
         ProcessExchange::Complete(Ok(())) => {
-            finish_process_completion(process, transcript, control).await
+            let completion = process.wait().await;
+            finish_process_completion(EndedTurn::new(transcript, clock, control), completion).await
         }
         ProcessExchange::Complete(Err(error)) => {
-            finish_output_failure(process.release().await, transcript, control, error).await
+            let completion = process.release().await;
+            let turn = EndedTurn::new(transcript, clock, control);
+            finish_output_failure(turn, completion, error).await
         }
         ProcessExchange::InputFailure(failure) => {
-            finish_input_failure(transcript, failure, control).await
+            finish_input_failure(EndedTurn::new(transcript, clock, control), failure).await
         }
     }
 }
 
+/// A turn whose process has ended and whose output has been read.
+struct EndedTurn<'a, T> {
+    transcript: T,
+    clock: InvocationClock,
+    ended: Instant,
+    control: &'a DriverControl,
+}
+
+impl<'a, T: ProviderTranscript> EndedTurn<'a, T> {
+    fn new(transcript: T, clock: InvocationClock, control: &'a DriverControl) -> Self {
+        Self {
+            transcript,
+            clock,
+            ended: Instant::now(),
+            control,
+        }
+    }
+
+    /// Records the usage and the one measurement of this invocation, also after cancellation.
+    async fn record(&self) -> Result<(), NodeRunnerError> {
+        let usage = self
+            .control
+            .record_token_usage(self.transcript.token_usage())
+            .await;
+        let measurement = self.clock.measure(
+            self.ended,
+            self.transcript.tool_time(self.ended),
+            self.transcript.cost_nano_usd(),
+        );
+        self.control.record_invocation(Some(measurement)).await;
+        usage
+    }
+}
+
 async fn finish_input_failure<T: ProviderTranscript>(
-    mut transcript: T,
+    turn: EndedTurn<'_, T>,
     failure: ProcessInputFailure<Result<(), NodeRunnerError>>,
-    control: &DriverControl,
 ) -> Result<ProviderAttempt, NodeRunnerError> {
     let ProcessInputFailure {
         output,
         input_error,
         completion,
     } = failure;
-    let usage = control.record_token_usage(transcript.token_usage()).await;
+    let usage = turn.record().await;
+    let EndedTurn {
+        mut transcript,
+        control,
+        ..
+    } = turn;
     let diagnostic = format!("provider process input failed: {input_error}");
     if let Some(detail) = cleanup_failure_diagnostic(&transcript, &completion, Some(&diagnostic)) {
         report_cleanup_failure(control, detail).await;
@@ -175,18 +231,18 @@ fn input_failure_cancelled(
 }
 
 async fn finish_output_failure<T: ProviderTranscript>(
+    turn: EndedTurn<'_, T>,
     completion: Result<ProcessSessionOutput, ProcessRunnerError>,
-    transcript: T,
-    control: &DriverControl,
     error: NodeRunnerError,
 ) -> Result<ProviderAttempt, NodeRunnerError> {
-    let token_usage = transcript.token_usage();
     let diagnostic = format!("provider output delivery failed: {error}");
-    if let Some(detail) = cleanup_failure_diagnostic(&transcript, &completion, Some(&diagnostic)) {
-        report_cleanup_failure(control, detail).await;
+    if let Some(detail) =
+        cleanup_failure_diagnostic(&turn.transcript, &completion, Some(&diagnostic))
+    {
+        report_cleanup_failure(turn.control, detail).await;
     }
-    let attempt = failed_completion(completion, diagnostic, control);
-    let usage = control.record_token_usage(token_usage).await;
+    let attempt = failed_completion(completion, diagnostic, turn.control);
+    let usage = turn.record().await;
     match attempt {
         Err(NodeRunnerError::Cancelled) => Err(NodeRunnerError::Cancelled),
         Err(error) => Err(error),
@@ -198,12 +254,15 @@ async fn finish_output_failure<T: ProviderTranscript>(
 }
 
 async fn finish_process_completion<T: ProviderTranscript>(
-    process: &mut ProviderProcess,
-    transcript: T,
-    control: &DriverControl,
+    turn: EndedTurn<'_, T>,
+    completion: Result<ProcessSessionOutput, ProcessRunnerError>,
 ) -> Result<ProviderAttempt, NodeRunnerError> {
-    let completion = process.wait().await;
-    let usage = control.record_token_usage(transcript.token_usage()).await;
+    let usage = turn.record().await;
+    let EndedTurn {
+        transcript,
+        control,
+        ..
+    } = turn;
     if let Some(detail) = cleanup_failure_diagnostic(&transcript, &completion, None) {
         report_cleanup_failure(control, detail).await;
     }

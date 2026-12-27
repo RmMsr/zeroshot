@@ -139,7 +139,7 @@ async fn durable_output_records(label: &str, events: Vec<Value>) -> Vec<String> 
             match output.recv().await {
                 Ok(DurableNodeEvent::Output { output, .. }) => records.push(output.text),
                 Ok(DurableNodeEvent::DeliveryState(_)) => panic!("unexpected delivery receipts"),
-                Ok(DurableNodeEvent::TokenUsage(_)) => {}
+                Ok(DurableNodeEvent::TokenUsage(_) | DurableNodeEvent::InvocationMeasured(_)) => {}
                 Err(_) => return records,
             }
         }

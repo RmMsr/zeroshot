@@ -10,7 +10,10 @@ use crate::native_v2_capsule::{
         ProviderProcessFailure,
     },
 };
+use std::time::Duration;
+
 use serde_json::Value;
+use tokio::time::Instant;
 
 use crate::native_v2_contract::TokenUsageDelta;
 use crate::native_v2_runner::{LiveOutputStream, NodeRunnerError, bounded_log_text};
@@ -30,7 +33,9 @@ mod rejection;
 use diagnostic::{combine_failure_detail, error_list, record_count};
 use permission_denials::PermissionDenials;
 use session_id::record_session_id;
-use usage::{ProvisionalUsage, ResultUsage, UsageKeys, message_identity, parse_usage_snapshot};
+use usage::{
+    ProvisionalUsage, ResultCost, ResultUsage, UsageKeys, message_identity, parse_usage_snapshot,
+};
 
 #[cfg(test)]
 use crate::native_v2_capsule::provider_process::text::{LIVE_LINE_BYTES, utf8_chunks};
@@ -63,6 +68,7 @@ pub(super) struct ClaudeTranscript {
     quota_rejection: Option<String>,
     visible_text_emitted: bool,
     result_usage: ResultUsage,
+    result_cost: ResultCost,
     /// Streamed message usage since the last result, or since the start without one.
     provisional_usage: ProvisionalUsage,
     active_stream_message: Option<String>,
@@ -107,6 +113,7 @@ impl ClaudeTranscript {
             quota_rejection: None,
             visible_text_emitted: false,
             result_usage: ResultUsage::default(),
+            result_cost: ResultCost::default(),
             provisional_usage: ProvisionalUsage::default(),
             active_stream_message: None,
             malformed_records: 0,
@@ -151,6 +158,14 @@ impl ProviderTranscript for ClaudeTranscript {
 
     fn token_usage(&self) -> Option<TokenUsageDelta> {
         self.result_usage.total(&self.provisional_usage)
+    }
+
+    fn tool_time(&self, ended: Instant) -> Option<Duration> {
+        self.tools.time(ended)
+    }
+
+    fn cost_nano_usd(&self) -> Option<u64> {
+        self.result_cost.total(&self.provisional_usage)
     }
 
     fn is_success(&self) -> bool {
@@ -282,6 +297,7 @@ impl ClaudeTranscript {
     fn accept_record(&mut self, record: ProviderJsonLine, emissions: &mut Vec<ClaudeEmission>) {
         let ProviderJsonLine::Record(line) = record else {
             self.oversized_records = self.oversized_records.saturating_add(1);
+            self.tools.lose_record();
             return;
         };
         if line.iter().all(u8::is_ascii_whitespace) {
@@ -668,8 +684,9 @@ impl ClaudeTranscript {
         emissions: &mut Vec<ClaudeEmission>,
     ) {
         self.report_permission_denials(event, emissions);
-        self.result_usage
-            .record(event.get("model_usage_since_last_result"));
+        let since_last_result = event.get("model_usage_since_last_result");
+        self.result_usage.record(since_last_result);
+        self.result_cost.record(since_last_result);
         self.provisional_usage = ProvisionalUsage::default();
         let unsuccessful = event.get("subtype").and_then(Value::as_str) != Some("success")
             || event.get("is_error").and_then(Value::as_bool) == Some(true);

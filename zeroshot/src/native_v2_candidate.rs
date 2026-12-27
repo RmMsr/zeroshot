@@ -24,7 +24,9 @@ use crate::native_v2_comment_delivery::{
 use crate::source_code_provider::adapters::core::{
     SourceDeliveryFactoryError, SourceDeliveryFactoryRequest, delivery_authority,
 };
-use crate::native_v2_contract::{AdmittedRun, NodeInvocation, NodeRuntimeBinding, RuntimeLane};
+use crate::native_v2_contract::{
+    AdmittedRun, InvocationMeasurement, NodeInvocation, NodeRuntimeBinding, RuntimeLane,
+};
 use crate::native_v2_delivery::validation::TrustedDeliveryValidator;
 use crate::native_v2_delivery::{
     SourceDeliveryAuthority, NativeV2DeliveryAdapter, NativeV2DeliveryConfig,
@@ -523,6 +525,7 @@ impl CandidateNodeLane {
     ) -> Result<openengine_cluster_protocol::WorkerOutcome, NodeRunnerError> {
         let agents = self.agents_for(&invocation.node.binding)?;
         let execution = invocation.node.reference.execution.get();
+        let accounting = control.clone();
         let result = agents.driver.run(invocation, control).await;
         if let Some(hooks) = &agents.memory {
             let successful = matches!(&result, Ok(outcome) if !matches!(outcome, openengine_cluster_protocol::WorkerOutcome::Error { .. }));
@@ -536,6 +539,12 @@ impl CandidateNodeLane {
         {
             if let Some(memory) = &agents.memory {
                 memory.execution_failed();
+            }
+            // Every built-in adapter launches through `open_provider_process`.
+            if !accounting.launch_attempted() {
+                accounting
+                    .record_invocation(Some(InvocationMeasurement::NOT_STARTED))
+                    .await;
             }
         }
         result

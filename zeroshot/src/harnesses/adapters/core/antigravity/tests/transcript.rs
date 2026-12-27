@@ -455,3 +455,29 @@ fn malformed_usage_makes_the_total_unknown() {
                                  "usage":{"input_tokens":"many"}})));
     assert!(transcript.token_usage().is_none());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_whole_subagent_step_and_its_parallel_calls_count_once_as_tool_time() {
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    let tool = |kind: &str, index: u64, state: &str| {
+        step(json!({"step_type": kind, "state": state, "step_index": index}))
+    };
+    let mut transcript = transcript();
+    assert_eq!(transcript.tool_time(Instant::now()), Some(Duration::ZERO));
+    transcript.push(&tool("subagent", 1, "ACTIVE"));
+    tokio::time::advance(Duration::from_millis(20)).await;
+    transcript.push(&tool("tool", 2, "ACTIVE"));
+    tokio::time::advance(Duration::from_millis(20)).await;
+    transcript.push(&tool("tool", 2, "DONE"));
+    transcript.push(&tool("subagent", 1, "DONE"));
+    tokio::time::advance(Duration::from_millis(20)).await;
+    let time = transcript.tool_time(Instant::now());
+    assert_eq!(time, Some(Duration::from_millis(40)));
+    assert_eq!(transcript.cost_nano_usd(), None);
+
+    // Reported only when it had settled, so nobody knows how long it ran.
+    transcript.push(&tool("tool", 3, "DONE"));
+    assert_eq!(transcript.tool_time(Instant::now()), None);
+}

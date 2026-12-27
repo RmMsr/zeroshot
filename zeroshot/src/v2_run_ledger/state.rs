@@ -236,6 +236,7 @@ fn apply_event_kind(
         }
         RunEvent::SafeLog { .. }
         | RunEvent::TokenUsageObserved { .. }
+        | RunEvent::InvocationMeasured { .. }
         | RunEvent::RunTokenUsageObserved { .. } => {
             apply_observation_event(snapshot, event, sequence)
         }
@@ -371,7 +372,14 @@ fn apply_observation_event(
         RunEvent::TokenUsageObserved { execution, usage } => {
             apply_token_usage(snapshot, *execution, usage.as_ref())
         }
-        RunEvent::RunTokenUsageObserved { usage } => add_usage(snapshot, usage.as_ref()),
+        RunEvent::InvocationMeasured { execution, .. } => {
+            require_active_execution(snapshot, *execution).map_err(|_| {
+                RunLedgerError::InvalidEvent("measurement references no active execution")
+            })
+        }
+        RunEvent::RunTokenUsageObserved { usage } => {
+            add_usage(&mut snapshot.token_usage, usage.as_ref())
+        }
         _ => Err(RunLedgerError::InvalidEvent("invalid observation event")),
     }
 }
@@ -747,11 +755,12 @@ fn apply_token_usage(
     usage: Option<&TokenUsageDelta>,
 ) -> Result<(), RunLedgerError> {
     require_active_execution(snapshot, execution)?;
-    add_usage(snapshot, usage)
+    add_usage(&mut snapshot.token_usage, usage)
 }
 
-fn add_usage(
-    snapshot: &mut RunSnapshot,
+/// Adds one observation. An unreported one leaves the total incomplete.
+pub(crate) fn add_usage(
+    total: &mut Option<TokenUsage>,
     usage: Option<&TokenUsageDelta>,
 ) -> Result<(), RunLedgerError> {
     let part = usage.map(|usage| TokenUsage {
@@ -762,10 +771,9 @@ fn add_usage(
         complete: true,
     });
     if let Some(part) = &part {
-        return merge_usage(&mut snapshot.token_usage, Some(part));
+        return merge_usage(total, Some(part));
     }
-    snapshot
-        .token_usage
+    total
         .get_or_insert_with(|| TokenUsage {
             input_tokens: TokenCount::default(),
             output_tokens: TokenCount::default(),

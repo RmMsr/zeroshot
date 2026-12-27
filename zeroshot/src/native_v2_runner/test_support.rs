@@ -21,7 +21,9 @@ impl DurableOutput {
         loop {
             match self.recv().await? {
                 DurableNodeEvent::Output { output, .. } => return Ok(output),
-                DurableNodeEvent::TokenUsage(_) | DurableNodeEvent::DeliveryState(_) => {}
+                DurableNodeEvent::TokenUsage(_)
+                | DurableNodeEvent::InvocationMeasured(_)
+                | DurableNodeEvent::DeliveryState(_) => {}
             }
         }
     }
@@ -31,7 +33,9 @@ impl DurableOutput {
     ) -> Result<Option<TokenUsageDelta>, AttachReceiveError> {
         loop {
             match self.recv().await? {
-                DurableNodeEvent::Output { .. } | DurableNodeEvent::DeliveryState(_) => {}
+                DurableNodeEvent::Output { .. }
+                | DurableNodeEvent::InvocationMeasured(_)
+                | DurableNodeEvent::DeliveryState(_) => {}
                 DurableNodeEvent::TokenUsage(usage) => return Ok(usage),
             }
         }
@@ -478,6 +482,7 @@ pub(crate) fn control_with_capacity(
         DriverControl {
             conversation_checkpoints: false,
             restored_conversation: Arc::default(),
+            launch_attempted: Arc::default(),
             delivery_publication: Arc::new(tokio::sync::Mutex::new(DeliveryPublication::default())),
             delivery_state: None,
             cancellation,

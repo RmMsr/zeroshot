@@ -98,8 +98,47 @@ async fn with_resolver(graph: GraphSpec, resolver: Arc<Resolver>) -> Harness {
     .await
 }
 
+/// The measurements in the ledger for the executions of a node, and how often it has token usage.
+pub(super) async fn accounting(
+    harness: &Harness,
+    node: &str,
+) -> (Vec<Option<InvocationMeasurement>>, usize) {
+    let tail = harness
+        .ledger
+        .snapshot_and_tail(&harness.supervisor.run_id, None)
+        .await
+        .assert_value();
+    let of_node = |execution: &ExecutionId| {
+        tail.snapshot.executions[execution].reference.node.as_str() == node
+    };
+    let (mut measurements, mut usages) = (Vec::new(), 0);
+    for stored in &tail.events {
+        match &stored.event {
+            RunEvent::InvocationMeasured {
+                execution,
+                measurement,
+            } if of_node(execution) => measurements.push(*measurement),
+            RunEvent::TokenUsageObserved { execution, .. } if of_node(execution) => usages += 1,
+            _ => {}
+        }
+    }
+    (measurements, usages)
+}
+
+pub(super) async fn assert_no_harness_started(harness: &Harness, node: &str) {
+    let not_started = vec![Some(InvocationMeasurement::NOT_STARTED)];
+    assert_eq!(accounting(harness, node).await, (not_started, 0), "{node}");
+}
+
 pub(super) fn worker_graph(timeout: Option<u64>) -> GraphSpec {
-    let mut worker = step("worker", 10_000);
+    single_step_graph("worker", timeout)
+}
+
+pub(super) fn single_step_graph(name: &str, timeout: Option<u64>) -> GraphSpec {
+    let mut worker = step(name, 10_000);
+    if name == "script" {
+        worker.as_object_mut().assert_value().remove("instructions");
+    }
     if let Some(timeout) = timeout {
         worker["timeoutMs"] = json!(timeout);
     } else {
@@ -149,6 +188,7 @@ async fn transient_resolution_recovers_without_consuming_an_execution_attempt() 
 
 async fn unstarted_outcome(harness: &Harness) -> WorkerOutcome {
     assert_eq!(harness.driver.starts("worker"), 0);
+    assert_no_harness_started(harness, "worker").await;
     let stored = stored_run(&harness.ledger).await;
     assert_eq!(stored.snapshot.executions.len(), 1);
     stored
@@ -194,6 +234,76 @@ async fn node_deadline_includes_initial_resolution_and_stops_its_future() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_script_that_never_started_records_no_harness_invocation() {
+    let refused = Reply::Fail(ConnectionResolutionError::Refused);
+    for reply in [refused, Reply::Pending] {
+        let resolver = Resolver::new("script", [reply]);
+        let harness = with_resolver(single_step_graph("script", Some(20)), resolver).await;
+        harness.supervisor.drive().await.assert_value();
+        assert_eq!(harness.driver.starts("script"), 0);
+        assert_eq!(accounting(&harness, "script").await, (vec![], 0));
+    }
+}
+
+/// A worker that runs again in the next loop round when it was refused or timed out.
+fn retrying_worker_graph() -> GraphSpec {
+    let error = json!({"kind": "in", "value": {"name": "worker", "source": "error"},
+        "labels": ["refusal", "timeout"]});
+    let retry = json!({"kind": "loop", "name": "retry", "state": null_type(),
+        "body": step("worker", 1_000), "maxIterations": 2, "promotedStatePaths": [],
+        "until": {"kind": "not", "guard": error}});
+    graph(
+        sequence(vec![retry, succeed("done")], null_type()),
+        null_type(),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_execution_that_never_started_keeps_the_accounting_of_its_retry_complete() {
+    use crate::native_v2_observability::history::breakdown::{CostSum, NodeBreakdown, run_breakdown};
+    let refused = Reply::Fail(ConnectionResolutionError::Refused);
+    for reply in [refused, Reply::Pending] {
+        let resolver = Resolver::new("worker", [reply, Reply::Ready]);
+        let harness = with_resolver(retrying_worker_graph(), resolver).await;
+        let measured = InvocationMeasurement {
+            duration_ms: 0,
+            tool_ms: Some(0),
+            cost_nano_usd: Some(7),
+        };
+        let usage =
+            serde_json::from_value(json!({"inputTokens": 7, "outputTokens": 5})).assert_value();
+        let retry = VecDeque::from([Behavior::Measured(measured, usage)]);
+        harness
+            .driver
+            .state()
+            .scripts
+            .insert("worker".to_owned(), retry);
+        let terminal = harness.supervisor.drive().await.assert_value();
+        assert!(matches!(terminal, TerminalResult::Succeeded { .. }));
+        assert_eq!(harness.driver.starts("worker"), 1);
+
+        let run_id = &harness.supervisor.run_id;
+        let breakdown = run_breakdown(harness.ledger.as_ref(), run_id).await;
+        let breakdown = breakdown.assert_value();
+        let mut nodes = breakdown.nodes.iter();
+        let worker = nodes.find_map(|node| match node {
+            NodeBreakdown::Executable(worker) => Some(worker),
+            NodeBreakdown::Loop { .. } => None,
+        });
+        let worker = worker.assert_value();
+        assert_eq!(worker.executions, 2);
+        assert!(worker.token_usage.as_ref().assert_value().complete);
+        let stored = stored_run(&harness.ledger).await;
+        assert_eq!(worker.token_usage, stored.snapshot.token_usage);
+        let stated = CostSum {
+            nano_usd: Some(7),
+            incomplete: false,
+        };
+        assert_eq!(worker.cost, stated);
+    }
+}
+
 #[tokio::test]
 async fn force_stop_and_runtime_loss_cancel_initial_resolution_without_late_start() {
     for lost in [false, true] {
@@ -226,6 +336,9 @@ async fn force_stop_and_runtime_loss_cancel_initial_resolution_without_late_star
         assert_eq!(resolver.dropped.load(Ordering::SeqCst), 1);
         assert_eq!(harness.driver.starts("worker"), 0);
         assert_eq!(harness.sessions.opened.load(Ordering::SeqCst), 0);
+        if !lost {
+            assert_no_harness_started(&harness, "worker").await;
+        }
         assert!(
             stored_run(&harness.ledger)
                 .await
@@ -270,6 +383,7 @@ pub(super) async fn assert_parallel_winner(harness: &Harness) {
         .find(|execution| execution.reference.node.as_str() == "slow")
         .assert_value();
     assert!(matches!(slow.state, NodeState::Voided { .. }));
+    assert_no_harness_started(harness, "slow").await;
 }
 
 #[tokio::test(start_paused = true)]

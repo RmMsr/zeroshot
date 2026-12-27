@@ -29,6 +29,7 @@ use thiserror::Error;
 #[doc(hidden)]
 pub use crate::active_memory::hooks::run_hook_helper as run_active_memory_hook;
 pub use crate::native_v2_contract::RunSubmissionIntent as TargetRunIntent;
+use crate::native_v2_observability::history::breakdown::RunBreakdown;
 use crate::native_v2_admission::NativeV2AdmissionError;
 use crate::native_v2_supervisor::RunEnvironmentError;
 
@@ -1086,9 +1087,11 @@ pub trait NativeV2CliBackend: Send + Sync {
         Ok(false)
     }
 
-    /// Loop rounds after the first one of an ended local run, over all loops and their visits.
-    /// `None` means unknown, never zero.
-    async fn local_run_retries(&self, _run_id: &RunId) -> Result<Option<u64>, NativeV2CliError> {
+    /// What each node of an ended local run did, read from its ledger. `None` means unknown.
+    async fn local_run_breakdown(
+        &self,
+        _run_id: &RunId,
+    ) -> Result<Option<RunBreakdown>, NativeV2CliError> {
         Ok(None)
     }
     /// Reject unsupported recovery selections before reading caller credentials.

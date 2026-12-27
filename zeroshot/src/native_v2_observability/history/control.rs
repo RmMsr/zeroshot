@@ -278,6 +278,7 @@ impl ControlReplay {
             | RunEvent::DeliveryState { .. }
             | RunEvent::SafeLog { .. }
             | RunEvent::TokenUsageObserved { .. }
+            | RunEvent::InvocationMeasured { .. }
             | RunEvent::RunTokenUsageObserved { .. }
             | RunEvent::PrimaryGraphCompleted { .. } => Ok(()),
             RunEvent::ForceStopRequested | RunEvent::Terminal { .. } => self.stop_pending(None),

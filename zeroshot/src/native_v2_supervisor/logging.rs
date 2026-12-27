@@ -7,7 +7,7 @@ use openengine_cluster_protocol::{
     EnumLabel, FailureDiagnosticKind, TerminalResult, WorkerFailureReason, WorkerOutcome,
 };
 
-use crate::native_v2_contract::{ExecutionRef, NodeCompletion};
+use crate::native_v2_contract::{ExecutionRef, NodeCompletion, NodeRuntimeBinding};
 use crate::v2_run_ledger::{
     PrimaryGraphCompletion, RunEvent, RunLedger, RunLedgerError, RunSnapshot, SafeLogLine,
     SafeLogStream, StoredRun, cursor_sequence,
@@ -219,6 +219,32 @@ pub(super) fn primary_graph_events(
         delivery_execution: primary.delivery_execution,
     });
     Ok(events)
+}
+
+/// The accounting of executions that are settled without their driver, so that what it measured last
+/// counts as unknown. The ledger accepts these events only before the completion of the execution.
+pub(crate) fn lost_accounting_events(stored: &StoredRun) -> Vec<RunEvent> {
+    let mut events = Vec::new();
+    for node in stored.snapshot.active_executions() {
+        let execution = node.reference.execution;
+        let usage = RunEvent::TokenUsageObserved {
+            execution,
+            usage: None,
+        };
+        match stored.admitted.runtime.nodes().get(&node.reference.node) {
+            Some(NodeRuntimeBinding::Agent { .. }) => events.extend([
+                RunEvent::InvocationMeasured {
+                    execution,
+                    measurement: None,
+                },
+                usage,
+            ]),
+            // Its model call is no harness invocation.
+            Some(NodeRuntimeBinding::Decision { .. }) => events.push(usage),
+            _ => {}
+        }
+    }
+    events
 }
 
 pub(crate) fn terminal_failure_events(

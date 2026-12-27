@@ -8,6 +8,8 @@ use crate::native_v2_capsule::provider_process::ProviderProcessFailureKind;
 mod input_tests;
 #[path = "tests/limits.rs"]
 mod limit_tests;
+#[path = "tests/measurement.rs"]
+mod measurement_tests;
 #[path = "tests/quota.rs"]
 mod quota_tests;
 #[path = "tests/redaction.rs"]

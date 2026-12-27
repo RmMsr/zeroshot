@@ -649,6 +649,55 @@ fn tool_activity_preserves_web_actions_with_query_fallback() {
 }
 
 #[test]
+fn a_tool_call_without_a_richer_item_is_logged_by_its_name_only() {
+    let mut decoder = CodexOutputDecoder::new();
+    let mut logs = Vec::new();
+    for phase in ["started", "completed"] {
+        let item = json!({"id": "item_1", "type": "tool_call", "tool": "view_image"});
+        let event = json!({"type": format!("item.{phase}"), "item": item});
+        for emission in decoder.push(format!("{event}\n").as_bytes()) {
+            emission.emit(&ProviderText::new(&[]), &mut logs);
+        }
+    }
+    let texts: Vec<_> = logs.iter().map(|log| log.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "Codex tool call: view_image id=item_1 status=unknown\nnull",
+            "Codex tool completed: view_image id=item_1 status=unknown\nnull",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn tool_items_are_timed_from_their_start_to_their_completion() {
+    use tokio::time::{Duration, Instant, advance};
+
+    for kind in ["command_execution", "tool_call"] {
+        let item = |phase: &str, id: &str| {
+            let item = json!({"id": id, "type": kind, "tool": "view_image"});
+            format!(
+                "{}\n",
+                json!({"type": format!("item.{phase}"), "item": item})
+            )
+        };
+        let mut decoder = CodexOutputDecoder::new();
+        decoder.push(item("started", "item_1").as_bytes());
+        advance(Duration::from_millis(30)).await;
+        decoder.push(item("completed", "item_1").as_bytes());
+        advance(Duration::from_millis(100)).await;
+        let time = decoder.output.tools.time(Instant::now());
+        assert_eq!(time, Some(Duration::from_millis(30)), "{kind}");
+        // Nobody knows how long a call ran that is reported only when it has ended.
+        decoder.push(item("completed", "item_2").as_bytes());
+        assert_eq!(decoder.output.tools.time(Instant::now()), None, "{kind}");
+    }
+    let mut decoder = CodexOutputDecoder::new();
+    decoder.accept_line(ProviderJsonLine::Oversized);
+    assert_eq!(decoder.output.tools.time(Instant::now()), None);
+}
+
+#[test]
 fn tool_activity_bounds_inputs_and_results_for_all_codex_tool_items() {
     let secret = "credential-\"\n界";
     for kind in [

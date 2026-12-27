@@ -116,3 +116,54 @@ fn coverage_contract_result_usage_sums_stated_values_and_fails_closed() {
         assert_eq!(counts(usage.total(&none)), None, "{invalid:?}");
     }
 }
+
+fn priced(tokens: u64, usd: Value) -> Value {
+    let mut model = stated(tokens, tokens)["model"].clone();
+    model["costUSD"] = usd;
+    model
+}
+
+fn cost(results: &[Value]) -> Option<u64> {
+    let mut cost = ResultCost::default();
+    for result in results {
+        cost.record(Some(result));
+    }
+    cost.total(&ProvisionalUsage::default())
+}
+
+#[test]
+fn result_cost_sums_every_model_of_every_result() {
+    assert_eq!(cost(&[]), None);
+    assert_eq!(cost(&[json!({})]), Some(0));
+    let first = json!({"opus": priced(3, json!(0.25)), "haiku": priced(1, json!(0.001))});
+    let second = json!({"opus": priced(2, json!(0.1))});
+    let results = [first, json!({}), second];
+    assert_eq!(cost(&results), Some(351_000_000));
+}
+
+#[test]
+fn result_cost_is_unknown_when_a_model_call_states_none() {
+    let known = json!({"opus": priced(3, json!(0.25))});
+    for unpriced in [
+        json!(null),
+        json!({"opus": priced(3, json!(0.25)), "local": stated(1, 1)["model"]}),
+        // Claude Code states zero for a model whose price it does not know.
+        json!({"local": priced(3, json!(0))}),
+        json!({"local": priced(3, json!(-1))}),
+    ] {
+        let results = [known.clone(), unpriced.clone(), known.clone()];
+        assert_eq!(cost(&results), None, "{unpriced}");
+    }
+    assert_eq!(cost(&[json!({"idle": priced(0, json!(0))})]), Some(0));
+
+    // A model call after the last result has no result that states its cost.
+    let mut stated = ResultCost::default();
+    stated.record(Some(&known));
+    let mut later = ProvisionalUsage::default();
+    later.add_anonymous(snapshot(2, 1));
+    assert_eq!(stated.total(&later), None);
+    assert_eq!(
+        stated.total(&ProvisionalUsage::default()),
+        Some(250_000_000)
+    );
+}

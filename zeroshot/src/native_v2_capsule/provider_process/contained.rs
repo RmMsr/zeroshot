@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::execution::process::{ProcessRunnerError, ProcessSession, ProcessSessionOutput};
 
+use super::InvocationClock;
 use super::filesystem::ProviderExecutionFiles;
 
 pub(crate) struct ProviderProcess {
@@ -12,16 +13,26 @@ pub(crate) struct ProviderProcess {
     files: Arc<ProviderExecutionFiles>,
     pending: bool,
     retain_files: bool,
+    clock: InvocationClock,
 }
 
 impl ProviderProcess {
-    pub(super) fn new(process: ProcessSession, files: Arc<ProviderExecutionFiles>) -> Self {
+    pub(super) fn new(
+        process: ProcessSession,
+        files: Arc<ProviderExecutionFiles>,
+        clock: InvocationClock,
+    ) -> Self {
         Self {
             process,
             files,
             pending: true,
             retain_files: false,
+            clock,
         }
+    }
+
+    pub(crate) fn clock(&self) -> InvocationClock {
+        self.clock
     }
 
     pub(crate) async fn wait(&mut self) -> Result<ProcessSessionOutput, ProcessRunnerError> {
