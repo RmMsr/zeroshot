@@ -12,6 +12,7 @@ use super::*;
 use crate::full_v1_reducer::{ExecutionVoidReason, NodeInstanceId, StructuralOccurrence};
 use crate::native_v2_candidate::test_support::{full_graph, success_node};
 use crate::native_v2_contract::{ExecutionRef, NodeCompletion, TokenUsageDelta};
+use crate::native_v2_supervisor::logging::{lost_accounting_events, terminal_failure_events};
 use crate::v2_run_ledger::fake::FakeRunLedger;
 use crate::v2_run_ledger::{CreateRun, LedgerClock, SafeLogLine, SafeLogStream};
 
@@ -190,6 +191,22 @@ impl Recording {
         .await;
     }
 
+    async fn stored(&self) -> StoredRun {
+        let stored = self.ledger.get(&self.run).await;
+        stored.assert_value().assert_value()
+    }
+
+    /// Ends the run as a new controller does after the previous one died.
+    async fn lose(&self) {
+        let stored = self.stored().await;
+        let mut events = lost_accounting_events(&stored);
+        let crash = WorkerOutcome::declared_failure(WorkerErrorCode::Crash);
+        let terminal = terminal_failure_events(&stored.snapshot, "runtime_lost", crash);
+        events.extend(terminal.assert_value());
+        let appended = self.ledger.append(&self.run, events).await;
+        appended.assert_value();
+    }
+
     async fn breakdown(&self) -> RunBreakdown {
         run_breakdown(&self.ledger, &self.run).await.assert_value()
     }
@@ -261,6 +278,7 @@ async fn invocations_split_an_agent_node_and_every_node_is_listed() {
         .await;
     run.at(2_000).start_as(2, "work", (2, &[])).await;
     run.measure(2, Some(measured(90, Some(50), Some(1)))).await;
+    run.usage(2, Some(5)).await;
     run.at(2_100).complete(2, "work").await;
 
     let breakdown = run.breakdown().await;
@@ -272,7 +290,7 @@ async fn invocations_split_an_agent_node_and_every_node_is_listed() {
     let usage = work.token_usage.as_ref().assert_value();
     assert_eq!(
         (usage.input_tokens.get(), usage.output_tokens.get()),
-        (30, 2)
+        (35, 3)
     );
     assert!(usage.complete);
     assert_eq!(
@@ -360,6 +378,173 @@ async fn unknown_parts_never_become_zero() {
     assert_eq!(executable(&breakdown, "unmeasured").cost, CostSum::UNSTATED);
     let usage = executable(&breakdown, "unmeasured").token_usage.as_ref();
     assert!(!usage.assert_value().complete);
+}
+
+#[tokio::test]
+async fn a_lost_controller_leaves_the_accounting_of_open_agents_unknown() {
+    let both = json!({"kind": "par", "name": "both", "state": {"kind": "null"},
+        "branches": [step("agent"), step("script")], "join": {"kind": "all"},
+        "promotedStatePaths": []});
+    let run = Recording::new(
+        vec![both, success_node()],
+        &[("agent", agent()), ("script", script())],
+    )
+    .await;
+    run.at(1_000).start(1, "agent").await;
+    run.start(2, "script").await;
+    run.measure(1, Some(measured(300, Some(100), Some(5))))
+        .await;
+    run.usage(1, Some(10)).await;
+    // The second invocation of the agent and the script were running.
+    run.at(2_000).lose().await;
+
+    let breakdown = run.breakdown().await;
+
+    let lost = executable(&breakdown, "agent");
+    assert_eq!(times(lost.time), [Some(1_000), None, None, None]);
+    let partial = CostSum {
+        nano_usd: Some(5),
+        incomplete: true,
+    };
+    assert_eq!(lost.cost, partial);
+    let usage = lost.token_usage.as_ref().assert_value();
+    assert_eq!((usage.input_tokens.get(), usage.complete), (10, false));
+    let script = executable(&breakdown, "script");
+    assert_eq!(
+        times(script.time),
+        [Some(1_000), Some(0), Some(1_000), Some(0)]
+    );
+    assert_eq!(script.token_usage, None);
+    assert_eq!(script.cost, CostSum::default());
+}
+
+#[tokio::test]
+async fn a_lost_decision_loses_only_its_usage() {
+    let decision = json!({"kind": "decision", "api": "systemone", "model": "jev-1.14.0",
+        "minProbability": 0.8, "uncertainLabel": "no", "connections": {}});
+    let run = Recording::new(
+        vec![check("decide"), success_node()],
+        &[("decide", decision)],
+    )
+    .await;
+    run.at(1_000).start(1, "decide").await;
+    let events = lost_accounting_events(&run.stored().await);
+    assert!(matches!(
+        events[..],
+        [RunEvent::TokenUsageObserved { usage: None, .. }]
+    ));
+    run.at(1_040).lose().await;
+    let breakdown = run.breakdown().await;
+    let decide = executable(&breakdown, "decide");
+    assert_eq!(times(decide.time), [Some(40), Some(40), Some(0), Some(0)]);
+    assert_eq!(decide.cost, CostSum::UNSTATED);
+    assert!(!decide.token_usage.as_ref().assert_value().complete);
+}
+
+#[tokio::test]
+async fn an_execution_without_usage_makes_that_of_its_agent_incomplete() {
+    let run = Recording::new(vec![step("work"), success_node()], &[("work", agent())]).await;
+    run.start(1, "work").await;
+    run.measure(1, Some(measured(1, Some(0), None))).await;
+    run.usage(1, Some(10)).await;
+    let crash = WorkerOutcome::declared_failure(WorkerErrorCode::Crash);
+    run.settle(1, "work", crash).await;
+    // As in a ledger from before a lost controller recorded what it lost.
+    run.start_as(2, "work", (2, &[])).await;
+    run.complete(2, "work").await;
+    let breakdown = run.breakdown().await;
+    let usage = executable(&breakdown, "work").token_usage.as_ref();
+    let usage = usage.assert_value();
+    assert_eq!((usage.input_tokens.get(), usage.complete), (10, false));
+}
+
+#[tokio::test]
+async fn a_harness_that_could_not_be_started_is_no_model_work() {
+    let run = Recording::new(
+        vec![step("recovered"), step("refused"), success_node()],
+        &[("recovered", agent()), ("refused", agent())],
+    )
+    .await;
+    let not_started = Some(InvocationMeasurement::NOT_STARTED);
+    let crash = WorkerOutcome::declared_failure(WorkerErrorCode::Crash);
+    run.at(1_000).start(1, "recovered").await;
+    run.measure(1, not_started).await;
+    run.at(1_010).settle(1, "recovered", crash.clone()).await;
+    run.at(1_020).start_as(2, "recovered", (2, &[])).await;
+    run.measure(2, Some(measured(90, Some(30), Some(7)))).await;
+    run.usage(2, Some(10)).await;
+    run.at(1_120).complete(2, "recovered").await;
+    run.at(2_000).start(3, "refused").await;
+    run.measure(3, not_started).await;
+    run.measure(3, not_started).await;
+    run.at(2_050).settle(3, "refused", crash).await;
+
+    let breakdown = run.breakdown().await;
+
+    let recovered = executable(&breakdown, "recovered");
+    let expected = [Some(110), Some(60), Some(30), Some(20)];
+    assert_eq!(times(recovered.time), expected);
+    let stated = CostSum {
+        nano_usd: Some(7),
+        incomplete: false,
+    };
+    assert_eq!(recovered.cost, stated);
+    assert!(recovered.token_usage.as_ref().assert_value().complete);
+    let refused = executable(&breakdown, "refused");
+    assert_eq!(times(refused.time), [Some(50), Some(0), Some(0), Some(50)]);
+    assert_eq!(refused.cost, CostSum::default());
+    assert_eq!(refused.token_usage, None);
+}
+
+/// A stop at 1,600 ms to wait and a force-stop of the waiting run at 1,700 ms.
+async fn wait_and_stop(run: &Recording) {
+    let suspension = json!({"reason": "wait", "node": "pause", "createdAt": 1_000,
+        "wait": {"dueAt": 9_000}});
+    let suspension = serde_json::from_value(suspension).assert_value();
+    run.at(1_600)
+        .append(RunEvent::Suspended { suspension })
+        .await;
+    run.at(1_700).append(RunEvent::ForceStopRequested).await;
+    let snapshot = run.stored().await.snapshot;
+    let events = terminal_failure_events(&snapshot, "force_stopped", WorkerOutcome::stopped());
+    let appended = run.ledger.append(&run.run, events.assert_value());
+    appended.await.assert_value();
+}
+
+#[tokio::test]
+async fn a_held_execution_waits_until_the_run_stops_waiting() {
+    let both = json!({"kind": "par", "name": "both", "state": {"kind": "null"},
+        "branches": [check("ask"), step("pause"), step("work")], "join": {"kind": "all"},
+        "promotedStatePaths": []});
+    let request = json!({"kind": "request"});
+    let run = Recording::new(
+        vec![both, success_node()],
+        &[
+            ("ask", request.clone()),
+            ("pause", request),
+            ("work", script()),
+        ],
+    )
+    .await;
+    run.at(1_000).start(1, "ask").await;
+    let reference = run.reference(1, "ask");
+    run.append(RunEvent::RequestDeferred { reference }).await;
+    run.start(2, "pause").await;
+    let reference = run.reference(2, "pause");
+    run.append(RunEvent::WaitDeferred { reference }).await;
+    // The run cannot stop to wait before the other branch is done.
+    run.start(3, "work").await;
+    run.at(1_500).complete(3, "work").await;
+    wait_and_stop(&run).await;
+
+    let breakdown = run.breakdown().await;
+
+    let split = |name| times(executable(&breakdown, name).time);
+    let waited = [Some(600), Some(0), Some(0), Some(600)];
+    assert_eq!((split("ask"), split("pause")), (waited, waited));
+    assert_eq!(split("work"), [Some(500), Some(0), Some(500), Some(0)]);
+    assert_eq!(breakdown.busy_ms, Some(600));
+    assert_eq!(executable(&breakdown, "ask").token_usage, None);
 }
 
 #[tokio::test]

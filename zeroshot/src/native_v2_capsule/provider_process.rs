@@ -14,7 +14,7 @@ use crate::execution::process::{
     ProcessRunnerError, ProcessSession, ProcessSessionCommand, ProcessSessionOutput,
     MAX_PROCESS_MESSAGE_BYTES,
 };
-use crate::native_v2_contract::{NodeInstanceId, NodeRuntimeBinding};
+use crate::native_v2_contract::{InvocationMeasurement, NodeInstanceId, NodeRuntimeBinding};
 use crate::native_v2_runner::{
     DriverControl, DriverInvocation, LiveOutput, LiveOutputStream, NodeRole, NodeRunnerError,
 };
@@ -256,20 +256,30 @@ pub(crate) async fn open_provider_process_with_cancellation(
     let clock = InvocationClock::start();
     match files.runner.open(command, cancellation).await {
         Ok(process) => Ok(Ok(ProviderProcess::new(process, files, clock))),
-        Err(error) => {
-            if error.launch_evidence() == ProcessLaunchEvidence::MayHaveStarted {
-                let _ = control.record_token_usage(None).await;
-                control.record_invocation(None).await;
-                return Err(NodeRunnerError::CleanupUnconfirmed);
-            } else {
-                files.process_reaped();
-            }
-            if control.is_cancelled() {
-                return Err(NodeRunnerError::Cancelled);
-            }
-            Ok(Err(error))
-        }
+        Err(error) => settle_failed_launch(&files, control, error).await.map(Err),
     }
+}
+
+/// Records what a failed launch says about the accounting of its execution. Only a launch that
+/// certainly started no process returns its error for the adapter to handle.
+async fn settle_failed_launch(
+    files: &ProviderExecutionFiles,
+    control: &DriverControl,
+    error: ProcessRunnerError,
+) -> Result<ProcessRunnerError, NodeRunnerError> {
+    if error.launch_evidence() == ProcessLaunchEvidence::MayHaveStarted {
+        let _ = control.record_token_usage(None).await;
+        control.record_invocation(None).await;
+        return Err(NodeRunnerError::CleanupUnconfirmed);
+    }
+    files.process_reaped();
+    control
+        .record_invocation(Some(InvocationMeasurement::NOT_STARTED))
+        .await;
+    if control.is_cancelled() {
+        return Err(NodeRunnerError::Cancelled);
+    }
+    Ok(error)
 }
 
 pub(crate) struct ProviderSessionCore {

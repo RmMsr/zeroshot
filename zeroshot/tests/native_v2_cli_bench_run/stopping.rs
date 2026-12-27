@@ -4,7 +4,7 @@ use std::fs;
 use openengine_cluster_testkit::assertions::AssertValue;
 use serde_json::{Value, json};
 
-use super::breakdown::{assert_no_cost, node};
+use super::breakdown::{assert_no_cost, assert_totals_are_sums, node};
 use super::fixture::{Fixture, Stored, signal};
 
 /// The agent waits for ever, together with a child process of its own.
@@ -99,6 +99,37 @@ fn a_killed_controller_ends_the_benchmark_with_a_sample() {
 }
 
 #[test]
+fn a_controller_killed_after_a_measured_invocation_loses_only_what_is_unknown() {
+    let fixture = Fixture::new();
+    // The node takes no string, so a second process has to correct the answer of the first.
+    let rejected = "if [ \"$TURN\" = 1 ]; then echo '\"no\"' > \"$RECORD/answer-1\"; exit 0; fi";
+    fixture.agent(&format!("{rejected}\n{HOLD}"));
+    let started = fixture.started(&[], "held-2");
+
+    for controller in fixture.controllers() {
+        signal(controller, libc::SIGKILL).assert_value();
+    }
+    let stored = Stored::printed(&started.finish());
+
+    stored.assert_failed("controller_lost");
+    assert_partial_result(&fixture, &stored);
+    let worker = node(&stored.sample, "worker");
+    assert_eq!(worker["executions"], 1, "{worker}");
+    for measured in [worker, &stored.sample] {
+        let time = &measured["time"];
+        assert!(time["totalMs"].as_u64() > Some(0), "{measured}");
+        for part in ["agentMs", "toolMs", "waitingMs"] {
+            assert_eq!(time[part], Value::Null, "{measured}");
+        }
+        // The tokens of the first process are known.
+        let usage = &measured["tokenUsage"];
+        assert_eq!(usage["inputTokens"], 100, "{measured}");
+        assert_eq!(usage["complete"], false, "{measured}");
+    }
+    assert_totals_are_sums(&stored.sample);
+}
+
+#[test]
 fn a_run_that_waits_for_an_answer_ends_as_suspended() {
     let fixture = Fixture::new();
     fixture.agent("echo partial > added.txt");
@@ -139,4 +170,22 @@ fn a_run_that_waits_for_an_answer_ends_as_suspended() {
     let status: Value = serde_json::from_slice(&status.stdout).assert_value();
     assert_eq!(status["status"]["phase"], "finished", "{status}");
     assert!(fs::metadata(stored.patch()).assert_value().len() > 0);
+    for part in [
+        "totalMs",
+        "agentMs",
+        "toolMs",
+        "waitingMs",
+        "outsideNodesMs",
+    ] {
+        assert!(stored.sample["time"][part].is_u64(), "{}", stored.sample);
+    }
+    let approval = node(&stored.sample, "approval");
+    let waited = approval["time"]["waitingMs"].as_u64().assert_value();
+    assert!(waited > 0, "{approval}");
+    assert_eq!(
+        approval["time"],
+        json!({"totalMs": waited, "agentMs": 0, "toolMs": 0, "waitingMs": waited})
+    );
+    assert_eq!(approval["tokenUsage"], Value::Null, "{approval}");
+    assert_totals_are_sums(&stored.sample);
 }

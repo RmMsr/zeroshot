@@ -24,7 +24,7 @@ fn sum(sample: &Value, pointer: &str) -> Option<u64> {
     values.map(Value::as_u64).sum()
 }
 
-fn assert_totals_are_sums(sample: &Value) {
+pub(super) fn assert_totals_are_sums(sample: &Value) {
     for field in [
         "/executions",
         "/attemptRetries",
@@ -40,6 +40,12 @@ fn assert_totals_are_sums(sample: &Value) {
         let total = sample.pointer(field).assert_value_with(field);
         assert_eq!(total.as_u64(), sum(sample, field), "{field}: {sample}");
     }
+    let nodes = sample["nodes"].as_array().assert_value();
+    let complete = nodes
+        .iter()
+        .filter_map(|node| node["tokenUsage"]["complete"].as_bool())
+        .all(|complete| complete);
+    assert_eq!(sample["tokenUsage"]["complete"], complete, "{sample}");
 }
 
 /// Holds for every graph without parallel nodes.

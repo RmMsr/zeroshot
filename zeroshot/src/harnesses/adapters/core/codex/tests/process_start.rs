@@ -65,8 +65,8 @@ async fn complete_with_events(
             DurableNodeEvent::DeliveryState(_) => panic!("unexpected delivery receipts"),
             DurableNodeEvent::TokenUsage(usage) => usages.push(usage),
             DurableNodeEvent::InvocationMeasured(measurement) => {
-                measurement.assert_value();
-                measured += 1;
+                let started = !measurement.assert_value().started_no_harness();
+                measured += usize::from(started);
             }
         }
     }

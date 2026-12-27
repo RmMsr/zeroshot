@@ -12,7 +12,7 @@ use openengine_cluster_protocol::{
 use serde_json::json;
 
 use super::checkout::{Checkout, ResultRequest};
-use super::sample::{self, Measured, Outcome, Role, Sample, SampleFolder, SampledScenario};
+use super::sample::{self, Measured, Outcome, Role, Sample, SampleFolder, SampledScenario, total_usage};
 use super::scenario::{self, LoadError};
 use super::{SCENARIO_FOLDER, git};
 use crate::native_v2_cli::execution::{
@@ -651,10 +651,11 @@ impl End {
         // The end is durable moments before the controller exits. The ledger is complete and the
         // files are final only then.
         let stopped = backend.local_run_released(run_id).await.unwrap_or(false);
+        let breakdown = backend.local_run_breakdown(run_id).await.ok().flatten();
         Self {
             outcome,
-            token_usage: metadata.token_usage.clone(),
-            breakdown: backend.local_run_breakdown(run_id).await.ok().flatten(),
+            token_usage: total_usage(metadata.token_usage.clone(), breakdown.as_ref()),
+            breakdown,
             stopped,
         }
     }

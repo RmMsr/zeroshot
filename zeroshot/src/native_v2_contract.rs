@@ -327,11 +327,26 @@ fn add_optional_tokens(
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct InvocationMeasurement {
     pub duration_ms: u64,
-    /// `None` when any tool call could not be timed. Zero means that no tool ran.
+    /// `None` when any tool call could not be timed. Zero means that no tool ran or that all calls
+    /// together took less than a millisecond.
     pub tool_ms: Option<u64>,
     /// US dollars as stated by the harness, in billionths so that sums stay exact. `None` when the
     /// harness stated no cost for all of the invocation; it is never computed from tokens.
     pub cost_nano_usd: Option<u64>,
+}
+
+impl InvocationMeasurement {
+    /// Stands for a launch that certainly started no harness process, so nothing about it is
+    /// unknown.
+    pub(crate) const NOT_STARTED: Self = Self {
+        duration_ms: 0,
+        tool_ms: Some(0),
+        cost_nano_usd: Some(0),
+    };
+
+    pub(crate) fn started_no_harness(&self) -> bool {
+        *self == Self::NOT_STARTED
+    }
 }
 
 pub(crate) fn whole_milliseconds(duration: std::time::Duration) -> u64 {

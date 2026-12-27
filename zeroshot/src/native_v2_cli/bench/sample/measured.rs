@@ -4,13 +4,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::full_v1_reducer::LoopRounds;
 use crate::native_v2_observability::history::breakdown::{
-    CostSum, ExecutableBreakdown, NodeBreakdown, RunBreakdown, TimeSplit,
+    CostSum, ExecutableBreakdown, NodeBreakdown, RunBreakdown, TimeSplit, mark_usage_incomplete,
 };
 
 const NANO_USD_PER_USD: f64 = 1e9;
 
-/// Totals of the run beside its nodes. Every total is the sum over the nodes and is null as soon as
-/// the value of one node is unknown.
+/// Totals of the run beside its nodes, summed over the nodes. A time or a number of loop rounds is
+/// null as soon as that of one node is unknown. A partly known cost is kept with `complete: false`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(in super::super) struct Measured {
     pub(in super::super) retries: Option<u64>,
@@ -77,6 +77,26 @@ pub(in super::super) struct LoopNode {
     node: NodeName,
     loop_iterations: Option<u64>,
     retries: Option<u64>,
+}
+
+/// The usage that the run reports. It is incomplete as well when a node lost a part of its own.
+pub(in super::super) fn total_usage(
+    reported: Option<TokenUsage>,
+    breakdown: Option<&RunBreakdown>,
+) -> Option<TokenUsage> {
+    let mut total = reported;
+    let nodes = breakdown.map_or(&[][..], |breakdown| &breakdown.nodes);
+    let lost = nodes.iter().any(|node| match node {
+        NodeBreakdown::Executable(node) => node
+            .token_usage
+            .as_ref()
+            .is_some_and(|usage| !usage.complete),
+        NodeBreakdown::Loop { .. } => false,
+    });
+    if lost {
+        mark_usage_incomplete(&mut total);
+    }
+    total
 }
 
 impl Measured {

@@ -127,6 +127,8 @@ fn a_record_replaces_nothing_and_leaves_no_temporary_file() {
 }
 
 mod totals {
+    use openengine_cluster_protocol::TokenUsage;
+
     use super::*;
     use crate::full_v1_reducer::LoopRounds;
     use crate::native_v2_observability::history::breakdown::{
@@ -233,5 +235,35 @@ mod totals {
         assert_eq!(late["time"]["outsideNodesMs"], 0);
         assert_eq!(late["cost"], Value::Null);
         assert_eq!(Measured::new(None, 1_000), Measured::default());
+    }
+
+    fn usage(tokens: u64, complete: bool) -> Option<TokenUsage> {
+        let usage = json!({"inputTokens": tokens, "outputTokens": 1, "complete": complete});
+        Some(serde_json::from_value(usage).assert_value())
+    }
+
+    #[test]
+    fn the_total_usage_is_complete_only_if_that_of_every_node_is() {
+        let breakdown = |usages: [Option<TokenUsage>; 2]| RunBreakdown {
+            nodes: usages
+                .into_iter()
+                .map(|usage| {
+                    let mut node = step("node", [Some(0); 4], CostSum::default());
+                    if let NodeBreakdown::Executable(node) = &mut node {
+                        node.token_usage = usage;
+                    }
+                    node
+                })
+                .collect(),
+            busy_ms: Some(0),
+        };
+        let total = |reported, nodes| total_usage(reported, Some(&breakdown(nodes)));
+        let known = usage(5, true);
+        // A node without usage of its own takes nothing away from the total.
+        assert_eq!(total(known.clone(), [known.clone(), None]), known);
+        let lost = [known.clone(), usage(0, false)];
+        assert_eq!(total(known.clone(), lost.clone()), usage(5, false));
+        assert!(!total(None, lost).assert_value().complete);
+        assert_eq!(total_usage(known.clone(), None), known);
     }
 }

@@ -161,7 +161,8 @@ struct Execution {
     token_usage: Option<TokenUsage>,
 }
 
-/// Imported `PriorExecution` events are work of an earlier run and count nowhere.
+/// Imported `PriorExecution` events are work of an earlier run and count nowhere except in the loop
+/// rounds, which are read from the whole history.
 fn record(executions: &mut Executions, stored: &StoredRunEvent) -> Result<(), RunLedgerError> {
     match &stored.event {
         RunEvent::NodeStarted {
@@ -184,6 +185,13 @@ fn record(executions: &mut Executions, stored: &StoredRunEvent) -> Result<(), Ru
         }
         RunEvent::ExecutionVoided { reference, .. } => {
             settle(executions, reference.execution, stored);
+        }
+        // Only executions that the run holds are open here: requests, waits and parked branches. They
+        // wait until the run stops waiting, unless a later event states their real end.
+        RunEvent::Suspended { .. } | RunEvent::Terminal { .. } => {
+            for execution in executions.values_mut() {
+                execution.settled = execution.settled.or(stored.recorded_at);
+            }
         }
         RunEvent::InvocationMeasured {
             execution,
@@ -275,6 +283,18 @@ impl Execution {
         measurements.filter(|measurements| !measurements.is_empty())
     }
 
+    /// An agent that may have run a harness without any record of its usage.
+    fn lost_usage(&self, binding: Option<&NodeRuntimeBinding>) -> bool {
+        let started_no_harness = self.measurements().is_some_and(|measurements| {
+            measurements
+                .iter()
+                .all(InvocationMeasurement::started_no_harness)
+        });
+        matches!(binding, Some(NodeRuntimeBinding::Agent { .. }))
+            && self.token_usage.is_none()
+            && !started_no_harness
+    }
+
     fn cost(&self, binding: Option<&NodeRuntimeBinding>) -> CostSum {
         match binding {
             Some(NodeRuntimeBinding::Agent { .. }) if self.invocations.is_empty() => {
@@ -283,12 +303,17 @@ impl Execution {
             Some(NodeRuntimeBinding::Agent { .. }) => self
                 .invocations
                 .iter()
-                .map(|measurement| {
-                    let nano_usd = measurement.and_then(|measurement| measurement.cost_nano_usd);
-                    CostSum {
-                        nano_usd,
-                        incomplete: nano_usd.is_none(),
-                    }
+                .map(|measurement| match measurement {
+                    // No model work, as opposed to model work that cost nothing.
+                    Some(measurement) if measurement.started_no_harness() => CostSum::default(),
+                    Some(InvocationMeasurement {
+                        cost_nano_usd: Some(nano_usd),
+                        ..
+                    }) => CostSum {
+                        nano_usd: Some(*nano_usd),
+                        incomplete: false,
+                    },
+                    _ => CostSum::UNSTATED,
                 })
                 .fold(CostSum::default(), CostSum::plus),
             // The decision API states no cost for its model call.
@@ -358,7 +383,16 @@ impl ExecutableBreakdown {
         self.cost = self.cost.plus(execution.cost(binding));
         // The ledger has already accepted the sum over all nodes, so a part of it cannot overflow.
         let _ = merge_usage(&mut self.token_usage, execution.token_usage.as_ref());
+        if execution.lost_usage(binding) {
+            mark_usage_incomplete(&mut self.token_usage);
+        }
     }
+}
+
+/// Keeps the known tokens as a part of an unknown sum.
+pub(crate) fn mark_usage_incomplete(usage: &mut Option<TokenUsage>) {
+    // Only adding tokens can fail.
+    let _ = add_usage(usage, None);
 }
 
 fn busy_time(executions: &Executions) -> Option<u64> {

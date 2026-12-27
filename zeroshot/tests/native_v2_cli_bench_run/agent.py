@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""A fake Codex. It runs `agent.sh` of the fixture as the agent's work and keeps what it was given."""
+"""A fake Codex. It runs `agent.sh` of the fixture as the agent's work and keeps what it was given.
+
+`agent.sh` can replace the answer of its turn with JSON in `$RECORD/answer-$TURN`."""
 import json
 import os
 import pathlib
@@ -82,6 +84,9 @@ def main():
     if os.environ["ZEROSHOT_NODE_KIND"] == "verifier":
         done = "yes" if os.environ["ZEROSHOT_NODE_ITERATION"] == "3" else "no"
         response = {"output": None, "signals": {"done": done}, "diagnostic": None}
+    own_answer = RECORD / f"answer-{turn}"
+    if own_answer.exists():
+        response = json.loads(own_answer.read_text())
     message = json.dumps({"response": response})
     emit({"type": "item.completed", "item": {"type": "agent_message", "text": message}})
     emit({"type": "turn.completed", "usage": {"input_tokens": 100, "output_tokens": 7}})

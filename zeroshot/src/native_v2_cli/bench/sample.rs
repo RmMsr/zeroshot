@@ -13,7 +13,7 @@ use crate::execution::platform::{FileAccess, private_directory, private_file};
 
 #[path = "sample/measured.rs"]
 mod measured;
-pub(super) use measured::{Cost, Measured, Node, RunTime};
+pub(super) use measured::{Cost, Measured, Node, RunTime, total_usage};
 
 pub(super) const SCHEMA: &str = "zeroshot.benchmark-sample/v1";
 const FOLDER: &str = "benchmarks";

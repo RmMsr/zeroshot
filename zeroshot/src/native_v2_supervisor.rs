@@ -841,7 +841,7 @@ impl NativeV2Supervisor {
         self.runner.close_run(&self.run_id).await;
         self.cleanup_runtime(RunRuntimeExit::RuntimeLost).await?;
         on_stopped();
-        self.append_runtime_failure("runtime_failed", Vec::new())
+        self.append_runtime_failure("runtime_failed", Vec::new(), Accounting::Lost)
             .await
             .map(|_| ())
     }
@@ -996,6 +996,7 @@ fn receipt_matches_admission(admitted: &AdmittedRun, output: &Value) -> bool {
 }
 
 mod controller;
+use controller::Accounting;
 mod environment;
 mod failure;
 pub(crate) mod logging;
