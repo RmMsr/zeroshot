@@ -249,18 +249,22 @@ impl GhCliDeliveryAuthority {
     ) -> Result<SourceReviewReceipt, SourceDeliveryError> {
         let body = pull_request_body(request)?;
         let path = repository_path(&request.target.repository, &["pulls"])?;
+        let mut fields = json!({
+            "title": request.title,
+            "body": body,
+            "head": request.head_branch,
+            "base": request.target.target_branch,
+        });
+        if request.draft {
+            fields["draft"] = Value::Bool(true);
+        }
         let value = self
             .rest(
                 Request::Rest {
                     method: Method::POST,
                     path: &path,
                     query: &[],
-                    body: Some(&json!({
-                        "title": request.title,
-                        "body": body,
-                        "head": request.head_branch,
-                        "base": request.target.target_branch,
-                    })),
+                    body: Some(&fields),
                 },
                 credential,
             )
@@ -275,6 +279,10 @@ impl GhCliDeliveryAuthority {
             return Err(SourceDeliveryError::Rejected.with_context(
                 "GitHub create PR: returned title or body differs from the requested metadata",
             ));
+        }
+        if request.draft && !review.draft {
+            return Err(SourceDeliveryError::Rejected
+                .with_context("GitHub create PR: the created PR is not the requested draft"));
         }
         review_receipt(review, request)
     }
@@ -828,6 +836,7 @@ pub(super) fn test_review_request() -> SourceReviewRequest {
         .expect("valid test delivery target"),
         head_branch: "zeroshot/v2-run".to_owned(),
         head_revision: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
+        draft: false,
         title: "fix: repair checkout".to_owned(),
         description: "Repair the checkout flow.".to_owned(),
         source_issue: None,

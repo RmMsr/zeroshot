@@ -7,6 +7,8 @@ pub(super) struct PullRequestWire {
     number: u64,
     pub(super) title: Option<String>,
     pub(super) body: Option<String>,
+    #[serde(default)]
+    pub(super) draft: bool,
     base: ReviewBranchWire,
     head: ReviewBranchWire,
 }

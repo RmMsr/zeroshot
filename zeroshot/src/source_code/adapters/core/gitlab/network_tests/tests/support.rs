@@ -224,6 +224,7 @@ impl TlsFixture {
                 local_environment,
                 forge_network,
                 required_capabilities: &[SourceCapability::PullRequest, SourceCapability::Merge],
+                named_refs_only: false,
                 operator_diagnostics: None,
             },
             None,

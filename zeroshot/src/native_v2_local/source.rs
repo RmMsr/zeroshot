@@ -37,6 +37,21 @@ pub(super) fn resolved_git_source(
         upstream.as_ref().map(|value| value.0.as_str()),
     )?;
     let branch = upstream.map_or(branch, |value| value.1);
+    let revision =
+        SourceRevisionId::new(revision).map_err(|_| LocalCompositionError::ResolvedSource)?;
+    let mut source = remote_source(remote, &branch, revision)?;
+    if let Some(remote) = &mut source.remote {
+        remote.connection = connection;
+    }
+    Ok(source)
+}
+
+/// A branch and revision of `remote`, independent of what is checked out.
+pub(crate) fn remote_source(
+    remote: GitRemoteUrl,
+    branch: &str,
+    revision: SourceRevisionId,
+) -> Result<ResolvedSource, LocalCompositionError> {
     let forge = crate::source_code_provider::adapters::core::forge_identity(&remote)
         .map_err(|_| LocalCompositionError::RepositoryIdentity)?;
     let repository = forge.as_ref().map_or_else(
@@ -47,12 +62,11 @@ pub(super) fn resolved_git_source(
         comparison: None,
         repository,
         branch: SourceBranchId::new(branch).map_err(|_| LocalCompositionError::ResolvedSource)?,
-        revision: SourceRevisionId::new(revision)
-            .map_err(|_| LocalCompositionError::ResolvedSource)?,
+        revision,
         remote: Some(ResolvedGitRemote {
             url: remote,
             forge,
-            connection,
+            connection: None,
         }),
     })
 }

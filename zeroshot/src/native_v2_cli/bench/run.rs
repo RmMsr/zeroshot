@@ -12,6 +12,8 @@ use openengine_cluster_protocol::{
 use serde_json::json;
 
 use super::checkout::{Checkout, ResultRequest};
+use super::conditions::Conditions;
+use super::delivery::{CollectedResult, Delivery, DeliveryLevel, Destination, DestinationRequest};
 use super::sample::{self, Outcome, Role, Sample, SampleFolder, SampledScenario};
 use super::scenario::{self, LoadError};
 use super::{SCENARIO_FOLDER, git};
@@ -31,7 +33,7 @@ use crate::native_v2_local::{
 use crate::v2_run_ledger::RunLedgerError;
 
 /// Parent of all result branches: `zeroshot-bench/SCENARIO/SAMPLE-ID`.
-const BRANCH_ROOT: &str = "zeroshot-bench";
+pub(super) const BRANCH_ROOT: &str = "zeroshot-bench";
 const STOP_ATTEMPTS: usize = 3;
 const STOP_RETRY_DELAY: Duration = Duration::from_secs(2);
 /// The reason that the engine records for a force-stopped run.
@@ -52,6 +54,15 @@ pub struct BenchRunArgs {
     /// First run the scenario once without measuring it, for example to fill caches.
     #[arg(long)]
     pub warmup: bool,
+    /// Push the result branch to your remote after the measured run. The branch leaves this
+    /// machine, with all history of the start commit that the remote does not have yet.
+    #[arg(long)]
+    pub push: bool,
+    /// Push the result branch and open a draft pull request marked as a benchmark. Also pushes the
+    /// start commit as zeroshot-bench/SCENARIO/base, the base branch of the pull request. Includes
+    /// --push. Needs a supported forge and your login for it.
+    #[arg(long)]
+    pub allow_pr: bool,
 }
 
 fn parse_experiment(value: &str) -> Result<String, String> {
@@ -69,6 +80,14 @@ fn parse_tag(value: &str) -> Result<(String, String), String> {
 }
 
 impl BenchRunArgs {
+    fn delivery_level(&self) -> DeliveryLevel {
+        match (self.push, self.allow_pr) {
+            (_, true) => DeliveryLevel::PullRequest,
+            (true, false) => DeliveryLevel::Pushed,
+            (false, false) => DeliveryLevel::Local,
+        }
+    }
+
     fn unique_tags(&self) -> Result<BTreeMap<String, String>, NativeV2CliError> {
         let mut tags = BTreeMap::new();
         for (key, value) in &self.tags {
@@ -114,7 +133,14 @@ impl<'a> Interrupt<'a> {
     }
 
     fn check(&self) -> Result<(), NativeV2CliError> {
-        self.signal.as_ref().map(drop).ok_or_else(interrupted)
+        if self.received() {
+            return Err(interrupted());
+        }
+        Ok(())
+    }
+
+    fn received(&self) -> bool {
+        self.signal.is_none()
     }
 }
 
@@ -131,6 +157,8 @@ struct Benchmark {
     checkouts: PathBuf,
     scenario: SampledScenario,
     request: PreparedRunRequest,
+    /// Null when the result stays on this machine.
+    destination: Option<Destination>,
 }
 
 /// Creates the large future in a frame of its own. In the dispatcher it would take native stack from
@@ -161,8 +189,10 @@ where
     W: Write,
 {
     let tags = arguments.unique_tags()?;
+    let conditions = Conditions::planned(arguments.delivery_level());
+    let fingerprint = conditions.fingerprint()?;
     let mut interrupt = Interrupt::new(signal);
-    let benchmark = interrupt.or(prepare(&arguments.scenario, context)).await?;
+    let benchmark = interrupt.or(prepare(&arguments, context)).await?;
     if arguments.warmup {
         eprintln!("zeroshot: warm-up run, not measured");
         benchmark.warm_up(context.backend, &mut interrupt).await?;
@@ -181,6 +211,8 @@ where
         },
         experiment: arguments.experiment,
         tags,
+        conditions,
+        fingerprint,
         outcome: run.end.outcome.clone(),
         wall_time_ms: u64::try_from(run.wall_time.as_millis()).unwrap_or(u64::MAX),
         token_usage: run.end.token_usage.clone(),
@@ -188,15 +220,18 @@ where
         run_id: run.run_id.clone(),
         branch: None,
         head_commit: None,
+        delivery: Delivery::default(),
     };
-    benchmark.conclude(run, sample, output).await?;
+    let measured = MeasuredRun { run, sample };
+    benchmark.conclude(measured, &mut interrupt, output).await?;
     Ok(CliOutcome::Finished)
 }
 
 async fn prepare<B: NativeV2CliBackend>(
-    name: &str,
+    arguments: &BenchRunArgs,
     context: &CliExecutionContext<'_, B>,
 ) -> Result<Benchmark, NativeV2CliError> {
+    let name = &arguments.scenario;
     let directory = super::current_directory()?;
     let root = git::checkout_root(&directory).await?;
     let path = root.join(SCENARIO_FOLDER).join(format!("{name}.json"));
@@ -231,6 +266,15 @@ async fn prepare<B: NativeV2CliBackend>(
     let environment = capture_local_native_environment(&directory).map_err(unusable)?;
     check_lane_executables(&request.intent.runtime, &environment, &root).map_err(unusable)?;
     identify_source(&mut request, &root, &scenario.start_commit)?;
+    let destination = Destination::prepare(DestinationRequest {
+        level: arguments.delivery_level(),
+        root: &root,
+        state_root: &state_root,
+        scenario: name,
+        start: &scenario.start_commit,
+        environment: &environment,
+    })
+    .await?;
     Ok(Benchmark {
         root,
         state_root,
@@ -241,6 +285,7 @@ async fn prepare<B: NativeV2CliBackend>(
             start_commit: scenario.start_commit,
         },
         request,
+        destination,
     })
 }
 
@@ -288,6 +333,11 @@ struct EndedRun {
     started_at: UnixTimestampMillis,
     wall_time: Duration,
     end: End,
+}
+
+struct MeasuredRun {
+    run: EndedRun,
+    sample: Sample,
 }
 
 struct End {
@@ -408,14 +458,15 @@ impl Benchmark {
         }
     }
 
-    /// Collects the result, stores the sample and prints it. The checkout stays when the result
-    /// could not be collected completely, or when the run may still write to it.
+    /// Collects the result, delivers it, stores the sample and prints it. The checkout stays when the
+    /// result could not be collected completely, or when the run may still write to it.
     async fn conclude(
         &self,
-        run: EndedRun,
-        mut sample: Sample,
+        measured: MeasuredRun,
+        interrupt: &mut Interrupt<'_>,
         output: &mut impl Write,
     ) -> Result<(), NativeV2CliError> {
+        let MeasuredRun { run, mut sample } = measured;
         let kept = |problem: String| {
             NativeV2CliError::Local(format!(
                 "{problem}; the checkout with the files of run {} stays at {}",
@@ -425,35 +476,20 @@ impl Benchmark {
         };
         let folder = SampleFolder::create(&self.state_root, &sample.scenario.name, &sample.id)
             .map_err(|error| kept(error.to_string()))?;
-        let collected = if run.end.stopped {
-            let branch = format!("{BRANCH_ROOT}/{}/{}", sample.scenario.name, sample.id);
-            let message = format!(
-                "Benchmark {} sample {}\n\nFinal files of run {}.",
-                sample.scenario.name,
-                sample.id,
-                run.run_id.as_str()
-            );
-            let request = ResultRequest {
-                repository: &self.root,
-                start: &self.scenario.start_commit,
-                branch: &branch,
-                message: &message,
-                patch: &folder.patch(),
-            };
-            run.checkout
-                .collect(request)
-                .await
-                .map(|head| (branch.clone(), head))
-                .map_err(|error| error.to_string())
-        } else {
-            Err(format!(
-                "could not confirm that the run has stopped; stop it with `zeroshot force-stop {}`",
-                run.run_id.as_str()
-            ))
-        };
+        let collected = self.collect(&run, &sample, &folder.patch()).await;
+        let mut delivered = Ok(());
         if let Ok((branch, head)) = &collected {
             sample.branch = Some(branch.clone());
             sample.head_commit = Some(head.clone());
+            let result = CollectedResult {
+                sample: &sample.id,
+                branch,
+                head,
+                run: &run.run_id,
+                outcome: &sample.outcome,
+            };
+            delivered = self.deliver(&result, interrupt, &mut sample.delivery).await;
+            sample.wall_time_ms = sample.wall_time_ms.saturating_add(sample.delivery.time_ms);
         }
         folder
             .store(&sample)
@@ -467,12 +503,82 @@ impl Benchmark {
         )?;
         writeln!(output)?;
         output.flush()?;
-        collected.map(drop).map_err(|problem| {
+        let (branch, _) = collected.map_err(|problem| {
             kept(format!(
                 "stored sample {} without its result: {problem}",
                 sample.id
             ))
+        })?;
+        delivered.map_err(|problem| {
+            NativeV2CliError::Local(format!(
+                "stored sample {} and its local branch {branch}, but the delivery is incomplete: \
+                 {problem}",
+                sample.id
+            ))
         })
+    }
+
+    /// Answers with the new local branch and its commit.
+    async fn collect(
+        &self,
+        run: &EndedRun,
+        sample: &Sample,
+        patch: &Path,
+    ) -> Result<(String, SourceRevisionId), String> {
+        let id = run.run_id.as_str();
+        if !run.end.stopped {
+            return Err(format!(
+                "could not confirm that the run has stopped; stop it with `zeroshot force-stop {id}`"
+            ));
+        }
+        let scenario = &sample.scenario.name;
+        let branch = format!("{BRANCH_ROOT}/{scenario}/{}", sample.id);
+        let message = format!(
+            "Benchmark {scenario} sample {}\n\nFinal files of run {id}.",
+            sample.id
+        );
+        let request = ResultRequest {
+            repository: &self.root,
+            start: &self.scenario.start_commit,
+            branch: &branch,
+            message: &message,
+            patch,
+        };
+        match run.checkout.collect(request).await {
+            Ok(head) => Ok((branch, head)),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    /// Delivers the result as requested. `delivery` holds what was confirmed, also after an error.
+    /// Someone who interrupted the run gets its sample at once, and that is no failure.
+    async fn deliver(
+        &self,
+        result: &CollectedResult<'_>,
+        interrupt: &mut Interrupt<'_>,
+        delivery: &mut Delivery,
+    ) -> Result<(), String> {
+        let Some(destination) = &self.destination else {
+            return Ok(());
+        };
+        let branch = result.branch;
+        if interrupt.received() {
+            eprintln!(
+                "zeroshot: the run was interrupted, so its result stays on the local branch \
+                 {branch}. {}",
+                destination.push_hint(branch)
+            );
+            return Ok(());
+        }
+        eprintln!("zeroshot: delivering {branch}");
+        let clock = Instant::now();
+        let delivered = tokio::select! {
+            biased;
+            () = interrupt.wait() => Err(destination.interrupted(branch)),
+            delivered = destination.deliver(result, delivery) => delivered,
+        };
+        delivery.time_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        delivered
     }
 }
 

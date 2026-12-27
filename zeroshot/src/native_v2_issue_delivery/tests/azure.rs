@@ -281,6 +281,7 @@ async fn live_azure_boards_association() {
         target,
         head_branch: String::new(),
         head_revision: String::new(),
+        draft: false,
         title: String::new(),
         description: String::new(),
         source_issue: None,

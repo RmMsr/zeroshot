@@ -83,6 +83,8 @@ fn bench_run_takes_a_scenario_and_optional_labels() {
             experiment: None,
             tags: Vec::new(),
             warmup: false,
+            push: false,
+            allow_pr: false,
         }
     );
     let arguments = [
@@ -105,8 +107,23 @@ fn bench_run_takes_a_scenario_and_optional_labels() {
                 ("empty".to_owned(), String::new()),
             ],
             warmup: true,
+            push: false,
+            allow_pr: false,
         }
     );
+}
+
+#[test]
+fn bench_run_delivers_only_on_request() {
+    for (options, push, allow_pr) in [
+        (&["--push"][..], true, false),
+        (&["--allow-pr"], false, true),
+        (&["--push", "--allow-pr"], true, true),
+    ] {
+        let arguments = [&["fix"], options].concat();
+        let run = bench_run(&arguments).assert_value();
+        assert_eq!((run.push, run.allow_pr), (push, allow_pr), "{options:?}");
+    }
 }
 
 #[test]
@@ -118,7 +135,6 @@ fn bench_run_rejects_malformed_names_and_labels() {
         (&["fix", "--experiment", "two\nlines"], "--experiment"),
         (&["fix", "--tag", "key"], "--tag"),
         (&["fix", "--tag", "=value"], "--tag"),
-        (&["fix", "--push"], "--push"),
     ] {
         let error = bench_run(arguments).assert_error();
         assert!(error.contains(option), "{arguments:?}: {error}");

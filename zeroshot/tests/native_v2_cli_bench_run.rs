@@ -6,6 +6,8 @@ use std::path::Path;
 use openengine_cluster_testkit::assertions::AssertValue;
 use serde_json::{Value, json};
 
+#[path = "native_v2_cli_bench_run/delivery.rs"]
+mod delivery;
 #[path = "native_v2_cli_bench_run/fixture.rs"]
 mod fixture;
 #[path = "native_v2_cli_bench_run/isolation.rs"]
@@ -113,6 +115,8 @@ fn a_succeeded_run_leaves_a_sample_a_branch_and_nothing_else() {
             "startedAt": started,
             "role": "baseline",
             "tags": {},
+            "conditions": {"delivery": "local"},
+            "fingerprint": stored.text("fingerprint"),
             "outcome": {"status": "succeeded"},
             "wallTimeMs": wall_time,
             "tokenUsage": stored.sample["tokenUsage"],
@@ -120,8 +124,10 @@ fn a_succeeded_run_leaves_a_sample_a_branch_and_nothing_else() {
             "runId": stored.text("runId"),
             "branch": branch,
             "headCommit": head,
+            "delivery": {"remoteBranch": null, "pullRequest": null, "timeMs": 0},
         })
     );
+    assert_eq!(stored.text("fingerprint").len(), 64);
     assert_eq!(stored.sample["tokenUsage"]["inputTokens"], 100);
     assert_eq!(stored.sample["tokenUsage"]["outputTokens"], 7);
     assert_eq!(files(&fixture, &head), ["added.txt", "seed.txt"]);

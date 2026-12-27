@@ -214,6 +214,7 @@ fn probe(outage: Outage) -> (Arc<SyncProbe>, Arc<OutageAuthority>, Arc<TimedRefr
         target: DeliveryTarget::new("acme/project", "main", "a".repeat(40)).assert_value(),
         head_branch: "zeroshot/outage".to_owned(),
         head_revision: "b".repeat(40),
+        draft: false,
         title: "delivery".to_owned(),
         description: "test".to_owned(),
         source_issue: None,

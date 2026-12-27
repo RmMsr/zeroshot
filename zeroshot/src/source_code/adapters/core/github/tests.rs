@@ -7,6 +7,9 @@ use super::observation::test_support::{authority, shell_literal, write_executabl
 use super::merge_policy::MergeMethod;
 use crate::native_v2_delivery::SourceChecks;
 
+#[cfg(unix)]
+#[path = "draft_tests.rs"]
+mod draft_tests;
 #[path = "refusal_tests.rs"]
 mod refusal_tests;
 

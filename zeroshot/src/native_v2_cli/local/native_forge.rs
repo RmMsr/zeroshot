@@ -256,7 +256,7 @@ fn native_values(
         .map_err(|error| local_message(error.to_string()))
 }
 
-pub(super) async fn token_for(
+pub(crate) async fn token_for(
     forge: &SourceForgeIdentity,
     context: NativeContext<'_>,
 ) -> Result<String, NativeV2CliError> {

@@ -72,6 +72,8 @@ pub(crate) struct SourceDeliveryFactoryRequest<'a> {
     /// Host-owned forge HTTP proxy and CA settings, used only without a caller environment.
     pub forge_network: BTreeMap<String, String>,
     pub required_capabilities: &'a [SourceCapability],
+    /// See [`GitTransport::with_named_refs_only`].
+    pub named_refs_only: bool,
     pub operator_diagnostics: Option<(
         openengine_cluster_protocol::RunId,
         Arc<OperatorDiagnosticStore>,
@@ -374,7 +376,8 @@ pub(crate) fn delivery_authority(
     )
     .with_commit_identity(commit_identity.cloned())
     .with_commit_co_author(commit_co_author.cloned())
-    .with_forge_network(&request.forge_network);
+    .with_forge_network(&request.forge_network)
+    .with_named_refs_only(request.named_refs_only);
     if let Some((run_id, store)) = &request.operator_diagnostics {
         transport = transport.with_operator_diagnostics(run_id.clone(), store.clone());
     }

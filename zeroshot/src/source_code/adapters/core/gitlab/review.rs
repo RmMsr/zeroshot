@@ -6,6 +6,10 @@ use crate::source_code_provider::adapters::review_body;
 use super::*;
 use wire::{Discussion, MergeRequest, Project};
 
+const MAX_TITLE_CHARS: usize = 255;
+/// GitLab has no draft field for writes; this prefix of the title makes the draft.
+const DRAFT_PREFIX: &str = "Draft: ";
+
 fn effect_key(repository: &str, branch: &str) -> String {
     format!("{repository}\0{branch}")
 }
@@ -191,6 +195,10 @@ fn require_consistent_ref(
 }
 
 pub(super) fn normalized_title(title: &str) -> (String, bool) {
+    bounded_title(title, MAX_TITLE_CHARS)
+}
+
+fn bounded_title(title: &str, limit: usize) -> (String, bool) {
     let mut title = title.trim();
     while let Some(prefix) = ["Draft:", "[Draft]", "(Draft)"].into_iter().find(|prefix| {
         title
@@ -204,10 +212,10 @@ pub(super) fn normalized_title(title: &str) -> (String, bool) {
     } else {
         title
     };
-    let shortened = title.chars().count() > 255;
+    let shortened = title.chars().count() > limit;
     let title: String = title
         .chars()
-        .take(255)
+        .take(limit)
         .collect::<String>()
         .trim_end()
         .to_owned();
@@ -217,7 +225,12 @@ pub(super) fn normalized_title(title: &str) -> (String, bool) {
 fn normalized_request(
     request: &SourceReviewRequest,
 ) -> Result<SourceReviewRequest, SourceDeliveryError> {
-    let (title, shortened) = normalized_title(&request.title);
+    let limit = if request.draft {
+        MAX_TITLE_CHARS - DRAFT_PREFIX.len()
+    } else {
+        MAX_TITLE_CHARS
+    };
+    let (title, shortened) = bounded_title(&request.title, limit);
     let mut description = super::comment::normalize_body(&request.description);
     if shortened {
         // Rebuild this section from authored input on every delivery, never from the stored MR.
@@ -276,13 +289,18 @@ async fn create(
             credential,
         ));
     }
+    let title = if request.draft {
+        format!("{DRAFT_PREFIX}{}", request.title)
+    } else {
+        request.title.clone()
+    };
     let key = effect_key(&request.target.repository, &request.head_branch);
     begin_creation(authority, &key)?;
     let created = authority.api.json::<MergeRequest>(ApiRequest::write(&[
         "projects", &request.target.repository, "merge_requests",
     ], Method::POST, json!({
         "source_branch":request.head_branch, "target_branch":request.target.target_branch,
-        "title":request.title, "description":description,
+        "title":title, "description":description,
     })), credential).await;
     let result = match created {
         Ok(value) => Ok(value),
@@ -290,7 +308,16 @@ async fn create(
     };
     let value = result?;
     let receipt = value.receipt(request, project_id, credential)?;
-    require_metadata(&value, &request.title, description, credential)?;
+    require_metadata(&value, &title, description, credential)?;
+    if request.draft && !value.draft {
+        return Err(super::api::identity_error(
+            format!(
+                "GitLab did not create merge request !{} as the requested draft",
+                value.iid
+            ),
+            credential,
+        ));
+    }
     authority
         .effects
         .lock()

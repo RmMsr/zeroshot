@@ -38,6 +38,7 @@ mod forge;
 mod source;
 pub(crate) use forge::{check_forge_access, check_restored_forge_access};
 use source::resolved_git_source;
+pub(crate) use source::remote_source;
 pub(crate) use source::validate_remote_base_branch;
 pub(crate) use source::verified_detached_branch;
 mod workspace;
@@ -598,6 +599,7 @@ fn build_local_candidate_config(
                 local_environment: Some(native_environment.clone()),
                 forge_network: Default::default(),
                 required_capabilities: &required_capabilities,
+                named_refs_only: false,
                 operator_diagnostics: None,
             },
             git_credentials,
@@ -799,7 +801,7 @@ pub(crate) async fn check_lane_versions(
 }
 
 /// Pin the executable from the caller's search path before the controller clears its environment.
-fn local_delivery_git(
+pub(crate) fn local_delivery_git(
     native_environment: &BTreeMap<String, String>,
     working_directory: &Path,
 ) -> Result<PathBuf, LocalCompositionError> {

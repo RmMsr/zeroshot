@@ -181,6 +181,7 @@ fn gitlab_sync(
         target: DeliveryTarget::new("group/sub/project", "main", "a".repeat(40)).assert_value(),
         head_branch: "zeroshot/test".to_owned(),
         head_revision: "b".repeat(40),
+        draft: false,
         title: "Delivery".to_owned(),
         description: "Preserve behavior.".to_owned(),
         source_issue: None,

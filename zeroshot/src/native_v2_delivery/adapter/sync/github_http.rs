@@ -80,6 +80,7 @@ async fn sync_after_broken_reply(fault: Fault) -> Vec<Method> {
         target: target.clone(),
         head_branch: "zeroshot/test".into(),
         head_revision: HEAD.into(),
+        draft: false,
         title: "fix: confirm delivered metadata".into(),
         description: "Review this change.".into(),
         source_issue: None,

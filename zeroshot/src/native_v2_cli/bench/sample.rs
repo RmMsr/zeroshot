@@ -8,6 +8,8 @@ use openengine_cluster_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::super::NativeV2CliError;
+use super::conditions::Conditions;
+use super::delivery::Delivery;
 use super::super::support::{CommitPaths, cleanup_temporary, invalid, write_and_commit};
 use crate::execution::platform::{FileAccess, private_directory, private_file};
 
@@ -28,16 +30,22 @@ pub(super) struct Sample {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) experiment: Option<String>,
     pub(super) tags: BTreeMap<String, String>,
+    pub(super) conditions: Conditions,
+    /// See [`Conditions::fingerprint`].
+    pub(super) fingerprint: Sha256Digest,
     pub(super) outcome: Outcome,
+    /// From the submission of the run to its observed end, plus the time of the delivery.
     pub(super) wall_time_ms: u64,
     /// Null when the run reported no usage, which differs from zero tokens.
     pub(super) token_usage: Option<TokenUsage>,
     /// Loop rounds after the first one, over all loops and visits. Null when unknown.
     pub(super) retries: Option<u64>,
     pub(super) run_id: RunId,
-    /// Null together with `head_commit` when the result could not be collected.
+    /// The local branch. Null together with `head_commit` when the result could not be collected.
     pub(super) branch: Option<String>,
     pub(super) head_commit: Option<SourceRevisionId>,
+    /// What came of the requested level, which is one of the conditions.
+    pub(super) delivery: Delivery,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
