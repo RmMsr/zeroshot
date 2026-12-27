@@ -287,7 +287,6 @@ async fn exact_checkout_and_captured_candidate_push_use_git_alone() {
     assert_eq!(git(&repository.workspace, &["rev-parse", "HEAD"]), later);
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_push_check_asks_the_receiving_side_and_changes_nothing() {
     let repository = Repository::new();
@@ -317,6 +316,7 @@ async fn a_push_check_asks_the_receiving_side_and_changes_nothing() {
     assert_eq!(refs(), before);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn an_accepted_push_with_a_lost_response_is_confirmed_through_git() {
     let repository = Repository::new();
