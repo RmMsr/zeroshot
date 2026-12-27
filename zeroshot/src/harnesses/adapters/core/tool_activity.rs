@@ -1,7 +1,9 @@
 //! Bounded text records for native tool activity; this is not a public event schema.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use serde_json::Value;
+use tokio::time::Instant;
 
 use crate::native_v2_capsule::provider_process::{ProviderEmission, text::ProviderText};
 use crate::native_v2_runner::LiveOutputStream;
@@ -19,14 +21,49 @@ pub(crate) struct ToolIdentity {
 #[derive(Default)]
 pub(crate) struct ToolActivity {
     seen: BTreeMap<String, (String, bool, bool)>,
+    clock: ToolClock,
 }
 
 impl ToolActivity {
+    /// Records the start or the completion of a call as the harness reports it. Returns `None` for
+    /// a repeated report.
     pub(crate) fn record(
         &mut self,
-        mut identity: ToolIdentity,
+        identity: ToolIdentity,
         completed: bool,
     ) -> Option<ToolIdentity> {
+        let identity = self.observe(identity, completed)?;
+        self.clock.record(identity.id.as_deref(), completed);
+        Some(identity)
+    }
+
+    /// Records the call behind a completion. Without an earlier start its time is unknown, not zero.
+    pub(crate) fn record_call_of_completion(
+        &mut self,
+        identity: ToolIdentity,
+    ) -> Option<ToolIdentity> {
+        let identity = self.observe(identity, false)?;
+        self.clock.untimed = true;
+        Some(identity)
+    }
+
+    /// Lets the harness use the IDs of completed calls again. Time and running calls are kept.
+    pub(crate) fn forget_ids(&mut self) {
+        self.seen.clear();
+    }
+
+    /// The harness wrote a record that could not be read, possibly a start or a completion.
+    pub(crate) fn lose_record(&mut self) {
+        self.clock.untimed = true;
+    }
+
+    /// Time up to `ended` in which at least one call ran. Parallel and nested calls count once and
+    /// a call that is still open counts until `ended`. `None` if any call could not be timed.
+    pub(crate) fn time(&self, ended: Instant) -> Option<Duration> {
+        self.clock.time(ended)
+    }
+
+    fn observe(&mut self, mut identity: ToolIdentity, completed: bool) -> Option<ToolIdentity> {
         if let Some(id) = &identity.id {
             let (name, call_seen, completion_seen) = self
                 .seen
@@ -48,6 +85,45 @@ impl ToolActivity {
             *seen = true;
         }
         Some(identity)
+    }
+}
+
+/// Measures the union of the intervals in which tool calls run.
+#[derive(Default)]
+struct ToolClock {
+    open: BTreeSet<String>,
+    /// Start of the current interval, while any call is open.
+    since: Option<Instant>,
+    elapsed: Duration,
+    untimed: bool,
+}
+
+impl ToolClock {
+    fn record(&mut self, id: Option<&str>, completed: bool) {
+        let now = Instant::now();
+        let timed = match id {
+            Some(id) if completed => self.open.remove(id),
+            Some(id) => self.open.insert(id.to_owned()),
+            None => false,
+        };
+        self.untimed |= !timed;
+        if self.open.is_empty() {
+            self.elapsed = self.elapsed_until(now);
+            self.since = None;
+        } else {
+            self.since.get_or_insert(now);
+        }
+    }
+
+    fn time(&self, ended: Instant) -> Option<Duration> {
+        (!self.untimed).then(|| self.elapsed_until(ended))
+    }
+
+    fn elapsed_until(&self, now: Instant) -> Duration {
+        let running = self
+            .since
+            .map_or(Duration::ZERO, |since| now.saturating_duration_since(since));
+        self.elapsed.saturating_add(running)
     }
 }
 
@@ -186,3 +262,5 @@ fn excerpt(text: &str, limit: usize) -> String {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod timing_tests;

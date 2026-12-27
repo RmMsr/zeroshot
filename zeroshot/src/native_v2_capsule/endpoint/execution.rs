@@ -45,6 +45,9 @@ struct LocalOutputContext<'a> {
 #[derive(Default)]
 pub(super) struct TerminalMetadata {
     known_usage: Option<TokenUsageDelta>,
+    /// Kept one by one: a sum could not tell which of its parts are unknown.
+    measurements: Vec<Option<InvocationMeasurement>>,
+    measurement_lost: bool,
     delivery_state: Option<crate::native_v2_contract::DeliveryCheckpoint>,
     errors: Vec<CapsuleNodeEvent>,
     incomplete: bool,
@@ -70,6 +73,14 @@ impl TerminalMetadata {
                 return;
             }
             CapsuleNodeEvent::TokenUsage { usage } => usage,
+            CapsuleNodeEvent::InvocationMeasured { measurement } => {
+                if self.measurements.len() < crate::native_v2_runner::DURABLE_OUTPUT_CAPACITY {
+                    self.measurements.push(measurement);
+                } else {
+                    self.measurement_lost = true;
+                }
+                return;
+            }
             event @ CapsuleNodeEvent::Output {
                 output:
                     CapsuleOutput {
@@ -123,7 +134,7 @@ impl TerminalMetadata {
         completion: Result<NodeCompletion, NodeRunnerError>,
     ) -> Vec<CapsuleNodeEvent> {
         let mut events = self.errors;
-        events.reserve(5);
+        events.reserve(6 + self.measurements.len());
         if let Some(state) = self.delivery_state {
             events.push(CapsuleNodeEvent::DeliveryState { state });
         }
@@ -133,6 +144,12 @@ impl TerminalMetadata {
         if self.incomplete {
             events.push(CapsuleNodeEvent::TokenUsage { usage: None });
         }
+        events.extend(
+            self.measurements
+                .into_iter()
+                .chain(self.measurement_lost.then_some(None))
+                .map(|measurement| CapsuleNodeEvent::InvocationMeasured { measurement }),
+        );
         if self.diagnostics_incomplete {
             events.push(CapsuleNodeEvent::Output {
                 output: LiveOutput::diagnostic(
@@ -267,6 +284,9 @@ async fn apply_local_output(
         },
         DurableNodeEvent::DeliveryState(state) => CapsuleNodeEvent::DeliveryState { state },
         DurableNodeEvent::TokenUsage(usage) => CapsuleNodeEvent::TokenUsage { usage },
+        DurableNodeEvent::InvocationMeasured(measurement) => {
+            CapsuleNodeEvent::InvocationMeasured { measurement }
+        }
     };
     if *context.consumer_gone {
         return;

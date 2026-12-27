@@ -94,6 +94,9 @@ fn a_push_sends_the_result_branch_and_nothing_else() {
     let wall_time = stored.sample["wallTimeMs"].as_u64().assert_value();
     let delivery = stored.sample["delivery"]["timeMs"].as_u64().assert_value();
     assert!(0 < delivery && delivery < wall_time, "{}", stored.sample);
+    let time = |field: &str| stored.sample["time"][field].as_u64().assert_value();
+    let run_time = time("totalMs") + time("outsideNodesMs");
+    assert_eq!(run_time + delivery, wall_time, "{}", stored.sample);
     assert_eq!(fixture.checkouts(), Vec::<PathBuf>::new());
 }
 

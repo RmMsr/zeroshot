@@ -21,11 +21,38 @@ fn document() -> Value {
         "wallTimeMs": 1078,
         "tokenUsage": null,
         "retries": null,
+        "loopIterations": null,
+        "executions": null,
+        "attemptRetries": null,
+        "time": null,
+        "nodes": null,
         "runId": "01a2af6c-1956-7d03-9e83-2ed49698a8c6",
         "branch": null,
         "headCommit": null,
         "delivery": {"remoteBranch": null, "pullRequest": null, "timeMs": 0},
     })
+}
+
+/// The same with a value in every field that a breakdown fills.
+fn broken_down() -> Value {
+    let mut document = document();
+    document["retries"] = json!(1);
+    document["loopIterations"] = json!(2);
+    document["executions"] = json!(2);
+    document["attemptRetries"] = json!(0);
+    document["time"] = json!({"totalMs": 900, "agentMs": null, "toolMs": null, "waitingMs": 20,
+        "outsideNodesMs": 178});
+    document["cost"] = json!({"usd": 0.0123, "complete": false});
+    document["nodes"] = json!([
+        {"kind": "loop", "node": "review", "loopIterations": 2, "retries": 1},
+        {"kind": "step", "node": "worker", "executions": 2, "attemptRetries": 0,
+         "time": {"totalMs": 900, "agentMs": null, "toolMs": null, "waitingMs": 20},
+         "tokenUsage": {"inputTokens": 5, "outputTokens": 1, "complete": true},
+         "cost": {"usd": 0.0123, "complete": false}},
+        {"kind": "verifier", "node": "check", "executions": 0, "attemptRetries": 0,
+         "time": {"totalMs": 0, "agentMs": 0, "toolMs": 0, "waitingMs": 0}, "tokenUsage": null},
+    ]);
+    document
 }
 
 #[test]
@@ -35,9 +62,50 @@ fn unknown_values_are_stored_as_null() {
 }
 
 #[test]
+fn a_broken_down_sample_reads_back_as_it_was_stored() {
+    let sample: Sample = serde_json::from_value(broken_down()).assert_value();
+    let stored = serde_json::to_value(&sample).assert_value();
+    let usage = &stored["nodes"][1]["tokenUsage"];
+    assert_eq!(usage["inputTokens"], 5, "{usage}");
+    let mut expected = broken_down();
+    expected["nodes"][1]["tokenUsage"] = usage.clone();
+    assert_eq!(stored, expected);
+}
+
+#[test]
+fn a_sample_from_before_the_breakdown_has_unknown_values() {
+    let mut old = document();
+    let fields = old.as_object_mut().assert_value();
+    for field in [
+        "loopIterations",
+        "executions",
+        "attemptRetries",
+        "time",
+        "nodes",
+    ] {
+        fields.remove(field).assert_value();
+    }
+    let sample: Sample = serde_json::from_value(old).assert_value();
+    assert_eq!(serde_json::to_value(&sample).assert_value(), document());
+}
+
+#[test]
 fn unknown_fields_are_rejected_at_every_level() {
-    for place in ["", "/scenario", "/outcome", "/conditions", "/delivery"] {
-        let mut sample = document();
+    for place in [
+        "",
+        "/scenario",
+        "/outcome",
+        "/conditions",
+        "/delivery",
+        "/time",
+        "/cost",
+        "/nodes/0",
+        "/nodes/1",
+        "/nodes/1/time",
+        "/nodes/1/cost",
+        "/nodes/2",
+    ] {
+        let mut sample = broken_down();
         let object = sample.pointer_mut(place).assert_value();
         object["surprise"] = json!(1);
         let error = serde_json::from_value::<Sample>(sample)
@@ -90,4 +158,146 @@ fn a_record_replaces_nothing_and_leaves_no_temporary_file() {
     let stored = std::fs::read(folder.path().join(RECORD)).assert_value();
     let stored: Value = serde_json::from_slice(&stored).assert_value();
     assert_eq!(stored, document());
+}
+
+mod totals {
+    use openengine_cluster_protocol::TokenUsage;
+
+    use super::*;
+    use crate::full_v1_reducer::LoopRounds;
+    use crate::native_v2_observability::history::breakdown::{
+        CostSum, ExecutableBreakdown, NodeBreakdown, RunBreakdown, TimeSplit,
+    };
+
+    fn name(name: &str) -> openengine_cluster_protocol::NodeName {
+        openengine_cluster_protocol::NodeName::new(name).assert_value()
+    }
+
+    fn step(node: &str, time: [Option<u64>; 4], cost: CostSum) -> NodeBreakdown {
+        let [total_ms, agent_ms, tool_ms, waiting_ms] = time;
+        NodeBreakdown::Executable(ExecutableBreakdown {
+            node: name(node),
+            is_verifier: false,
+            executions: 2,
+            attempt_retries: 1,
+            time: TimeSplit {
+                total_ms,
+                agent_ms,
+                tool_ms,
+                waiting_ms,
+            },
+            token_usage: None,
+            cost,
+        })
+    }
+
+    fn review(rounds: Option<LoopRounds>) -> NodeBreakdown {
+        NodeBreakdown::Loop {
+            node: name("review"),
+            rounds,
+        }
+    }
+
+    fn stated(nano_usd: u64) -> CostSum {
+        CostSum {
+            nano_usd: Some(nano_usd),
+            incomplete: false,
+        }
+    }
+
+    fn measured(nodes: Vec<NodeBreakdown>, busy_ms: Option<u64>) -> Value {
+        let measured = Measured::new(Some(RunBreakdown { nodes, busy_ms }), 1_000);
+        json!({
+            "retries": measured.retries,
+            "loopIterations": measured.loop_iterations,
+            "executions": measured.executions,
+            "attemptRetries": measured.attempt_retries,
+            "time": measured.time,
+            "cost": measured.cost,
+        })
+    }
+
+    #[test]
+    fn totals_add_up_and_costs_stay_exact() {
+        let three_rounds = LoopRounds {
+            visits: 1,
+            rounds: 3,
+        };
+        let known = [Some(500), Some(300), Some(150), Some(50)];
+        let nodes = vec![
+            review(Some(three_rounds)),
+            step("left", known, stated(100_000_000)),
+            step("right", known, stated(200_000_000)),
+        ];
+        // The two steps ran side by side for a part of their time.
+        assert_eq!(
+            measured(nodes, Some(700)),
+            json!({
+                "retries": 2, "loopIterations": 3, "executions": 4, "attemptRetries": 2,
+                "time": {"totalMs": 1_000, "agentMs": 600, "toolMs": 300, "waitingMs": 100,
+                    "outsideNodesMs": 300},
+                "cost": {"usd": 0.3, "complete": true},
+            })
+        );
+    }
+
+    #[test]
+    fn a_value_unknown_for_one_node_is_unknown_for_the_run() {
+        let nodes = vec![
+            review(None),
+            step("known", [Some(5), Some(3), Some(1), Some(1)], stated(7)),
+            step(
+                "unknown",
+                [Some(5), None, None, Some(1)],
+                CostSum {
+                    nano_usd: None,
+                    incomplete: true,
+                },
+            ),
+        ];
+        assert_eq!(
+            measured(nodes, None),
+            json!({
+                "retries": null, "loopIterations": null, "executions": 4, "attemptRetries": 2,
+                "time": {"totalMs": 10, "agentMs": null, "toolMs": null, "waitingMs": 2,
+                    "outsideNodesMs": null},
+                "cost": {"usd": 0.000000007, "complete": false},
+            })
+        );
+        // Stopping a lost run can end its last execution after the measured wall time.
+        let late = measured(Vec::new(), Some(1_001));
+        assert_eq!(late["time"]["outsideNodesMs"], 0);
+        assert_eq!(late["cost"], Value::Null);
+        assert_eq!(Measured::new(None, 1_000), Measured::default());
+    }
+
+    fn usage(tokens: u64, complete: bool) -> Option<TokenUsage> {
+        let usage = json!({"inputTokens": tokens, "outputTokens": 1, "complete": complete});
+        Some(serde_json::from_value(usage).assert_value())
+    }
+
+    #[test]
+    fn the_total_usage_is_complete_only_if_that_of_every_node_is() {
+        let breakdown = |usages: [Option<TokenUsage>; 2]| RunBreakdown {
+            nodes: usages
+                .into_iter()
+                .map(|usage| {
+                    let mut node = step("node", [Some(0); 4], CostSum::default());
+                    if let NodeBreakdown::Executable(node) = &mut node {
+                        node.token_usage = usage;
+                    }
+                    node
+                })
+                .collect(),
+            busy_ms: Some(0),
+        };
+        let total = |reported, nodes| total_usage(reported, Some(&breakdown(nodes)));
+        let known = usage(5, true);
+        // A node without usage of its own takes nothing away from the total.
+        assert_eq!(total(known.clone(), [known.clone(), None]), known);
+        let lost = [known.clone(), usage(0, false)];
+        assert_eq!(total(known.clone(), lost.clone()), usage(5, false));
+        assert!(!total(None, lost).assert_value().complete);
+        assert_eq!(total_usage(known.clone(), None), known);
+    }
 }

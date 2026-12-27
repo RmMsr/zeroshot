@@ -187,6 +187,7 @@ async fn completed_turn_settles_with_usage_and_one_redacted_teardown_log() {
         drop(control);
         let mut diagnostics = Vec::new();
         let mut usages = Vec::new();
+        let mut measurements = Vec::new();
         while let Ok(event) = durable.recv().await {
             match event {
                 DurableNodeEvent::Output { output, .. }
@@ -195,9 +196,15 @@ async fn completed_turn_settles_with_usage_and_one_redacted_teardown_log() {
                     diagnostics.push(output.text)
                 }
                 DurableNodeEvent::TokenUsage(usage) => usages.push(usage),
+                DurableNodeEvent::InvocationMeasured(measurement) => measurements.push(measurement),
                 _ => {}
             }
         }
+        assert_eq!(measurements.len(), 1);
+        let measured = measurements[0].assert_value();
+        assert!(measured.duration_ms > 0);
+        // Codex reports every start of a tool call, and there was none.
+        assert_eq!((measured.tool_ms, measured.cost_nano_usd), (Some(0), None));
         assert_eq!(usages.len(), 1);
         let usage = usages[0].assert_value();
         assert_eq!(usage.input_tokens.get(), 17);
@@ -299,5 +306,9 @@ async fn cancellation_after_completed_turn_still_confirms_cleanup() {
             .get(),
         17
     );
+    assert!(matches!(
+        durable.recv().await,
+        Ok(DurableNodeEvent::InvocationMeasured(Some(_)))
+    ));
     assert!(durable.recv().await.is_err());
 }

@@ -6,7 +6,8 @@ description: 'Create benchmark scenarios from historic commits, run them locally
 
 A benchmark measures how a workflow solves a task that you can repeat. The task is a scenario: a
 start commit and a run input. Replaying a change your project already made is the typical one. Each
-measured run is stored as a sample with its outcome, duration, token usage and resulting change.
+measured run is stored as a sample with its outcome, resulting change and a breakdown of the time,
+tokens and cost of each node.
 
 Scenarios are JSON files in `.zeroshot/benchmarks/` at the root of the checkout. Creating and listing
 them needs Git, but no account, target or network access. Running one is a normal
@@ -248,29 +249,42 @@ benchmarks/SCENARIO/SAMPLE-ID/result.patch
 
 A folder without `sample.json` is not a sample. It is left over from an interrupted command.
 
-| Field         | Content                                                                                  |
-| ------------- | ---------------------------------------------------------------------------------------- |
-| `schema`      | Format version, `zeroshot.benchmark-sample/v1`                                           |
-| `id`          | Sample ID. IDs sort by creation time                                                     |
-| `scenario`    | The scenario's `name`, `startCommit` and `digest`                                        |
-| `startedAt`   | Start of the measured run in milliseconds since 1970                                     |
-| `role`        | `baseline` or `experiment`                                                               |
-| `experiment`  | Name of the experiment, only for that role                                               |
-| `tags`        | Labels given with `--tag`                                                                |
-| `conditions`  | Conditions of the measurement; `delivery` is `local`, `pushed` or `pull_request`         |
-| `fingerprint` | SHA-256 of `conditions`                                                                  |
-| `outcome`     | `status` is `succeeded` or `failed`. A failure has a `reason`                            |
-| `wallTimeMs`  | Time from submitting the run until its end was observed, plus `delivery.timeMs`          |
-| `tokenUsage`  | Tokens as [reported by the run](observe-and-control.md), or `null` when it reported none |
-| `retries`     | Repeated loop rounds, or `null` when they could not be determined                        |
-| `runId`       | The run, for `zeroshot status`, `zeroshot logs` and `zeroshot watch`                     |
-| `branch`      | Local branch with the result, or `null` when it could not be collected                   |
-| `headCommit`  | Commit of that branch, or `null`                                                         |
-| `delivery`    | What reached the remote: `remoteBranch`, `pullRequest` and `timeMs`                      |
+| Field            | Content                                                                                  |
+| ---------------- | ---------------------------------------------------------------------------------------- |
+| `schema`         | Format version, `zeroshot.benchmark-sample/v1`                                           |
+| `id`             | Sample ID. IDs sort by creation time                                                     |
+| `scenario`       | The scenario's `name`, `startCommit` and `digest`                                        |
+| `startedAt`      | Start of the measured run in milliseconds since 1970                                     |
+| `role`           | `baseline` or `experiment`                                                               |
+| `experiment`     | Name of the experiment, only for that role                                               |
+| `tags`           | Labels given with `--tag`                                                                |
+| `conditions`     | Conditions of the measurement; `delivery` is `local`, `pushed` or `pull_request`         |
+| `fingerprint`    | SHA-256 of `conditions`                                                                  |
+| `outcome`        | `status` is `succeeded` or `failed`. A failure has a `reason`                            |
+| `wallTimeMs`     | Time from submitting the run until its end was observed, plus `delivery.timeMs`          |
+| `tokenUsage`     | Tokens as [reported by the run](observe-and-control.md), or `null` when it reported none |
+| `retries`        | Loop rounds after the first                                                              |
+| `loopIterations` | All loop rounds                                                                          |
+| `executions`     | Started node executions                                                                  |
+| `attemptRetries` | Executions that repeat a failed attempt of a node                                        |
+| `time`           | [How the time of the run was spent](#time), in milliseconds                              |
+| `cost`           | [What the harnesses say the run cost](#cost), left out when none of them says            |
+| `nodes`          | [The same values for each node](#nodes) and loop of the graph                            |
+| `runId`          | The run, for `zeroshot status`, `zeroshot logs` and `zeroshot watch`                     |
+| `branch`         | Local branch with the result, or `null` when it could not be collected                   |
+| `headCommit`     | Commit of that branch, or `null`                                                         |
+| `delivery`       | What reached the remote: `remoteBranch`, `pullRequest` and `timeMs`                      |
 
 `retries` counts every round of a loop after its first, over all loops of the graph and each time a
-loop is entered. A review loop that passes in its third round has 2 retries. Repeated attempts of a
-single node are not counted.
+loop is entered. A review loop that passes in its third round has 3 `loopIterations` and 2 `retries`.
+When a verifier crashes and its `attempts` allow another try, that try counts in `attemptRetries` and
+not in `retries`.
+
+In these measurements `null` means unknown, not zero. Only `tokenUsage` is different: it is `null` when
+no usage was recorded, for a node that was never reached or for the whole sample. Scripts report zero
+tokens. When the usage of an execution was lost, for example because the run's controller died, or when
+a harness [does not report a part of its model work](#what-each-harness-reports), `complete` is `false`
+and the counts are only the known part.
 
 `digest` identifies the task. It is the SHA-256 of the scenario's `schema`, `repository`,
 `startCommit`, `referenceCommit` and `input`, written as compact JSON with sorted keys and `null` for
@@ -293,6 +307,110 @@ The reason of a failed outcome is the one that the run reports, with three addit
 - `controller_lost`: the run's controller process died, or it gave no answer for two minutes. The
   command then force-stops the run.
 - `stop_unconfirmed`: the command had to stop the run but could not confirm that it ended.
+
+### Nodes
+
+`nodes` lists every step, verifier and loop in graph order, also those that the run never reached.
+This excerpt is from a run whose review passed in the second round:
+
+```json
+{
+  "wallTimeMs": 905000,
+  "tokenUsage": { "inputTokens": 330000, "outputTokens": 24000, "complete": true },
+  "retries": 1,
+  "loopIterations": 2,
+  "executions": 4,
+  "attemptRetries": 0,
+  "time": {
+    "totalMs": 890000,
+    "agentMs": 657000,
+    "toolMs": 224000,
+    "waitingMs": 9000,
+    "outsideNodesMs": 15000
+  },
+  "cost": { "usd": 2.46, "complete": true },
+  "nodes": [
+    { "kind": "loop", "node": "review", "loopIterations": 2, "retries": 1 },
+    {
+      "kind": "step",
+      "node": "implement",
+      "executions": 2,
+      "attemptRetries": 0,
+      "time": { "totalMs": 600000, "agentMs": 410000, "toolMs": 184000, "waitingMs": 6000 },
+      "tokenUsage": { "inputTokens": 240000, "outputTokens": 18000, "complete": true },
+      "cost": { "usd": 1.84, "complete": true }
+    },
+    {
+      "kind": "verifier",
+      "node": "check",
+      "executions": 2,
+      "attemptRetries": 0,
+      "time": { "totalMs": 290000, "agentMs": 247000, "toolMs": 40000, "waitingMs": 3000 },
+      "tokenUsage": { "inputTokens": 90000, "outputTokens": 6000, "complete": true },
+      "cost": { "usd": 0.62, "complete": true }
+    }
+  ]
+}
+```
+
+The values of the nodes add up to those of the sample. Only `outsideNodesMs` belongs to the run alone.
+A node holds the sum of all its executions, over loop rounds, repeated attempts and the items of a
+map. A failed or interrupted run has a breakdown of the work it did.
+
+### Time
+
+`totalMs` is the time in which a node was executing. It has three parts:
+
+- `toolMs`: at least one tool call was running. Tool calls that overlap count once.
+- `agentMs`: the harness was running without a tool call. This includes waiting for the model and the
+  provider's retries.
+- `waitingMs`: the node was executing without a harness, for example while Zeroshot prepared it, when
+  the harness could not be started or when the agent ended before that, as with refused credentials.
+
+The time of a script is tool time, that of a decision is agent time, and that of a node which waits
+for an answer is waiting time.
+
+`outsideNodesMs` is the part of the run in which no node was executing, such as its start and end. It
+does not include the delivery. Without parallel nodes, `totalMs`, `outsideNodesMs` and
+`delivery.timeMs` add up to `wallTimeMs`. Nodes that run in parallel each count their own time, so
+their sum can exceed the wall time.
+
+One unknown part makes the sum unknown. `agentMs` and `toolMs` are `null` when a
+[harness does not report](#what-each-harness-reports) when its tool calls start and end. `waitingMs` is
+`null` as well when the measurement of an agent was lost, for example because the run's controller died;
+then only `totalMs` is known. All times of a node are `null` when the end of one of its executions was
+not recorded.
+
+### Cost
+
+`cost.usd` is the amount in US dollars that the harness itself states. Zeroshot never estimates one
+from tokens. The amount can be the list price even if you pay by subscription, so it may differ from
+your bill.
+
+`cost` is left out when no harness stated an amount. When only a part of the model work has one, `usd`
+is the sum of that part and `complete` is `false`. A stated zero for used tokens counts as no amount,
+because harnesses write it for models whose price they do not know. An agent whose harness could not be
+started, or that ended before its harness was launched, for example because its credentials were
+refused, did no model work and leaves `complete` as it is.
+
+### What each harness reports
+
+| Harness     | Agent and tool time | Cost |
+| ----------- | ------------------- | ---- |
+| Antigravity | yes                 | no   |
+| Claude Code | yes                 | yes  |
+| Codex       | yes                 | no   |
+| Copilot     | yes                 | no   |
+| Hermes      | yes                 | yes  |
+| OpenCode    | no                  | yes  |
+| Pi          | yes                 | yes  |
+
+The total and waiting time do not depend on the harness. A value can still be missing, for example the
+cost of an agent that was stopped before it stated one. Hermes states a cost for each model call. When
+one of them has none, for example because it failed or its model has no known price, the cost of that
+agent is unknown instead of too low. An OpenCode agent that used a subagent has an unknown cost and
+incomplete token usage, because OpenCode reports neither the tokens nor the cost of the subagent. A Pi
+compaction without stated usage has the same effect.
 
 ### Inspect the result
 

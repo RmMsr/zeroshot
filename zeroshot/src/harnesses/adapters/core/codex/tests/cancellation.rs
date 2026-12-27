@@ -107,9 +107,15 @@ async fn cancellation_after_terminal_output_preserves_parsed_usage_once() {
     assert_eq!(usage.output_tokens.get(), 9);
     assert_eq!(completion, Err(NodeRunnerError::Cancelled));
     assert!(!process_is_live(pid));
+    let mut measured = 0;
     while let Ok(event) = output.recv().await {
         assert!(!matches!(event, DurableNodeEvent::TokenUsage(_)));
+        measured += usize::from(matches!(
+            event,
+            DurableNodeEvent::InvocationMeasured(Some(_))
+        ));
     }
+    assert_eq!(measured, 1);
 }
 
 #[tokio::test]
@@ -137,20 +143,23 @@ async fn cancelled_input_failure_records_one_incomplete_usage_event() {
     let pid = wait_for_pid(&pid_path).await;
 
     handle.cancel();
-    let (usages, completion) = tokio::join!(
+    let ((usages, measured), completion) = tokio::join!(
         async {
-            let mut usages = Vec::new();
+            let (mut usages, mut measured) = (Vec::new(), 0);
             while let Ok(event) = output.recv().await {
-                if let DurableNodeEvent::TokenUsage(usage) = event {
-                    usages.push(usage);
+                match event {
+                    DurableNodeEvent::TokenUsage(usage) => usages.push(usage),
+                    DurableNodeEvent::InvocationMeasured(Some(_)) => measured += 1,
+                    _ => {}
                 }
             }
-            usages
+            (usages, measured)
         },
         handle.completion()
     );
     assert_eq!(completion, Err(NodeRunnerError::Cancelled));
     assert_eq!(usages, [None]);
+    assert_eq!(measured, 1);
     assert!(!process_is_live(pid));
 }
 

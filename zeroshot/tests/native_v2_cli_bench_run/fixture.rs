@@ -89,6 +89,12 @@ impl Fixture {
         fs::write(self.path("agent.sh"), commands).assert_value();
     }
 
+    /// Lets the fake Codex report a tool call: `timed` with its start and its end, or
+    /// `completed-only`.
+    pub(super) fn tool(&self, mode: &str) {
+        fs::write(self.path("tool"), mode).assert_value();
+    }
+
     /// Something that the agent or the fake Codex stored outside the workspace.
     pub(super) fn recorded(&self, name: &str) -> String {
         fs::read_to_string(self.path("record").join(name)).assert_value_with(name)

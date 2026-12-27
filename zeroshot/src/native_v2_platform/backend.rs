@@ -812,11 +812,15 @@ pub(super) async fn append_terminal_failure(
     if stored.snapshot.terminal.is_some() {
         return Ok(());
     }
-    let events = crate::native_v2_supervisor::logging::terminal_failure_events(
-        &stored.snapshot,
-        reason,
-        outcome,
-    )?;
+    // Nothing drives the run any more, so its open executions lost their accounting.
+    let mut events = crate::native_v2_supervisor::logging::lost_accounting_events(stored);
+    events.extend(
+        crate::native_v2_supervisor::logging::terminal_failure_events(
+            &stored.snapshot,
+            reason,
+            outcome,
+        )?,
+    );
     ledger.append(&stored.snapshot.run_id, events).await?;
     Ok(())
 }

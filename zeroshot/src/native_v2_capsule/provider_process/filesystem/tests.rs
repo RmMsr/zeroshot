@@ -10,7 +10,12 @@ use crate::execution::WorkspaceAccessMode;
 use crate::execution::driver::WorkspaceCapability;
 use crate::execution::process::{HostedProcessPool, HostedProcessScope, ProcessSessionCommand};
 use crate::native_v2_candidate::test_support::TestDirectory;
-use crate::native_v2_capsule::provider_process::ProviderProcess;
+use crate::native_v2_capsule::provider_process::{
+    InvocationClock, ProviderProcess, open_provider_process, settle_failed_launch,
+};
+use crate::native_v2_contract::InvocationMeasurement;
+use crate::native_v2_runner::test_support::control_with_capacity;
+use crate::native_v2_runner::{DurableNodeEvent, NodeRunnerError};
 
 struct Fixture {
     _directory: TestDirectory,
@@ -225,7 +230,52 @@ async fn open(
         .await
         .assert_value();
     files.begin_process();
-    ProviderProcess::new(process, files)
+    ProviderProcess::new(process, files, InvocationClock::start())
+}
+
+#[tokio::test]
+async fn a_launch_that_started_nothing_records_that_no_harness_ran() {
+    let fixture = Fixture::new();
+    for (execution, cancelled) in [(1, false), (2, true)] {
+        let files = fixture.prepare(execution);
+        let mut command = command(&files, "exit 0");
+        command.program = "/nonexistent/provider".to_owned();
+        let (cancel, control, mut durable) = control_with_capacity(4);
+        cancel.send_replace(cancelled);
+        let opened = open_provider_process(files.clone(), command, &control).await;
+        if cancelled {
+            assert!(matches!(opened, Err(NodeRunnerError::Cancelled)));
+        } else {
+            assert!(matches!(opened, Ok(Err(ProcessRunnerError::Launch(_)))));
+        }
+        files.ensure_idle().assert_value();
+        assert!(control.launch_attempted());
+        drop(control);
+        let not_started =
+            DurableNodeEvent::InvocationMeasured(Some(InvocationMeasurement::NOT_STARTED));
+        assert_eq!(durable.recv().await, Ok(not_started));
+        assert!(durable.recv().await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn a_launch_that_may_have_started_a_process_loses_its_accounting() {
+    let fixture = Fixture::new();
+    let files = fixture.prepare(1);
+    let (_cancel, control, mut durable) = control_with_capacity(4);
+    files.begin_process();
+    let error = ProcessRunnerError::Io("no answer from the launcher".to_owned());
+    let settled = settle_failed_launch(&files, &control, error).await;
+    assert!(matches!(settled, Err(NodeRunnerError::CleanupUnconfirmed)));
+    assert!(files.ensure_idle().is_err());
+    drop(control);
+    for lost in [
+        DurableNodeEvent::TokenUsage(None),
+        DurableNodeEvent::InvocationMeasured(None),
+    ] {
+        assert_eq!(durable.recv().await, Ok(lost));
+    }
+    assert!(durable.recv().await.is_err());
 }
 
 #[tokio::test]

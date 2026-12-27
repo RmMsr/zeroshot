@@ -103,6 +103,10 @@ impl NodeRunner for TestRunner {
                         }))
                         .await
                         .assert_value();
+                    bridge
+                        .record_invocation(Some(measurement()))
+                        .await
+                        .assert_value();
                     if let Some(state) = delivery_state {
                         bridge.checkpoint_delivery_state(state).await.assert_value();
                     }
@@ -126,6 +130,14 @@ impl NodeRunner for TestRunner {
     async fn close_run(&self, _run_id: &RunId) {}
 }
 
+fn measurement() -> InvocationMeasurement {
+    InvocationMeasurement {
+        duration_ms: 1_200,
+        tool_ms: None,
+        cost_nano_usd: Some(4_500_000),
+    }
+}
+
 #[tokio::test]
 async fn proxy_preserves_durable_live_and_normalized_completion() {
     let local = Arc::new(TestRunner::default());
@@ -144,7 +156,9 @@ async fn proxy_preserves_durable_live_and_normalized_completion() {
     let (durable_output, timestamp) = match durable.recv().await.assert_value() {
         DurableNodeEvent::Output { output, timestamp } => (output, timestamp),
         DurableNodeEvent::DeliveryState(_) => panic!("unexpected delivery receipts"),
-        DurableNodeEvent::TokenUsage(_) => None.assert_value(),
+        DurableNodeEvent::TokenUsage(_) | DurableNodeEvent::InvocationMeasured(_) => {
+            None.assert_value()
+        }
     };
     let live_output = live.recv().await.assert_value();
     assert_eq!(durable_output.text, "working");
@@ -155,6 +169,10 @@ async fn proxy_preserves_durable_live_and_normalized_completion() {
     assert_eq!(usage.output_tokens.get(), 7);
     assert_eq!(usage.cache_read_input_tokens.assert_value().get(), 20);
     assert!(usage.cache_creation_input_tokens.is_none());
+    assert_eq!(
+        durable.recv().await.assert_value(),
+        DurableNodeEvent::InvocationMeasured(Some(measurement()))
+    );
     let completion = handle.completion().await.assert_value();
     let received = local.requests.lock().assert_value();
     assert_eq!(received.len(), 1);
@@ -599,6 +617,10 @@ async fn private_capsule_roundtrip_preserves_delivery_checkpoint_state_without_l
         durable.recv().await.assert_value(),
         DurableNodeEvent::TokenUsage(_)
     ));
+    assert_eq!(
+        durable.recv().await.assert_value(),
+        DurableNodeEvent::InvocationMeasured(Some(measurement()))
+    );
     assert_eq!(
         durable.recv().await.assert_value(),
         DurableNodeEvent::DeliveryState(state.clone())

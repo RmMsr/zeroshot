@@ -3,6 +3,22 @@ use super::*;
 mod resolution;
 mod start;
 
+/// Whether the drivers of the executions that are still active have recorded their accounting.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Accounting {
+    Recorded,
+    Lost,
+}
+
+impl Accounting {
+    fn events(self, stored: &StoredRun) -> Vec<RunEvent> {
+        match self {
+            Self::Recorded => Vec::new(),
+            Self::Lost => super::logging::lost_accounting_events(stored),
+        }
+    }
+}
+
 impl NativeV2Supervisor {
     pub(super) async fn dispatch(
         &self,
@@ -205,16 +221,24 @@ impl NativeV2Supervisor {
         &self,
         tasks: &mut JoinSet<FinishedDispatch>,
     ) -> Result<TerminalResult, NativeV2SupervisorError> {
+        // Without a task, active executions belong to a previous controller. A task that is stopped
+        // here still records its accounting.
+        let accounting = if tasks.is_empty() {
+            Accounting::Lost
+        } else {
+            Accounting::Recorded
+        };
         let logs = self.stop_runtime_tasks(tasks).await?;
         let result = async {
-            let snapshot = self.snapshot().await?;
-            if let Some(terminal) = snapshot.terminal {
-                return Ok(terminal);
+            let stored = self.load().await?;
+            if let Some(terminal) = &stored.snapshot.terminal {
+                return Ok(terminal.clone());
             }
             self.cleanup_runtime(RunRuntimeExit::ForceStopped).await?;
             let mut events = logs.clone();
+            events.extend(accounting.events(&stored));
             events.extend(super::logging::terminal_failure_events(
-                &snapshot,
+                &stored.snapshot,
                 "force_stopped",
                 WorkerOutcome::stopped(),
             )?);
@@ -235,7 +259,7 @@ impl NativeV2Supervisor {
         let logs = self.stop_runtime_tasks(tasks).await?;
         let result = async {
             self.cleanup_runtime(RunRuntimeExit::RuntimeLost).await?;
-            self.append_runtime_failure("runtime_lost", logs.clone())
+            self.append_runtime_failure("runtime_lost", logs.clone(), Accounting::Lost)
                 .await
         }
         .await;
@@ -253,7 +277,7 @@ impl NativeV2Supervisor {
         let logs = self.stop_runtime_tasks(tasks).await?;
         let result = async {
             self.cleanup_runtime(RunRuntimeExit::Failed).await?;
-            self.append_runtime_failure("runtime_failed", logs.clone())
+            self.append_runtime_failure("runtime_failed", logs.clone(), Accounting::Recorded)
                 .await
         }
         .await;
@@ -264,10 +288,12 @@ impl NativeV2Supervisor {
         &self,
         reason: &str,
         mut events: Vec<RunEvent>,
+        accounting: Accounting,
     ) -> Result<TerminalResult, NativeV2SupervisorError> {
-        let snapshot = self.snapshot().await?;
-        if let Some(terminal) = snapshot.terminal {
-            return Ok(terminal);
+        let stored = self.load().await?;
+        let snapshot = &stored.snapshot;
+        if let Some(terminal) = &snapshot.terminal {
+            return Ok(terminal.clone());
         }
         if !snapshot.force_stop_requested
             && !self.force_requested.load(Ordering::Acquire)
@@ -275,8 +301,9 @@ impl NativeV2Supervisor {
         {
             store.retain_delivery_state(&state).await?;
         }
+        events.extend(accounting.events(&stored));
         events.extend(super::logging::terminal_failure_events(
-            &snapshot,
+            snapshot,
             reason,
             WorkerOutcome::declared_failure(WorkerErrorCode::Crash),
         )?);

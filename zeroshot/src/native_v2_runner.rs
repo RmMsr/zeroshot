@@ -21,7 +21,7 @@ use crate::execution::SessionScope;
 use crate::full_v1_reducer::{ExecutionId, NodeInstanceId};
 use crate::native_v2_contract::{
     AdmittedRun, EnvironmentVariableName, ExecutionRef, NodeCompletion, NodeInvocation,
-    NodeRuntimeBinding, TokenUsageDelta,
+    InvocationMeasurement, NodeRuntimeBinding, TokenUsageDelta,
 };
 
 const LIVE_OUTPUT_CAPACITY: usize = 256;
@@ -138,6 +138,8 @@ pub enum DurableNodeEvent {
         timestamp: UnixTimestampMillis,
     },
     TokenUsage(Option<TokenUsageDelta>),
+    /// One harness invocation has ended. `None` means that its measurement was lost.
+    InvocationMeasured(Option<InvocationMeasurement>),
     DeliveryState(crate::native_v2_contract::DeliveryCheckpoint),
 }
 
@@ -324,6 +326,7 @@ struct DeliveryPublication {
 pub struct DriverControl {
     conversation_checkpoints: bool,
     restored_conversation: Arc<AtomicBool>,
+    launch_attempted: Arc<AtomicBool>,
     delivery_publication: Arc<Mutex<DeliveryPublication>>,
     delivery_state: Option<crate::native_v2_contract::DeliveryCheckpoint>,
     cancellation: watch::Receiver<bool>,
@@ -344,6 +347,15 @@ impl DriverControl {
 
     pub(crate) fn is_restored_conversation(&self) -> bool {
         self.restored_conversation.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn mark_launch_attempted(&self) {
+        self.launch_attempted.store(true, Ordering::Release);
+    }
+
+    /// Whether a harness process may have run or an invocation has been recorded already.
+    pub(crate) fn launch_attempted(&self) -> bool {
+        self.launch_attempted.load(Ordering::Acquire)
     }
 
     pub(crate) fn delivery_state(&self) -> Option<&serde_json::Value> {
@@ -461,6 +473,19 @@ impl DriverControl {
                 self.cancellation.clone(),
             )
             .await
+    }
+
+    /// Records the end of one harness invocation, also after cancellation. This is observation
+    /// only: a measurement that cannot be queued becomes a `None` event and never fails the node.
+    pub async fn record_invocation(&self, measurement: Option<InvocationMeasurement>) {
+        self.mark_launch_attempted();
+        let _ = self
+            .durable_output
+            .send_terminal(
+                DurableNodeEvent::InvocationMeasured(measurement),
+                self.cancellation.clone(),
+            )
+            .await;
     }
 
     async fn send_durable(&self, event: DurableNodeEvent) -> Result<(), NodeRunnerError> {
@@ -862,9 +887,73 @@ struct RunnerTask<'a> {
 
 async fn execute(
     runtime: RunnerTaskRuntime,
-    mut task: RunnerTask<'_>,
+    task: RunnerTask<'_>,
 ) -> Result<NodeCompletion, NodeRunnerError> {
-    let lease = match runtime
+    let reference = task.request.invocation.reference.clone();
+    let response = task.response.clone();
+    let is_agent = matches!(
+        &task.request.invocation.binding,
+        NodeRuntimeBinding::Agent { .. }
+    );
+    let control = driver_control(&runtime, &task);
+    let (lease, driver_invocation) = match prepare_driver(&runtime, task, &control).await {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            // Only the driver launches a harness.
+            if is_agent {
+                control
+                    .record_invocation(Some(InvocationMeasurement::NOT_STARTED))
+                    .await;
+            }
+            return Err(error);
+        }
+    };
+    let driver_result = runtime.driver.run(driver_invocation, control).await;
+    match driver_result {
+        Ok(outcome) => {
+            if response.validate_outcome(&outcome).is_err() {
+                lease.finish(false).await;
+                return Err(NodeRunnerError::Driver);
+            }
+            lease.finish(true).await;
+            Ok(NodeCompletion { reference, outcome })
+        }
+        Err(error) => {
+            if error == NodeRunnerError::CleanupUnconfirmed {
+                lease.session.process_slot.quarantine();
+            }
+            lease.finish(false).await;
+            Err(error)
+        }
+    }
+}
+
+fn driver_control(runtime: &RunnerTaskRuntime, task: &RunnerTask<'_>) -> DriverControl {
+    let delivery_state = task.request.delivery_state.clone();
+    DriverControl {
+        conversation_checkpoints: runtime.sessions.prepares_conversations(),
+        restored_conversation: Arc::default(),
+        launch_attempted: Arc::default(),
+        delivery_publication: Arc::new(Mutex::new(DeliveryPublication {
+            generation: delivery_state
+                .as_ref()
+                .map_or(0, |state| state.generation.get()),
+            acknowledged: delivery_state.as_ref().map(|state| state.state.clone()),
+        })),
+        delivery_state,
+        cancellation: task.cancellation.clone(),
+        live_output: task.output.clone(),
+        durable_output: task.durable_output.clone(),
+    }
+}
+
+/// Everything before the driver runs. On failure no session stays leased.
+async fn prepare_driver(
+    runtime: &RunnerTaskRuntime,
+    mut task: RunnerTask<'_>,
+    control: &DriverControl,
+) -> Result<(SessionLease, DriverInvocation), NodeRunnerError> {
+    let lease = runtime
         .sessions
         .checkout(
             SessionCheckout {
@@ -874,16 +963,11 @@ async fn execute(
             },
             &mut task.cancellation,
         )
-        .await
-    {
-        Ok(lease) => lease,
-        Err(error) => return Err(error),
-    };
+        .await?;
     if task.activity.bind_session(lease.binding()).await.is_err() {
         lease.finish(false).await;
         return Err(NodeRunnerError::Cancelled);
     }
-    let response = task.response;
     let host_context = if matches!(
         &task.request.invocation.binding,
         NodeRuntimeBinding::Agent { .. }
@@ -898,76 +982,35 @@ async fn execute(
     let driver_invocation = DriverInvocation {
         dispatch: task.request.dispatch,
         host_context,
-        file_roots: runtime.file_roots,
-        node: task.request.invocation.clone(),
+        file_roots: runtime.file_roots.clone(),
+        node: task.request.invocation,
         role: task.role,
-        response: response.clone(),
+        response: task.response,
         environment: task.request.environment,
         session: lease.session.inner(),
         provider_session_slot: lease.session.process_slot.slot,
         provider_home_slot: lease.session.process_slot.home,
         auxiliary: task.auxiliary,
     };
-    let control = DriverControl {
-        conversation_checkpoints: runtime.sessions.prepares_conversations(),
-        restored_conversation: Arc::default(),
-        delivery_publication: Arc::new(Mutex::new(DeliveryPublication {
-            generation: task
-                .request
-                .delivery_state
-                .as_ref()
-                .map_or(0, |state| state.generation.get()),
-            acknowledged: task
-                .request
-                .delivery_state
-                .as_ref()
-                .map(|state| state.state.clone()),
-        })),
-        delivery_state: task.request.delivery_state,
-        cancellation: task.cancellation.clone(),
-        live_output: task.output,
-        durable_output: task.durable_output,
-    };
     if let Some(reason) = runtime
         .sessions
         .restore_session(&driver_invocation.node, &lease.session)
         .await
     {
-        if let Err(error) = control
-            .emit(LiveOutput::new(
-                LiveOutputStream::System,
-                format!(
-                    "node {} starts a new conversation: {reason}",
-                    driver_invocation.node.reference.node.as_str()
-                ),
-            )?)
-            .await
-        {
+        let notice = format!(
+            "node {} starts a new conversation: {reason}",
+            driver_invocation.node.reference.node.as_str()
+        );
+        let emitted = match LiveOutput::new(LiveOutputStream::System, notice) {
+            Ok(notice) => control.emit(notice).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = emitted {
             lease.finish(false).await;
             return Err(error);
         }
     }
-    let driver_result = runtime.driver.run(driver_invocation, control).await;
-    match driver_result {
-        Ok(outcome) => {
-            if response.validate_outcome(&outcome).is_err() {
-                lease.finish(false).await;
-                return Err(NodeRunnerError::Driver);
-            }
-            lease.finish(true).await;
-            Ok(NodeCompletion {
-                reference: task.request.invocation.reference,
-                outcome,
-            })
-        }
-        Err(error) => {
-            if error == NodeRunnerError::CleanupUnconfirmed {
-                lease.session.process_slot.quarantine();
-            }
-            lease.finish(false).await;
-            Err(error)
-        }
-    }
+    Ok((lease, driver_invocation))
 }
 
 async fn wait_for_activity(targets: Vec<ActivityCloseTarget>) {

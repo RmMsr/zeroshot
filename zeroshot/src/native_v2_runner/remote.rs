@@ -6,7 +6,7 @@ use super::{
 };
 #[cfg(test)]
 use super::output::current_timestamp;
-use crate::native_v2_contract::{ExecutionRef, NodeCompletion, TokenUsageDelta};
+use crate::native_v2_contract::{ExecutionRef, InvocationMeasurement, NodeCompletion, TokenUsageDelta};
 use openengine_cluster_protocol::UnixTimestampMillis;
 
 /// Producer half used only by the private capsule transport.
@@ -116,6 +116,20 @@ impl RemoteNodeHandleBridge {
             .ok_or(NodeRunnerError::DurableOutputClosed)?
             .send_terminal(
                 DurableNodeEvent::TokenUsage(usage),
+                self.cancellation.clone(),
+            )
+            .await
+    }
+
+    pub(crate) async fn record_invocation(
+        &self,
+        measurement: Option<InvocationMeasurement>,
+    ) -> Result<(), NodeRunnerError> {
+        self.durable_output
+            .as_ref()
+            .ok_or(NodeRunnerError::DurableOutputClosed)?
+            .send_terminal(
+                DurableNodeEvent::InvocationMeasured(measurement),
                 self.cancellation.clone(),
             )
             .await

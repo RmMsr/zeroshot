@@ -93,6 +93,38 @@ async fn interrupted_parallel_run(ledger: &Arc<FakeRunLedger>) -> RunId {
     request.run_id
 }
 
+fn unknown_usage() -> openengine_cluster_protocol::TokenUsage {
+    openengine_cluster_protocol::TokenUsage {
+        input_tokens: Default::default(),
+        output_tokens: Default::default(),
+        cache_read_input_tokens: None,
+        cache_creation_input_tokens: None,
+        complete: false,
+    }
+}
+
+/// `left` and `right` were open, `worker` had completed.
+async fn assert_open_agents_lost_their_accounting(ledger: &FakeRunLedger, run_id: &RunId) {
+    let tail = ledger.snapshot_and_tail(run_id, None).await.assert_value();
+    let lost: Vec<_> = tail
+        .events
+        .iter()
+        .filter_map(|stored| match &stored.event {
+            RunEvent::InvocationMeasured {
+                execution,
+                measurement: None,
+            } => Some((execution.get(), "measurement")),
+            RunEvent::TokenUsageObserved {
+                execution,
+                usage: None,
+            } => Some((execution.get(), "usage")),
+            _ => None,
+        })
+        .collect();
+    let expected = [2, 3].map(|execution| [(execution, "measurement"), (execution, "usage")]);
+    assert_eq!(lost, expected.concat());
+}
+
 #[tokio::test]
 async fn force_reconstructed_active_nodes_records_stopped_and_preserves_completed_work() {
     let harness = harness(Behavior::Complete).await;
@@ -109,9 +141,14 @@ async fn force_reconstructed_active_nodes_records_stopped_and_preserves_complete
                 context: None,
                 reason: EnumLabel::new("force_stopped").assert_value(),
             },
-            metadata: Default::default(),
+            // Nobody knows what the two open agents used before their controller died.
+            metadata: openengine_cluster_protocol::RunMetadata {
+                token_usage: Some(unknown_usage()),
+                ..Default::default()
+            },
         }
     );
+    assert_open_agents_lost_their_accounting(&harness.ledger, &run_id).await;
     assert_eq!(harness.allocator.allocation_count(), 0);
     assert_eq!(harness.cleanup.exits(), vec![RunRuntimeExit::ForceStopped]);
     assert_eq!(harness.cleanup.terminal_seen(), vec![false]);
@@ -178,6 +215,7 @@ async fn restarted_active_nodes_keep_public_failure_logs_and_replay_without_dupl
         execution: None,
     };
     let records = read_logs(&controller, params()).await;
+    assert_open_agents_lost_their_accounting(&ledger, &run_id).await;
     let stored = ledger.get(&run_id).await.assert_value().assert_value();
     for node in stored.snapshot.executions.values() {
         let expected = if node.reference.node.as_str() == "worker" {

@@ -6,6 +6,8 @@ use std::path::Path;
 use openengine_cluster_testkit::assertions::AssertValue;
 use serde_json::{Value, json};
 
+#[path = "native_v2_cli_bench_run/breakdown.rs"]
+mod breakdown;
 #[path = "native_v2_cli_bench_run/delivery.rs"]
 mod delivery;
 #[path = "native_v2_cli_bench_run/fixture.rs"]
@@ -25,7 +27,7 @@ mod repositories;
 #[path = "native_v2_cli_bench_run/stopping.rs"]
 mod stopping;
 
-use fixture::{Fixture, Stored, agent_binding, git, runtime};
+use fixture::{Fixture, Stored, git};
 
 /// Everything in the user's repository that a benchmark must leave alone.
 fn untouched(fixture: &Fixture) -> Vec<(String, Vec<u8>)> {
@@ -107,7 +109,10 @@ fn a_succeeded_run_leaves_a_sample_a_branch_and_nothing_else() {
     assert_eq!(digest.len(), 64, "{digest}");
     let started = stored.sample["startedAt"].as_u64().assert_value();
     let wall_time = stored.sample["wallTimeMs"].as_u64().assert_value();
-    assert!(wall_time > 0);
+    let time = &stored.sample["time"];
+    let total = time["totalMs"].as_u64().assert_value();
+    let agent = time["agentMs"].as_u64().assert_value();
+    assert!(0 < agent && agent <= total && total < wall_time, "{time}");
     assert_eq!(
         stored.sample,
         json!({
@@ -123,6 +128,29 @@ fn a_succeeded_run_leaves_a_sample_a_branch_and_nothing_else() {
             "wallTimeMs": wall_time,
             "tokenUsage": stored.sample["tokenUsage"],
             "retries": 0,
+            "loopIterations": 0,
+            "executions": 1,
+            "attemptRetries": 0,
+            "time": {
+                "totalMs": total,
+                "agentMs": agent,
+                "toolMs": 0,
+                "waitingMs": total - agent,
+                "outsideNodesMs": wall_time - total,
+            },
+            "nodes": [{
+                "kind": "step",
+                "node": "worker",
+                "executions": 1,
+                "attemptRetries": 0,
+                "time": {
+                    "totalMs": total,
+                    "agentMs": agent,
+                    "toolMs": 0,
+                    "waitingMs": total - agent,
+                },
+                "tokenUsage": stored.sample["tokenUsage"],
+            }],
             "runId": stored.text("runId"),
             "branch": branch,
             "headCommit": head,
@@ -318,43 +346,4 @@ fn a_warm_up_runs_first_and_is_not_a_sample() {
     for text in ["warm-up run", "worker_failed", "measured run"] {
         assert!(stored.errors.contains(text), "{text}: {}", stored.errors);
     }
-}
-
-#[test]
-fn repeated_loop_rounds_are_retries() {
-    let fixture = Fixture::new();
-    let mut graph = fixture.read("graph.json");
-    let worker = graph["root"]["children"][0].clone();
-    let done = json!({"kind": "in", "labels": ["yes"],
-        "value": {"source": "signal", "name": "check", "field": "done"}});
-    graph["root"]["children"] = json!([
-        {"kind": "loop", "name": "review", "state": {"kind": "null"}, "maxIterations": 5,
-         "promotedStatePaths": [], "until": done,
-         "body": {"kind": "seq", "name": "round", "state": {"kind": "null"},
-            "promotedStatePaths": [], "children": [worker,
-            {"kind": "verifier", "name": "check", "worker": "agent.check@1",
-             "instructions": "Check the round.", "input": {"kind": "null"},
-             "output": {"kind": "null"}, "signals": {"done": ["yes", "no"]},
-             "diagnostic": {"kind": "null"}, "inputBindings": [], "writeBindings": [],
-             "attempts": 1}]}},
-        {"kind": "choice", "name": "result", "state": {"kind": "null"},
-         "promotedStatePaths": [],
-         "branches": [{"when": done, "node": {"kind": "succeed", "name": "done",
-            "output": {"kind": "null"}, "bindings": []}}],
-         "otherwise": {"kind": "fail", "name": "failed", "reason": "check_failed"}}
-    ]);
-    fixture.write("graph.json", &graph);
-    let mut plan = runtime();
-    plan["nodes"]["check"] = agent_binding();
-    fixture.write("runtime.json", &plan);
-
-    let stored = fixture.sampled(&[]);
-
-    assert_eq!(
-        stored.sample["outcome"]["status"], "succeeded",
-        "{}",
-        stored.errors
-    );
-    assert_eq!(fixture.turns(), 6);
-    assert_eq!(stored.sample["retries"], 2);
 }

@@ -1180,6 +1180,9 @@ fn candidate_source_has_no_route_to_the_replaced_runtime_paths() {
     }
 }
 
+#[path = "tests/accounting.rs"]
+mod accounting;
+
 #[path = "tests/fixtures.rs"]
 mod fixtures;
 use fixtures::{

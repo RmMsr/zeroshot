@@ -137,6 +137,22 @@ pub struct FullV1Reducer<'a> {
     dispatch_limit: usize,
 }
 
+/// Rounds of one loop node, over all of its visits: map items and rounds of enclosing loops each
+/// visit a loop anew.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct LoopRounds {
+    pub visits: u64,
+    pub rounds: u64,
+}
+
+impl LoopRounds {
+    /// The first round of a visit is the only one that is no repeat.
+    #[must_use]
+    pub const fn repeated(self) -> u64 {
+        self.rounds.saturating_sub(self.visits)
+    }
+}
+
 /// What an evaluation records besides its decisions.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Observation {
@@ -192,10 +208,13 @@ impl<'a> FullV1Reducer<'a> {
         self.evaluate(input, Observation::Trace)
     }
 
-    /// Loop rounds after the first one, summed over every loop and each of its visits. A round
+    /// Visits and rounds of every loop that was entered; a loop missing here has none. A round
     /// counts once it started work or completed, so one that a stopped run only would have entered
     /// next does not. This observes the traversal and takes no part in its decisions.
-    pub fn loop_retries(&self, input: ReductionInput<'_>) -> Result<u64, ReducerError> {
+    pub fn loop_retries(
+        &self,
+        input: ReductionInput<'_>,
+    ) -> Result<BTreeMap<NodeName, LoopRounds>, ReducerError> {
         self.evaluate(input, Observation::LoopRounds)
             .map(|result| result.loop_retries)
     }
@@ -249,7 +268,9 @@ impl<'a> FullV1Reducer<'a> {
             engine.decisions.push(Decision::Terminal { projection });
         }
         Ok(TracedReduction {
-            loop_retries: engine.started_rounds.map_or(0, |rounds| rounds.repeated()),
+            loop_retries: engine
+                .started_rounds
+                .map_or_else(BTreeMap::new, |rounds| rounds.per_loop()),
             reduction: Reduction {
                 boundary: engine.boundary,
                 decisions: engine.decisions,

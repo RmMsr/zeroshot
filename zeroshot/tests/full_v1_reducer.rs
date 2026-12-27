@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use zeroshot_engine::full_v1_reducer::{
     Decision, DurableExecution, DurableExecutionState, ExecutionId, ExecutionVoidReason,
     FullV1Reducer, HistoryPosition, NodeInstanceId, ReducerError, Reduction, ReductionInput,
-    StructuralOccurrence, TerminalProjection,
+    LoopRounds, StructuralOccurrence, TerminalProjection,
 };
 
 #[path = "support/full_v1_reducer.rs"]

@@ -292,6 +292,14 @@ async fn handle_remote_event(
             .await;
             handle_remote_bridge(result, context).await
         }
+        Some(CapsuleNodeEvent::InvocationMeasured { measurement }) => {
+            let result = await_remote_bridge(
+                context.bridge.record_invocation(measurement),
+                context.connection_loss,
+            )
+            .await;
+            handle_remote_bridge(result, context).await
+        }
         Some(CapsuleNodeEvent::Completed { completion })
             if completion.reference == *context.reference =>
         {

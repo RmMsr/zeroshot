@@ -195,6 +195,10 @@ async fn scripted_provider_commands_are_exact_and_ambient_free() {
             }
         );
         assert_token_usage(attach.recv_usage().await.assert_value(), [11, 4, 6, 2]);
+        assert!(matches!(
+            attach.recv().await,
+            Ok(crate::native_v2_runner::DurableNodeEvent::InvocationMeasured(Some(_)))
+        ));
         assert_eq!(attach.recv().await, Err(AttachReceiveError::Closed));
         let arguments = workspace.read("initial.args");
         let expected_prefix = format!(

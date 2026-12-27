@@ -369,3 +369,61 @@ fn cancellation_retains_latest_delivery_receipts_before_terminal_failure() {
         ]
     );
 }
+
+#[test]
+fn measurements_of_a_cancelled_node_are_kept_one_by_one() {
+    let known = InvocationMeasurement {
+        duration_ms: 40,
+        tool_ms: None,
+        cost_nano_usd: Some(3),
+    };
+    let mut metadata = TerminalMetadata::default();
+    for measurement in [Some(known), None] {
+        metadata.retain(CapsuleNodeEvent::InvocationMeasured { measurement });
+    }
+    let events = metadata.into_events(Err(NodeRunnerError::Cancelled));
+    assert!(matches!(
+        events.as_slice(),
+        [
+            CapsuleNodeEvent::InvocationMeasured { measurement: Some(first) },
+            CapsuleNodeEvent::InvocationMeasured { measurement: None },
+            CapsuleNodeEvent::Failed {
+                failure: CapsuleNodeFailure::Cancelled
+            }
+        ] if *first == known
+    ));
+}
+
+#[test]
+fn a_measurement_too_many_leaves_one_lost_marker_and_keeps_the_result() {
+    let capacity = crate::native_v2_runner::DURABLE_OUTPUT_CAPACITY;
+    let known = InvocationMeasurement {
+        duration_ms: 1,
+        tool_ms: Some(0),
+        cost_nano_usd: None,
+    };
+    let mut metadata = TerminalMetadata::default();
+    for _ in 0..capacity + 2 {
+        metadata.retain(CapsuleNodeEvent::InvocationMeasured {
+            measurement: Some(known),
+        });
+    }
+    let events = metadata.into_events(Err(NodeRunnerError::Cancelled));
+    assert_eq!(events.len(), capacity + 2);
+    let lost = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                CapsuleNodeEvent::InvocationMeasured { measurement: None }
+            )
+        })
+        .count();
+    assert_eq!(lost, 1);
+    assert!(matches!(
+        events.last(),
+        Some(CapsuleNodeEvent::Failed {
+            failure: CapsuleNodeFailure::Cancelled
+        })
+    ));
+}

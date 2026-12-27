@@ -56,6 +56,93 @@ async fn terminalizing_cancelled_writer_requires_confirmed_cleanup() {
     }
 }
 
+/// What the ledger holds after a run whose active agent had already measured one invocation.
+async fn accounting_after<F>(terminalize: F) -> (Vec<bool>, Vec<bool>)
+where
+    F: AsyncFnOnce(&NativeV2Supervisor, &mut ActiveDispatches),
+{
+    let (harness, mut active) = start_cancellable_writer(NodeRunnerError::Cancelled).await;
+    let snapshot = stored_run(&harness.ledger).await.snapshot;
+    let worker = snapshot.active_executions().next().assert_value();
+    let execution = worker.reference.execution;
+    let measured = RunEvent::InvocationMeasured {
+        execution,
+        measurement: Some(crate::native_v2_contract::InvocationMeasurement {
+            duration_ms: 5,
+            tool_ms: Some(1),
+            cost_nano_usd: None,
+        }),
+    };
+    let run_id = &harness.supervisor.run_id;
+    harness
+        .ledger
+        .append(run_id, vec![measured])
+        .await
+        .assert_value();
+    terminalize(&harness.supervisor, &mut active).await;
+    let tail = harness.ledger.snapshot_and_tail(run_id, None).await;
+    let tail = tail.assert_value();
+    assert!(tail.snapshot.terminal.is_some());
+    let (mut measurements, mut usages) = (Vec::new(), Vec::new());
+    for stored in &tail.events {
+        match &stored.event {
+            RunEvent::InvocationMeasured { measurement, .. } => {
+                measurements.push(measurement.is_some());
+            }
+            RunEvent::TokenUsageObserved { usage, .. } => usages.push(usage.is_some()),
+            _ => {}
+        }
+    }
+    (measurements, usages)
+}
+
+#[tokio::test]
+async fn only_a_run_without_its_drivers_loses_accounting() {
+    let nothing_lost = (vec![true], vec![]);
+    let lost = (vec![true, false], vec![false]);
+    let stopped = accounting_after(async |supervisor, active| {
+        supervisor
+            .terminalize_force(&mut active.tasks)
+            .await
+            .assert_value();
+    });
+    assert_eq!(stopped.await, nothing_lost, "force-stop");
+    let refused = accounting_after(async |supervisor, active| {
+        supervisor
+            .terminalize_input_failure(&mut active.tasks, "node input is too large")
+            .await
+            .assert_value();
+    });
+    assert_eq!(refused.await, nothing_lost, "input failure");
+    let recovered = accounting_after(async |supervisor, active| {
+        active.tasks.shutdown().await;
+        supervisor
+            .terminalize_force(&mut JoinSet::new())
+            .await
+            .assert_value();
+    });
+    assert_eq!(
+        recovered.await,
+        lost,
+        "force-stop of a previous controller's run"
+    );
+    let runtime_lost = accounting_after(async |supervisor, active| {
+        supervisor
+            .terminalize_lost(&mut active.tasks)
+            .await
+            .assert_value();
+    });
+    assert_eq!(runtime_lost.await, lost, "lost runtime");
+    let failed = accounting_after(async |supervisor, active| {
+        active.tasks.shutdown().await;
+        supervisor
+            .fail_runtime("supervisor failed", || {})
+            .await
+            .assert_value();
+    });
+    assert_eq!(failed.await, lost, "failed runtime");
+}
+
 async fn start_cancellable_writer(error: NodeRunnerError) -> (Harness, ActiveDispatches) {
     let barrier = Arc::new(tokio::sync::Barrier::new(2));
     let harness = harness(

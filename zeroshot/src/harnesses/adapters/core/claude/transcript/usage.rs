@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use openengine_cluster_protocol::TokenCount;
 use serde_json::Value;
 
+use crate::native_v2_capsule::provider_process::{StatedCost, stated_cost};
 use crate::native_v2_contract::TokenUsageDelta;
 
 pub(super) fn message_identity(message: &serde_json::Map<String, Value>) -> Option<&str> {
@@ -182,6 +183,36 @@ impl ResultUsage {
             return Some(stated);
         }
         TokenUsageDelta::checked_add(stated, since_last_result.total()?)
+    }
+}
+
+/// Cost that Claude Code states beside that usage, as `costUSD` of each model. The rules of
+/// [`ResultUsage`] apply: `total_cost_usd` and `modelUsage` are session running totals and never
+/// replace a missing value.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ResultCost(StatedCost);
+
+impl ResultCost {
+    pub(super) fn record(&mut self, since_last_result: Option<&Value>) {
+        match since_last_result.and_then(Value::as_object) {
+            Some(models) if models.is_empty() => self.0.add(Some(0)),
+            Some(models) => {
+                for model in models.values() {
+                    let usage = parse_usage_snapshot(Some(model), UsageKeys::CLAUDE_MODEL)
+                        .and_then(UsageSnapshot::complete);
+                    self.0.add(stated_cost(model.get("costUSD"), usage));
+                }
+            }
+            None => self.0.add(None),
+        }
+    }
+
+    /// Streamed messages carry no cost, so calls after the last result leave it unknown.
+    pub(super) fn total(self, since_last_result: &ProvisionalUsage) -> Option<u64> {
+        since_last_result
+            .is_empty()
+            .then(|| self.0.total())
+            .flatten()
     }
 }
 

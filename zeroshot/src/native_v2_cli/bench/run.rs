@@ -14,7 +14,7 @@ use serde_json::json;
 use super::checkout::{Checkout, ResultRequest};
 use super::conditions::Conditions;
 use super::delivery::{CollectedResult, Delivery, DeliveryLevel, Destination, DestinationRequest};
-use super::sample::{self, Outcome, Role, Sample, SampleFolder, SampledScenario};
+use super::sample::{self, Measured, Outcome, Role, Sample, SampleFolder, SampledScenario, total_usage};
 use super::scenario::{self, LoadError};
 use super::{SCENARIO_FOLDER, git};
 use crate::native_v2_cli::execution::{
@@ -30,6 +30,7 @@ use crate::native_v2_local::{
     benchmark_checkouts, capture_local_native_environment, check_lane_executables,
     local_resolved_source, validate_workspace_state,
 };
+use crate::native_v2_observability::history::breakdown::RunBreakdown;
 use crate::v2_run_ledger::RunLedgerError;
 
 /// Parent of all result branches: `zeroshot-bench/SCENARIO/SAMPLE-ID`.
@@ -233,6 +234,8 @@ where
     eprintln!("zeroshot: measured run");
     let run = benchmark.perform(context.backend, &mut interrupt).await?;
     let id = uuid::Uuid::now_v7().to_string();
+    let run_time_ms = u64::try_from(run.wall_time.as_millis()).unwrap_or(u64::MAX);
+    let measured = Measured::new(run.end.breakdown.clone(), run_time_ms);
     let sample = Sample {
         schema: sample::SCHEMA.to_owned(),
         id,
@@ -247,9 +250,15 @@ where
         conditions,
         fingerprint,
         outcome: run.end.outcome.clone(),
-        wall_time_ms: u64::try_from(run.wall_time.as_millis()).unwrap_or(u64::MAX),
+        wall_time_ms: run_time_ms,
         token_usage: run.end.token_usage.clone(),
-        retries: run.end.retries,
+        retries: measured.retries,
+        loop_iterations: measured.loop_iterations,
+        executions: measured.executions,
+        attempt_retries: measured.attempt_retries,
+        time: measured.time,
+        cost: measured.cost,
+        nodes: measured.nodes,
         run_id: run.run_id.clone(),
         branch: None,
         head_commit: None,
@@ -377,7 +386,8 @@ struct MeasuredRun {
 struct End {
     outcome: Outcome,
     token_usage: Option<TokenUsage>,
-    retries: Option<u64>,
+    /// `None` when it could not be read. The sample is stored all the same.
+    breakdown: Option<RunBreakdown>,
     /// Nothing can write to the checkout any more.
     stopped: bool,
 }
@@ -768,7 +778,7 @@ impl End {
                     reason: settled.cause.unwrap_or("stop_unconfirmed").to_owned(),
                 },
                 token_usage,
-                retries: None,
+                breakdown: None,
                 stopped: false,
             };
         };
@@ -781,10 +791,11 @@ impl End {
         // The end is durable moments before the controller exits. The ledger is complete and the
         // files are final only then.
         let stopped = backend.local_run_released(run_id).await.unwrap_or(false);
+        let breakdown = backend.local_run_breakdown(run_id).await.ok().flatten();
         Self {
             outcome,
-            token_usage: metadata.token_usage.clone(),
-            retries: backend.local_run_retries(run_id).await.ok().flatten(),
+            token_usage: total_usage(metadata.token_usage.clone(), breakdown.as_ref()),
+            breakdown,
             stopped,
         }
     }

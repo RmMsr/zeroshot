@@ -11,10 +11,13 @@ use crate::native_v2_capsule::{
     provider_json_lines::{ProviderJsonLine, ProviderJsonLines, parse_provider_json},
     provider_process::{
         text::ProviderText, turn::ProviderTranscript, ProviderProcessFailure,
-        ProviderProcessFailureKind,
+        ProviderProcessFailureKind, StatedCost, stated_cost,
     },
 };
+use std::time::Duration;
+
 use serde_json::Value;
+use tokio::time::Instant;
 
 use openengine_cluster_protocol::TokenCount;
 
@@ -35,15 +38,22 @@ pub(crate) struct PiTranscript {
     lines: ProviderJsonLines,
     session_id: Option<String>,
     terminal: Option<Terminal>,
-    /// Usage already committed from assistant messages that have ended this turn. Pi resets usage
-    /// for each assistant message, and one turn runs one model request per tool step, so the turn
-    /// total is the sum across messages.
+    /// Usage already committed from assistant messages and compactions that have ended this turn.
+    /// Pi resets usage for each assistant message, and one turn runs one model request per tool
+    /// step, so the turn total is the sum across messages and the summary calls of compactions.
     usage: Option<TokenUsageDelta>,
     /// Latest cumulative usage for the assistant message currently streaming. Pi reports usage as
     /// the running total of its message, so each update replaces this rather than adding to it.
     current_usage: Option<TokenUsageDelta>,
-    /// Malformed counts or overflow make the turn total permanently incomplete.
+    /// Malformed counts, overflow or a compaction without usage make the turn total permanently
+    /// incomplete.
     usage_invalid: bool,
+    /// Sum of the costs Pi states on the assistant messages and compactions that have ended.
+    cost: StatedCost,
+    /// An assistant message has started and not ended, so its cost is not stated yet.
+    message_open: bool,
+    /// The same for the model calls of a compaction, whose usage is not stated earlier either.
+    compaction_open: bool,
     output: ProviderText,
     tools: ToolActivity,
     /// Receives the text of each user message Pi puts into the conversation: the prompt, and
@@ -60,6 +70,9 @@ impl PiTranscript {
             usage: None,
             current_usage: None,
             usage_invalid: false,
+            cost: StatedCost::default(),
+            message_open: false,
+            compaction_open: false,
             output: ProviderText::new(&redactions),
             tools: ToolActivity::default(),
             user_messages: None,
@@ -91,7 +104,7 @@ impl ProviderTranscript for PiTranscript {
     }
 
     fn token_usage(&self) -> Option<TokenUsageDelta> {
-        if self.usage_invalid {
+        if self.usage_invalid || self.compaction_open {
             return None;
         }
         match (self.usage, self.current_usage) {
@@ -99,6 +112,16 @@ impl ProviderTranscript for PiTranscript {
             (Some(total), None) => Some(total),
             (None, current) => current,
         }
+    }
+
+    fn tool_time(&self, ended: Instant) -> Option<Duration> {
+        self.tools.time(ended)
+    }
+
+    fn cost_nano_usd(&self) -> Option<u64> {
+        self.cost
+            .total()
+            .filter(|_| !self.message_open && !self.compaction_open)
     }
 
     /// True only when the provider reported a usable answer. A failed or aborted model response is
@@ -184,6 +207,7 @@ impl PiTranscript {
         for record in records {
             let ProviderJsonLine::Record(bytes) = record else {
                 // Drop the oversized record; a later valid terminal message can still settle the turn.
+                self.tools.lose_record();
                 continue;
             };
             if bytes.iter().all(u8::is_ascii_whitespace) {
@@ -219,8 +243,11 @@ impl PiTranscript {
                 // normally commits it already; this also covers a stream that omitted one.
                 if role == Some("assistant") {
                     self.commit_usage();
+                    if std::mem::replace(&mut self.message_open, true) {
+                        self.cost.add(None);
+                    }
                     // Pi may reuse native tool IDs in a later model step.
-                    self.tools = ToolActivity::default();
+                    self.tools.forget_ids();
                     // The last assistant message is the node's answer, so a message that starts
                     // after one already settled must not leave that earlier text in place.
                     self.terminal = None;
@@ -275,11 +302,27 @@ impl PiTranscript {
                 }
             }
             "compaction_start" => {
+                if std::mem::replace(&mut self.compaction_open, true) {
+                    self.cost.add(None);
+                    self.add_usage(None);
+                }
                 self.output.emit(
                     emissions,
                     LiveOutputStream::System,
                     "Pi compacted the session context",
                 );
+            }
+            // One usage covers the tokens and cost of all summary calls of the compaction, and no
+            // assistant message repeats it. It is missing when the compaction failed or an extension
+            // did it. An end without a start is Pi giving up on an overflow before any request. See
+            // badlogic/pi-mono at 749d88d70047ef9053b0ab35efb192bca7d5a301,
+            // packages/coding-agent/src/core/agent-session.ts.
+            "compaction_end" => {
+                if std::mem::take(&mut self.compaction_open) {
+                    let usage = value.pointer("/result/usage");
+                    self.cost.add(usage.and_then(message_cost));
+                    self.add_usage(usage.and_then(parse_usage));
+                }
             }
             "auto_retry_start" => {
                 let attempt = value.get("attempt").and_then(Value::as_i64).unwrap_or(0);
@@ -307,6 +350,8 @@ impl PiTranscript {
         // any streaming value with it before committing the message to the turn total.
         self.record_usage(message.get("usage"));
         self.commit_usage();
+        self.cost.add(message.get("usage").and_then(message_cost));
+        self.message_open = false;
         match message.get("stopReason").and_then(Value::as_str) {
             // An error or aborted stop reason means the turn produced no usable answer, even
             // though Pi exits successfully and reports it only in the event stream.
@@ -357,12 +402,17 @@ impl PiTranscript {
     /// Folds the in-flight assistant message's usage into the turn total.
     fn commit_usage(&mut self) {
         if let Some(current) = self.current_usage.take() {
-            self.usage = match self.usage {
-                Some(total) => TokenUsageDelta::checked_add(total, current),
-                None => Some(current),
-            };
-            self.usage_invalid |= self.usage.is_none();
+            self.add_usage(Some(current));
         }
+    }
+
+    /// Adds settled usage to the turn total. `None` is model work whose usage is unknown.
+    fn add_usage(&mut self, settled: Option<TokenUsageDelta>) {
+        self.usage = match (self.usage, settled) {
+            (Some(total), Some(settled)) => TokenUsageDelta::checked_add(total, settled),
+            (_, settled) => settled,
+        };
+        self.usage_invalid |= self.usage.is_none();
     }
 
     fn safe(&self, text: &str) -> String {
@@ -393,6 +443,13 @@ fn parse_usage(value: &Value) -> Option<TokenUsageDelta> {
         cache_read_input_tokens: optional("cacheRead")?,
         cache_creation_input_tokens: optional("cacheWrite")?,
     })
+}
+
+/// The cost of one model request in US dollars. Pi sets it from its own price list, or to zero for
+/// a model without a price. See earendil-works/pi at 4a080252f06caf63a525d7873c5d94d3c23887e0:
+/// packages/ai/src/types.ts (`Usage.cost.total`) and packages/ai/src/models.ts (`calculateCost`).
+fn message_cost(usage: &Value) -> Option<u64> {
+    stated_cost(usage.pointer("/cost/total"), parse_usage(usage))
 }
 
 /// Live assistant text of one message, concatenated in content order.

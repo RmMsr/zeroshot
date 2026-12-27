@@ -134,14 +134,29 @@ async fn assistant_message(rpc: &mut CopilotRpc<'_>, data: &Value) -> Result<(),
     Ok(())
 }
 
-pub(super) async fn receive_usage(
-    rpc: &CopilotRpc<'_>,
+/// Events that arrive while the process ends still count towards usage and tool time.
+pub(super) async fn receive_final(
+    rpc: &mut CopilotRpc<'_>,
     params: &Value,
 ) -> Result<(), NodeRunnerError> {
-    if params["event"]["type"].as_str() == Some("assistant.usage") {
-        require_session(rpc, params)?;
-        usage(rpc, &params["event"]["data"]).await?;
+    let kind = params["event"]["type"].as_str().unwrap_or("");
+    if !matches!(
+        kind,
+        "assistant.usage" | "tool.execution_start" | "tool.execution_complete"
+    ) {
+        return Ok(());
     }
+    require_session(rpc, params)?;
+    let data = &params["event"]["data"];
+    if kind == "assistant.usage" {
+        return usage(rpc, data).await;
+    }
+    let identity = ToolIdentity {
+        name: "unknown".into(),
+        id: data["toolCallId"].as_str().map(str::to_owned),
+    };
+    rpc.tools
+        .record(identity, kind == "tool.execution_complete");
     Ok(())
 }
 
