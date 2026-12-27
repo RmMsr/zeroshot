@@ -9,11 +9,13 @@ use openengine_cluster_protocol::{
 };
 
 use super::connections::LocalConnectionStore;
-use super::{NativeV2CliError, local_message};
+use super::{NativeV2CliError, local_error, local_message};
+use crate::native_v2_delivery::GITHUB_TOKEN_FILE_ENV;
+use crate::native_v2_local::take_github_authority;
 
 #[path = "native_forge/process.rs"]
 mod process;
-use process::{environment_token, stored_token};
+use process::{checked_token, environment_token, stored_token};
 
 #[path = "native_forge/issue.rs"]
 mod issue;
@@ -194,6 +196,11 @@ fn base_url(forge: &SourceForgeIdentity) -> Result<SourceForgeBaseUrl, NativeV2C
         .map_err(|error| local_message(error.to_string()))
 }
 
+fn takes_github_token_file(forge: &SourceForgeIdentity) -> bool {
+    forge.provider.as_str() == GITHUB
+        && base_url(forge).is_ok_and(|base| base.as_str() == "https://github.com")
+}
+
 pub(super) fn materialize_local_access(
     submission: &mut RunSubmission,
     context: NativeContext<'_>,
@@ -223,9 +230,7 @@ pub(super) fn materialize_local_access(
                     | NodeRuntimeBinding::Request {}
                     | NodeRuntimeBinding::Script { .. } => None,
                 }?;
-                (forge.provider.as_str() == GITHUB
-                    && base_url(&forge).is_ok_and(|base| base.as_str() == "https://github.com"))
-                .then(|| (name.clone(), binding.clone()))
+                takes_github_token_file(&forge).then(|| (name.clone(), binding.clone()))
             })
             .collect::<Vec<_>>()
     } else {
@@ -266,6 +271,79 @@ fn native_values(
         .map_err(|error| local_message(error.to_string()))
 }
 
+/// Everything that a local run of the user reads its forge logins from.
+#[derive(Clone, Copy)]
+pub(crate) struct LocalLogins<'a> {
+    pub environment: &'a BTreeMap<String, String>,
+    /// Relative paths of the environment start here.
+    pub invoking_directory: &'a Path,
+    pub workspace: &'a Path,
+    /// Holds the saved connections.
+    pub state_root: &'a Path,
+}
+
+/// The login for opening a review outside of a run. Its sources and their order are those of a
+/// local run that opens one, see [`materialize_local_access`] and [`fill_missing`].
+pub(crate) async fn review_token_for(
+    forge: &SourceForgeIdentity,
+    logins: LocalLogins<'_>,
+) -> Result<String, NativeV2CliError> {
+    let provider = forge.provider.as_str();
+    if takes_github_token_file(forge) {
+        let unusable = || {
+            local_message(format!(
+                "{GITHUB_TOKEN_FILE_ENV} is set, but its file or GH_TOKEN cannot be used; the file \
+                 must be outside the checkout, readable only by you and hold nothing but the token"
+            ))
+        };
+        let mut environment = logins.environment.clone();
+        let authority = take_github_authority(
+            &mut environment,
+            None,
+            logins.invoking_directory,
+            logins.workspace,
+        )
+        .map_err(|_| unusable())?;
+        match authority {
+            (Some(token), _) => return Ok(token),
+            (None, Some(file)) => return file.read().map_err(|_| unusable()),
+            (None, None) => {}
+        }
+    }
+    if let Some((key, field)) = default_connection(provider)? {
+        let store = LocalConnectionStore::new(logins.state_root.to_owned());
+        if let Some(token) = store.saved_field(&key, &field)? {
+            return checked_token(provider, &token).map(str::to_owned);
+        }
+    }
+    let context = NativeContext {
+        environment: logins.environment,
+        directory: logins.workspace,
+    };
+    token_for(forge, context).await
+}
+
+fn default_connection(
+    provider: &str,
+) -> Result<Option<(ConnectionKey, EnvironmentVariableName)>, NativeV2CliError> {
+    let Some((key, field)) =
+        crate::source_code_provider::adapters::core::forge_connection_requirement(provider)
+            .map_err(local_error)?
+    else {
+        return Ok(None);
+    };
+    let key = ConnectionKey::new(key).map_err(local_error)?;
+    let field = EnvironmentVariableName::new(field).map_err(local_error)?;
+    Ok(Some((key, field)))
+}
+
+/// The command that saves the provider's default connection.
+fn save_command(provider: &str) -> Result<String, NativeV2CliError> {
+    let (key, field) = default_connection(provider)?
+        .ok_or_else(|| local_message("selected forge has no default connection"))?;
+    Ok(format!("`zeroshot connection set {key} --field {field}`"))
+}
+
 pub(crate) async fn token_for(
     forge: &SourceForgeIdentity,
     context: NativeContext<'_>,
@@ -282,9 +360,11 @@ pub(crate) async fn token_for(
         return Ok(token);
     }
     if forge.provider.as_str() == FORGEJO {
-        return Err(local_message(
-            "Forgejo requires FORGEJO_HOST and FORGEJO_TOKEN for the selected installation",
-        ));
+        return Err(local_message(format!(
+            "Forgejo requires FORGEJO_HOST and FORGEJO_TOKEN for the selected installation, or a \
+             connection saved with {}",
+            save_command(FORGEJO)?
+        )));
     }
     if forge.provider.as_str() == AZURE {
         if !crate::source_code_provider::adapters::core::azure_devops::urls::is_org(&base) {
@@ -297,12 +377,19 @@ pub(crate) async fn token_for(
             "a forge under an installation prefix requires a token scoped to its full base URL",
         ));
     }
-    stored_token(forge.provider.as_str(), &host, context)
-        .await?
-        .ok_or_else(|| local_message(format!(
-            "forge login for {host} is unavailable; sign in with {} or supply its delivery connection",
-            match forge.provider.as_str() { AZURE => "az", GITLAB => "glab", _ => "gh" },
-        )))
+    let provider = forge.provider.as_str();
+    if let Some(token) = stored_token(provider, &host, context).await? {
+        return Ok(token);
+    }
+    let tool = match provider {
+        AZURE => "az",
+        GITLAB => "glab",
+        _ => "gh",
+    };
+    Err(local_message(format!(
+        "forge login for {host} is unavailable; sign in with {tool}, or save a connection with {}",
+        save_command(provider)?
+    )))
 }
 
 fn missing_forge_connections(

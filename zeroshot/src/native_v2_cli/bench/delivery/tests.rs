@@ -21,6 +21,8 @@ const BASE: &str = "zeroshot-bench/fix/base";
 const BRANCH: &str = "zeroshot-bench/fix/sample-1";
 const LINK: &str = "https://forge.example/acme/widgets/pull/7";
 const TOKEN: &str = "private-forge-token";
+/// It was valid at the checks before the runs.
+const EARLIER_TOKEN: &str = "earlier-forge-token";
 
 #[derive(Default)]
 struct FakeForge {
@@ -28,12 +30,16 @@ struct FakeForge {
     refused_push: Option<&'static str>,
     reviews: Mutex<VecDeque<SourceDeliveryError>>,
     calls: Mutex<Vec<String>>,
+    /// The token of every call.
+    tokens: Mutex<Vec<String>>,
     opened: Mutex<Vec<SourceReviewRequest>>,
 }
 
 impl FakeForge {
-    fn record(&self, call: String) {
+    fn record(&self, call: String, credential: SourceDeliveryCredential<'_>) {
         self.calls.lock().assert_value().push(call);
+        let token = credential.expose().to_owned();
+        self.tokens.lock().assert_value().push(token);
     }
 
     fn calls(&self) -> Vec<String> {
@@ -56,10 +62,10 @@ impl SourceDeliveryAuthority for FakeForge {
     async fn observe_delivery(
         &self,
         request: SourceDeliveryRead<'_>,
-        _: SourceDeliveryCredential<'_>,
+        credential: SourceDeliveryCredential<'_>,
     ) -> Result<SourceDeliverySnapshot, SourceDeliveryError> {
         assert!(!request.include_review);
-        self.record(format!("read {}", request.head_branch));
+        self.record(format!("read {}", request.head_branch), credential);
         Ok(SourceDeliverySnapshot {
             review: None,
             head_revision: self.base.map(str::to_owned),
@@ -69,16 +75,14 @@ impl SourceDeliveryAuthority for FakeForge {
     async fn push_branch(
         &self,
         request: &SourcePushRequest,
-        _: SourceDeliveryCredential<'_>,
+        credential: SourceDeliveryCredential<'_>,
     ) -> Result<(), SourceDeliveryError> {
-        self.record(format!(
-            "push {} {}",
-            request.head_branch, request.head_revision
-        ));
+        let call = format!("push {} {}", request.head_branch, request.head_revision);
+        self.record(call, credential);
         if self.refused_push == Some(request.head_branch.as_str()) {
             return Err(SourceDeliveryError::api(
                 Some(403),
-                format!("push refused for {TOKEN}"),
+                format!("push refused for {TOKEN}, not {EARLIER_TOKEN}"),
             ));
         }
         Ok(())
@@ -89,8 +93,7 @@ impl SourceDeliveryAuthority for FakeForge {
         request: &SourceReviewRequest,
         credential: SourceDeliveryCredential<'_>,
     ) -> Result<SourceReviewReceipt, SourceDeliveryError> {
-        assert_eq!(credential.expose(), TOKEN);
-        self.record("review".to_owned());
+        self.record("review".to_owned(), credential);
         self.opened.lock().assert_value().push(request.clone());
         match self.reviews.lock().assert_value().pop_front() {
             Some(error) => Err(error),
@@ -132,10 +135,46 @@ impl SourceDeliveryAuthority for FakeForge {
     }
 }
 
-/// One delivery of a result at `head`, with what it confirmed.
+/// One delivery of a result at `head`, with what it confirmed. All its calls use the login that is
+/// valid now.
 async fn deliver(
     forge: &Arc<FakeForge>,
     pull_request: bool,
+    head: &str,
+) -> (Result<(), String>, Delivery) {
+    let state = tempfile::tempdir().assert_value();
+    let login = pull_request.then(|| login(state.path(), Some(TOKEN)));
+    let delivered = deliver_with(forge, login, head).await;
+    let expected = if pull_request { TOKEN } else { "" };
+    let tokens = forge.tokens.lock().assert_value();
+    assert!(tokens.iter().all(|token| token == expected), "{tokens:?}");
+    delivered
+}
+
+/// A login that has `token` since the runs, or none any more.
+fn login(state: &Path, token: Option<&str>) -> ForgeLogin {
+    let forge = json!({
+        "provider": FORGEJO_PROVIDER_ID,
+        "repository": "acme/widgets",
+        "baseUrl": "https://forge.example",
+    });
+    let host = ("FORGEJO_HOST", "https://forge.example");
+    ForgeLogin {
+        forge: serde_json::from_value(forge).assert_value(),
+        environment: std::iter::once(host)
+            .chain(token.map(|token| ("FORGEJO_TOKEN", token)))
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect(),
+        invoking_directory: state.to_owned(),
+        workspace: state.to_owned(),
+        state_root: state.join("state"),
+        checked: EARLIER_TOKEN.to_owned(),
+    }
+}
+
+async fn deliver_with(
+    forge: &Arc<FakeForge>,
+    login: Option<ForgeLogin>,
     head: &str,
 ) -> (Result<(), String>, Delivery) {
     let destination = Destination {
@@ -144,8 +183,7 @@ async fn deliver(
         root: PathBuf::from("/repository"),
         scenario: "fix".to_owned(),
         base: DeliveryTarget::new("acme/widgets", BASE, START).assert_value(),
-        pull_request,
-        token: pull_request.then(|| TOKEN.to_owned()),
+        login,
         network: ForgeNetwork::default(),
     };
     let head = SourceRevisionId::new(head).assert_value();
@@ -264,6 +302,7 @@ async fn a_refused_push_stops_the_delivery_and_tells_how_to_repeat_it() {
             assert!(problem.contains(part), "{part}: {problem}");
         }
         assert!(!problem.contains(TOKEN), "{problem}");
+        assert!(!problem.contains(EARLIER_TOKEN), "{problem}");
         assert_eq!(confirmed, delivery(None, None));
         assert!(forge.opened.lock().assert_value().is_empty());
     }
@@ -306,6 +345,23 @@ async fn a_failed_pull_request_keeps_the_pushed_branch() {
         assert_eq!(confirmed, delivery(Some(BRANCH), None));
         assert_eq!(forge.opened.lock().assert_value().len(), attempts);
     }
+}
+
+#[tokio::test]
+async fn a_login_that_is_gone_stops_the_delivery_before_the_first_call() {
+    let forge = Arc::new(FakeForge::default());
+    let state = tempfile::tempdir().assert_value();
+
+    let (delivered, confirmed) = deliver_with(&forge, Some(login(state.path(), None)), HEAD).await;
+
+    let problem = delivered.assert_error();
+    let hint = format!("`git push https://forge.example/acme/widgets.git {BRANCH}`");
+    for part in ["nothing was pushed", "FORGEJO_TOKEN", &hint] {
+        assert!(problem.contains(part), "{part}: {problem}");
+    }
+    assert!(!problem.contains("controller"), "{problem}");
+    assert_eq!(confirmed, delivery(None, None));
+    assert_eq!(forge.calls(), Vec::<String>::new());
 }
 
 #[test]

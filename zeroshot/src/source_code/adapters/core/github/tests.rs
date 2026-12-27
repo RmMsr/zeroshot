@@ -934,7 +934,7 @@ fn receipt_rejects_changed_authority() {
         }
     }))
     .assert_value();
-    assert!(review_receipt(wire, &request).is_err());
+    assert!(review_receipt(&wire, &request).is_err());
 }
 
 #[test]

@@ -122,7 +122,8 @@ impl SampleFolder {
         self.path.join(PATCH)
     }
 
-    /// Writes the record last and at once, so a folder with a record is complete.
+    /// Creates or replaces the record at once. It follows the patch, so a folder with a record is
+    /// complete, except that only a second record has the delivery.
     pub(super) fn store(&self, sample: &Sample) -> Result<(), NativeV2CliError> {
         let mut contents = serde_json::to_vec_pretty(sample)?;
         contents.push(b'\n');

@@ -191,7 +191,7 @@ impl GhCliDeliveryAuthority {
             let wire: PullRequestWire = self
                 .decode_response(value, credential)
                 .map_err(|error| error.with_context("GitHub find bound PR"))?;
-            let receipt = review_receipt(wire, request)?;
+            let receipt = review_receipt(&wire, request)?;
             if receipt.review_id != known.review_id {
                 return Err(SourceDeliveryError::identity(
                     "the bound PR identity changed",
@@ -199,6 +199,16 @@ impl GhCliDeliveryAuthority {
             }
             return Ok(Some(receipt));
         }
+        let listed = self.listed_review(request, credential).await?;
+        Ok(listed.map(|(_, receipt)| receipt))
+    }
+
+    /// The one listed PR with the exact head and base of `request`.
+    async fn listed_review(
+        &self,
+        request: &SourceReviewRequest,
+        credential: SourceDeliveryCredential<'_>,
+    ) -> Result<Option<(PullRequestWire, SourceReviewReceipt)>, SourceDeliveryError> {
         let value = self
             .review_list(
                 (&request.target.repository, &request.head_branch),
@@ -212,7 +222,7 @@ impl GhCliDeliveryAuthority {
         })?;
         let mut exact = reviews
             .into_iter()
-            .map(|review| review_receipt(review, request))
+            .map(|review| review_receipt(&review, request).map(|receipt| (review, receipt)))
             .collect::<Result<Vec<_>, _>>()?;
         if exact.len() > 1 {
             return Err(SourceDeliveryError::Rejected
@@ -258,7 +268,7 @@ impl GhCliDeliveryAuthority {
         if request.draft {
             fields["draft"] = Value::Bool(true);
         }
-        let value = self
+        let created = self
             .rest(
                 Request::Rest {
                     method: Method::POST,
@@ -269,10 +279,18 @@ impl GhCliDeliveryAuthority {
                 credential,
             )
             .await
-            .map_err(|error| error.with_context("GitHub create PR"))?;
-        let review: PullRequestWire = serde_json::from_value(value).map_err(|_| {
-            SourceDeliveryError::Rejected.with_context("GitHub create PR: invalid PR response")
-        })?;
+            .map_err(|error| error.with_context("GitHub create PR"))
+            .and_then(|value| {
+                serde_json::from_value(value).map_err(|_| {
+                    SourceDeliveryError::Rejected
+                        .with_context("GitHub create PR: invalid PR response")
+                })
+            });
+        let review: PullRequestWire = match created {
+            Ok(review) => review,
+            Err(error) if matches!(error.api_status(), Some(400..=499)) => return Err(error),
+            Err(error) => self.recover_creation(request, error, credential).await?,
+        };
         if review.title.as_deref() != Some(request.title.as_str())
             || review.body.as_deref() != Some(body.as_str())
         {
@@ -281,10 +299,29 @@ impl GhCliDeliveryAuthority {
             ));
         }
         if request.draft && !review.draft {
-            return Err(SourceDeliveryError::Rejected
-                .with_context("GitHub create PR: the created PR is not the requested draft"));
+            return Err(SourceDeliveryError::identity(format!(
+                "GitHub create PR: the created PR #{} is not the requested draft",
+                review.number
+            )));
         }
-        review_receipt(review, request)
+        review_receipt(&review, request)
+    }
+
+    /// Looks for the PR of a creation without a definite answer. None was listed just before it, so a
+    /// match is its result. Without a match the creation stays failed as it was.
+    async fn recover_creation(
+        &self,
+        request: &SourceReviewRequest,
+        original: SourceDeliveryError,
+        credential: SourceDeliveryCredential<'_>,
+    ) -> Result<PullRequestWire, SourceDeliveryError> {
+        match self.listed_review(request, credential).await {
+            Ok(Some((review, _))) => Ok(review),
+            Ok(None) => Err(original),
+            Err(lookup) => Err(original.with_context(format!(
+                "The PR may exist, but looking for it failed: {lookup}"
+            ))),
+        }
     }
 
     async fn refresh_review_metadata(

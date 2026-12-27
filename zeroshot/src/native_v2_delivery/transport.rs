@@ -442,15 +442,7 @@ impl GitTransport {
         Ok(())
     }
 
-    /// Publishes the captured candidate, then confirms its exact ref through Git. A lost response
-    /// is reconciled before any caller can retry the effect or route a repair.
-    pub async fn push(
-        &self,
-        branch: &str,
-        revision: &str,
-        credential: SourceDeliveryCredential<'_>,
-    ) -> Result<(), SourceDeliveryError> {
-        require_identity(branch, revision)?;
+    fn push_arguments(&self, branch: &str, revision: &str) -> Vec<OsString> {
         let mut arguments: Vec<OsString> =
             vec!["push".into(), "--porcelain".into(), "--no-verify".into()];
         if self.named_refs_only {
@@ -461,6 +453,36 @@ impl GitTransport {
             self.remote.clone(),
             format!("{revision}:refs/heads/{branch}").into(),
         ]);
+        arguments
+    }
+
+    /// Whether the remote would let this login start the same push. It changes no ref, and hooks and
+    /// branch rules of the server take no part.
+    pub(crate) async fn check_push(
+        &self,
+        branch: &str,
+        revision: &str,
+        credential: SourceDeliveryCredential<'_>,
+    ) -> Result<(), SourceDeliveryError> {
+        require_identity(branch, revision)?;
+        let mut arguments = self.push_arguments(branch, revision);
+        arguments.insert(1, "--dry-run".into());
+        self.execute(&arguments, credential, self.config.deadline)
+            .await?
+            .require_success()?;
+        Ok(())
+    }
+
+    /// Publishes the captured candidate, then confirms its exact ref through Git. A lost response
+    /// is reconciled before any caller can retry the effect or route a repair.
+    pub async fn push(
+        &self,
+        branch: &str,
+        revision: &str,
+        credential: SourceDeliveryCredential<'_>,
+    ) -> Result<(), SourceDeliveryError> {
+        require_identity(branch, revision)?;
+        let arguments = self.push_arguments(branch, revision);
         let result = self
             .execute(&arguments, credential, self.config.deadline)
             .await

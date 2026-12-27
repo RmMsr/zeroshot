@@ -1,6 +1,8 @@
 //! What leaves the machine on request, seen from a bare repository as the remote.
 use std::fs;
-use std::path::PathBuf;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
 
 use openengine_cluster_testkit::assertions::AssertValue;
 use openengine_cluster_testkit::fixture::write_executable;
@@ -10,6 +12,32 @@ use super::fixture::{Fixture, Stored};
 use super::untouched;
 
 const URL: &str = "https://git.example.invalid/acme/widgets.git";
+const FORK_URL: &str = "https://git.example.invalid/somebody/widgets.git";
+const WITH_LOGIN: &str = "https://user:secret-token@private.example.invalid/acme/widgets.git";
+
+/// A bare repository in `folder` that Git reaches at `url`, a network URL as a delivery needs it.
+/// `alias` stands for it in a remote's settings: `git remote get-url` applies one rewriting rule and
+/// gives `url`; Git itself applies the second one when it connects, and reaches the folder.
+fn host(fixture: &Fixture, (alias, url): (&str, &str), folder: &str) -> PathBuf {
+    let remote = fixture.path(folder);
+    let folder = remote.to_str().assert_value();
+    fixture.git(&["init", "--quiet", "--bare", folder]);
+    fixture.git(&["config", &format!("url.{url}.insteadOf"), alias]);
+    fixture.git(&["config", &format!("url.{folder}.insteadOf"), url]);
+    remote
+}
+
+/// All refs of a remote except the branch it may have started with.
+fn received(remote: &Path) -> Vec<String> {
+    super::git(
+        remote,
+        &["for-each-ref", "--format=%(refname) %(objectname)"],
+    )
+    .lines()
+    .filter(|line| !line.starts_with("refs/heads/trunk "))
+    .map(str::to_owned)
+    .collect()
+}
 
 /// A fixture whose `origin` is a bare repository with the branch `trunk`.
 pub(super) struct Published {
@@ -22,39 +50,35 @@ impl Published {
         Self::at(URL)
     }
 
-    /// The remote needs a network URL. `git remote get-url` applies one rewriting rule and gives
-    /// `url`; Git itself applies the second one when it connects, and reaches the folder.
     pub(super) fn at(url: &str) -> Self {
         let fixture = Fixture::new();
-        let remote = fixture.path("remote.git");
-        let folder = remote.to_str().assert_value();
-        fixture.git(&["init", "--quiet", "--bare", folder]);
-        fixture.git(&["push", "--quiet", folder, "trunk"]);
+        let remote = host(&fixture, ("widgets:", url), "remote.git");
+        fixture.git(&["push", "--quiet", remote.to_str().assert_value(), "trunk"]);
         fixture.git(&["remote", "add", "origin", "widgets:"]);
-        fixture.git(&["config", &format!("url.{url}.insteadOf"), "widgets:"]);
-        fixture.git(&["config", &format!("url.{folder}.insteadOf"), url]);
         assert_eq!(fixture.git(&["remote", "get-url", "origin"]), url);
         Self { fixture, remote }
     }
 
-    fn remote_git(&self, arguments: &[&str]) -> String {
+    pub(super) fn remote_git(&self, arguments: &[&str]) -> String {
         super::git(&self.remote, arguments)
     }
 
-    /// All refs of the remote except the branch it started with.
     pub(super) fn received(&self) -> Vec<String> {
-        self.remote_git(&["for-each-ref", "--format=%(refname) %(objectname)"])
-            .lines()
-            .filter(|line| !line.starts_with("refs/heads/trunk "))
-            .map(str::to_owned)
-            .collect()
+        received(&self.remote)
     }
 
     fn assert_received_only(&self, stored: &Stored) {
-        let (branch, head) = (stored.text("branch"), stored.text("headCommit"));
-        assert_eq!(self.received(), [format!("refs/heads/{branch} {head}")]);
-        assert_eq!(stored.sample["delivery"]["remoteBranch"], branch);
-        assert_eq!(stored.sample["delivery"]["pullRequest"], Value::Null);
+        assert_received_only(&self.remote, stored);
+    }
+
+    /// The command refuses to deliver before the warm-up, and `origin` receives nothing.
+    fn assert_refused(&self, expected: &str) {
+        for option in ["--push", "--allow-pr"] {
+            let problem = self.fixture.refused(&["fix", "--warmup", option]);
+            assert!(problem.contains(expected), "{expected}: {problem}");
+            assert!(!problem.contains("secret-token"), "{problem}");
+            assert_eq!(self.received(), Vec::<String>::new());
+        }
     }
 
     /// The remote runs these shell commands before it accepts a push.
@@ -64,6 +88,14 @@ impl Published {
         fs::create_dir_all(self.remote.join("hooks")).assert_value();
         write_executable(&path, hook.as_bytes(), 0o755).assert_value();
     }
+}
+
+/// The result branch and nothing else, such as a trace of the check for write access.
+fn assert_received_only(remote: &Path, stored: &Stored) {
+    let (branch, head) = (stored.text("branch"), stored.text("headCommit"));
+    assert_eq!(received(remote), [format!("refs/heads/{branch} {head}")]);
+    assert_eq!(stored.sample["delivery"]["remoteBranch"], branch);
+    assert_eq!(stored.sample["delivery"]["pullRequest"], Value::Null);
 }
 
 fn assert_undelivered(stored: &Stored) {
@@ -133,7 +165,7 @@ fn a_remote_that_cannot_be_used_is_refused_before_the_warm_up() {
     fixture.scenario("fix", json!({"repository": URL}));
     for option in ["--push", "--allow-pr"] {
         let problem = fixture.refused(&["fix", "--warmup", option]);
-        assert!(problem.contains("--set-upstream-to"), "{problem}");
+        assert!(problem.contains("git remote add"), "{problem}");
     }
     fixture.git(&["remote", "add", "origin", "../elsewhere"]);
     let problem = fixture.refused(&["fix", "--push"]);
@@ -146,31 +178,151 @@ fn a_remote_that_cannot_be_used_is_refused_before_the_warm_up() {
 }
 
 #[test]
-fn an_unusable_upstream_is_refused_and_never_replaced_by_another_remote() {
+fn a_remote_that_takes_no_push_is_refused_before_the_warm_up() {
+    let published = Published::new();
+    // Reading does not look at this setting, and receiving fails on its value.
+    published.remote_git(&["config", "receive.fsckObjects", "notabool"]);
+
+    let problem = published.fixture.refused(&["fix", "--warmup", "--push"]);
+
+    for part in [
+        &format!("{URL} can be read but not pushed to"),
+        "Git login",
+        "notabool",
+    ] {
+        assert!(problem.contains(part), "{part}: {problem}");
+    }
+    assert_eq!(published.received(), Vec::<String>::new());
+}
+
+#[test]
+fn a_selected_remote_that_is_unusable_is_never_replaced_by_another_one() {
     let published = Published::new();
     let fixture = &published.fixture;
-    let with_login = "https://user:secret-token@private.example.invalid/acme/widgets.git";
-    fixture.git(&["remote", "add", "private", with_login]);
+    fixture.git(&["remote", "add", "private", WITH_LOGIN]);
     // Without `branch.trunk.merge` the upstream is incomplete, but it names its remote.
-    fixture.git(&["config", "branch.trunk.remote", "private"]);
-    let refused = |expected: &str| {
-        for option in ["--push", "--allow-pr"] {
-            let problem = fixture.refused(&["fix", "--warmup", option]);
-            assert!(problem.contains(expected), "{expected}: {problem}");
-            assert!(!problem.contains("secret-token"), "{problem}");
-            assert_eq!(published.received(), Vec::<String>::new());
+    for setting in [
+        "branch.trunk.remote",
+        "remote.pushDefault",
+        "branch.trunk.pushRemote",
+    ] {
+        fixture.git(&["remote", "set-url", "private", WITH_LOGIN]);
+        fixture.git(&["config", setting, "private"]);
+        let selected = format!("remote private, which the Git setting {setting} selects");
+        published.assert_refused(&selected);
+        fixture.git(&["remote", "set-url", "private", "/srv/git/widgets.git"]);
+        published.assert_refused(&selected);
+        // Git also accepts a URL in place of a remote's name.
+        for unknown in [WITH_LOGIN, "missing", ""] {
+            fixture.git(&["config", setting, unknown]);
+            published.assert_refused(&format!("{setting} names none of the remotes"));
         }
-    };
-    refused("use private, the upstream remote");
-    fixture.git(&["config", "branch.trunk.merge", "refs/heads/trunk"]);
-    refused("use private, the upstream remote");
-    fixture.git(&["remote", "set-url", "private", "/srv/git/widgets.git"]);
-    refused("use private, the upstream remote");
-    // Git also accepts a URL in place of a remote's name.
-    for unknown in [with_login, "missing", ""] {
-        fixture.git(&["config", "branch.trunk.remote", unknown]);
-        refused("names none of the remotes");
     }
+}
+
+#[test]
+fn a_blocked_or_ambiguous_push_url_is_never_replaced_by_the_fetch_url() {
+    let published = Published::new();
+    let fixture = &published.fixture;
+    for blocked in ["no_push", "/srv/git/widgets.git", WITH_LOGIN] {
+        fixture.git(&["remote", "set-url", "--push", "origin", blocked]);
+        published.assert_refused("git remote set-url --push origin");
+    }
+    fixture.git(&["remote", "set-url", "--push", "origin", URL]);
+    fixture.git(&["remote", "set-url", "--push", "--add", "origin", FORK_URL]);
+    published.assert_refused("needs exactly one push URL");
+}
+
+/// Applies Git `settings` to a branch whose upstream is on `origin`, and pushes.
+fn assert_pushed_to_the_fork(settings: &[(&str, &str)]) {
+    let published = Published::new();
+    let fixture = &published.fixture;
+    let fork = host(fixture, ("fork:", FORK_URL), "fork.git");
+    fixture.git(&["remote", "add", "fork", "fork:"]);
+    fixture.git(&["config", "branch.trunk.remote", "origin"]);
+    for (setting, value) in settings {
+        fixture.git(&["config", setting, value]);
+    }
+
+    let stored = fixture.sampled(&["--push"]);
+
+    assert_received_only(&fork, &stored);
+    assert_eq!(published.received(), Vec::<String>::new(), "{settings:?}");
+    let progress = format!("delivering {} to {FORK_URL}", stored.text("branch"));
+    assert!(stored.errors.contains(&progress), "{}", stored.errors);
+}
+
+#[test]
+fn a_push_url_receives_the_result() {
+    assert_pushed_to_the_fork(&[("remote.origin.pushurl", "fork:")]);
+}
+
+#[test]
+fn a_rewritten_push_url_receives_the_result() {
+    assert_pushed_to_the_fork(&[(&format!("url.{FORK_URL}.pushInsteadOf"), "widgets:")]);
+}
+
+#[test]
+fn the_default_push_remote_receives_the_result() {
+    assert_pushed_to_the_fork(&[("remote.pushDefault", "fork")]);
+}
+
+#[test]
+fn the_push_remote_of_the_branch_wins_over_the_default() {
+    assert_pushed_to_the_fork(&[
+        ("remote.pushDefault", "origin"),
+        ("branch.trunk.pushRemote", "fork"),
+    ]);
+}
+
+#[test]
+fn several_remotes_are_refused_when_no_setting_selects_one() {
+    let published = Published::new();
+    let fixture = &published.fixture;
+    fixture.git(&["remote", "add", "private", WITH_LOGIN]);
+    for unusable in [WITH_LOGIN, "/srv/git/widgets.git"] {
+        fixture.git(&["remote", "set-url", "private", unusable]);
+        published.assert_refused("git branch --set-upstream-to");
+        // The branch tracks another local branch.
+        fixture.git(&["config", "branch.trunk.remote", "."]);
+        published.assert_refused("git branch --set-upstream-to");
+        fixture.git(&["config", "--unset", "branch.trunk.remote"]);
+        fixture.git(&["checkout", "--quiet", "--detach"]);
+        published.assert_refused("HEAD is detached, and there are several remotes");
+        let problem = fixture.refused(&["fix", "--push"]);
+        assert!(!problem.contains("--set-upstream-to"), "{problem}");
+        fixture.git(&["checkout", "--quiet", "trunk"]);
+    }
+}
+
+#[test]
+fn a_branch_that_tracks_a_local_branch_uses_the_only_remote() {
+    let published = Published::new();
+    let fixture = &published.fixture;
+    fixture.git(&["config", "branch.trunk.remote", "."]);
+
+    let stored = fixture.sampled(&["--push"]);
+
+    published.assert_received_only(&stored);
+}
+
+#[test]
+fn a_branch_whose_settings_cannot_be_read_is_not_treated_as_one_without() {
+    let published = Published::new();
+    let refs = published.fixture.repository.join(".git");
+    // Latin-1, for which Git reads `branch.*.remote` but the command cannot.
+    let name = b"caf\xe9";
+    let branch = refs
+        .join("refs/heads")
+        .join(std::ffi::OsStr::from_bytes(name));
+    fs::write(branch, format!("{}\n", published.fixture.later)).assert_value();
+    fs::write(
+        refs.join("HEAD"),
+        [b"ref: refs/heads/", &name[..], b"\n"].concat(),
+    )
+    .assert_value();
+
+    published.assert_refused("UTF-8 name");
 }
 
 #[test]
@@ -180,7 +332,7 @@ fn the_upstream_decides_between_several_usable_remotes() {
     let other = "https://other.example.invalid/acme/widgets.git";
     fixture.git(&["remote", "add", "other", other]);
     let problem = fixture.refused(&["fix", "--push"]);
-    assert!(problem.contains("found no remote to use"), "{problem}");
+    assert!(problem.contains("there are several"), "{problem}");
     fixture.git(&["config", "branch.trunk.remote", "origin"]);
 
     let stored = fixture.sampled(&["--push"]);
@@ -275,4 +427,71 @@ fn an_interrupt_during_the_push_stops_it_and_keeps_the_sample() {
     assert!(stored.errors.contains(problem), "{}", stored.errors);
     assert_eq!(fixture.result_branches(), [stored.text("branch")]);
     assert_eq!(fixture.checkouts(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_command_killed_during_the_push_leaves_the_measured_sample() {
+    for ending in [libc::SIGTERM, libc::SIGKILL] {
+        let published = Published::new();
+        let fixture = &published.fixture;
+        let record = fixture.path("record");
+        let record = record.to_str().assert_value();
+        // The hook, `git receive-pack` and what started it all outlive the command.
+        published.before_receiving(&format!(
+            "cd '{record}'
+cut -d ' ' -f 4 /proc/$PPID/stat > child-push
+echo $PPID > child-receive
+echo $$ > child-hook
+touch pushing
+waited=0
+until [ -e released ] || [ $waited = 100 ]; do sleep 0.1; waited=$((waited + 1)); done"
+        ));
+        let started = fixture.started(&["--push"], "pushing");
+
+        started.signal(ending);
+        let output = started.finish();
+
+        assert!(!output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let [folder] = fixture.stored().try_into().assert_value();
+        let sample = fs::read(folder.join("sample.json")).assert_value();
+        let sample: Value = serde_json::from_slice(&sample).assert_value();
+        assert_eq!(sample["outcome"]["status"], "succeeded", "{sample}");
+        let undelivered = json!({"remoteBranch": null, "pullRequest": null, "timeMs": 0});
+        assert_eq!(sample["delivery"], undelivered);
+        let branch = sample["branch"].as_str().assert_value();
+        assert_eq!(fixture.git(&["rev-parse", branch]), sample["headCommit"]);
+        assert_eq!(fixture.checkouts(), Vec::<PathBuf>::new());
+        fs::write(fixture.path("record/released"), "").assert_value();
+        fixture.assert_no_process_left();
+    }
+}
+
+#[test]
+fn a_delivery_that_cannot_be_stored_is_told_instead() {
+    let published = Published::new();
+    let fixture = &published.fixture;
+    let samples = fixture.path("state/benchmarks/fix");
+    let locked = samples.to_str().assert_value();
+    published.before_receiving(&format!("chmod 500 '{locked}'/*"));
+
+    let output = fixture.bench_run(&["fix", "--push"]);
+
+    let [folder] = fixture.stored().try_into().assert_value();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).assert_value();
+    assert!(!output.status.success(), "{output:?}");
+    let errors = String::from_utf8(output.stderr).assert_value();
+    let [branch] = fixture.result_branches().try_into().assert_value();
+    for part in [
+        "lacks its delivery",
+        &format!("local branch {branch}"),
+        &format!("confirmed as pushed: {branch}"),
+    ] {
+        assert!(errors.contains(part), "{part}: {errors}");
+    }
+    assert!(!errors.contains("checkout"), "{errors}");
+    assert_eq!(fixture.checkouts(), Vec::<PathBuf>::new());
+    let sample = fs::read(folder.join("sample.json")).assert_value();
+    let sample: Value = serde_json::from_slice(&sample).assert_value();
+    assert_eq!(sample["delivery"]["remoteBranch"], Value::Null);
 }

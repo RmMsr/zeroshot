@@ -173,8 +173,16 @@ async fn native_pr_http_refusals_keep_the_operation_and_classification() {
             let expected_method = method.clone();
             let count = Arc::new(AtomicUsize::new(0));
             let counted = count.clone();
+            // An uncertain creation is followed by one read, which looks for its PR.
+            let looked_up = operation == "GitHub create PR" && status.is_server_error();
             let provider = super::merge_tests::http_authority(root.path(), move |request| {
-                assert_eq!(request.method, expected_method);
+                let lookup = looked_up && counted.load(Ordering::SeqCst) == 1;
+                let expected_method = if lookup {
+                    &Method::GET
+                } else {
+                    &expected_method
+                };
+                assert_eq!(request.method, *expected_method);
                 assert_eq!(
                     request.uri.path(),
                     if operation == "GitHub find PR" || operation == "GitHub create PR" {
@@ -227,7 +235,12 @@ async fn native_pr_http_refusals_keep_the_operation_and_classification() {
             } else {
                 assert_http_refusal(&result.unwrap_err(), operation, status);
             }
-            assert_eq!(count.load(Ordering::SeqCst), 1, "must not replay a request");
+            let expected = 1 + usize::from(looked_up);
+            assert_eq!(
+                count.load(Ordering::SeqCst),
+                expected,
+                "must not replay a request"
+            );
         }
     }
 }

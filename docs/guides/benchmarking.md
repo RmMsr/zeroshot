@@ -184,25 +184,48 @@ These things leave your machine:
 - in the text of the pull request, the names of the scenario and the sample, the run ID, the start
   commit and the outcome, but not the scenario's input
 
-Tags, other branches and submodules are not pushed. Pushed branches and pull requests can trigger CI
-and send notifications, like any others in that repository.
+Tags, other branches and submodules are not pushed. Your `pre-push` hook does not run. Pushed branches
+and pull requests can trigger CI and send notifications, like any others in that repository.
 
 ### Remote and login
 
-The command uses the remote of the current branch's upstream. It needs an HTTPS or SSH URL that holds
-no credentials. If the upstream's remote has no such URL, the command stops before the run and never
-uses another remote instead. Without an upstream or with a detached `HEAD`, it uses the only remote
-with such a URL. The scenario's `repository` is never used, because a shared file must not decide where
-your code goes.
+The command uses the remote and URL that `git push` uses for the current branch. The first of these Git
+settings that exists names the remote:
+
+1. `branch.NAME.pushRemote`
+2. `remote.pushDefault`, also with a detached `HEAD`
+3. `branch.NAME.remote`, the remote of the branch's upstream
+
+If none of them does, the command uses the only remote and stops if there are several. A branch that
+tracks another local branch counts as having no remote.
+
+The remote needs exactly one push URL, as `git remote get-url --push --all NAME` shows it, and that must
+be an HTTPS or SSH URL without credentials. Everything uses this URL, also reading and the pull
+request. If it is unusable, for example because you blocked pushes with `no_push`, the command stops
+before the run. It never uses the fetch URL or another remote instead. The scenario's `repository` is
+never used, because a shared file must not decide where your code goes.
 
 - `--push` works with every Git host and uses your normal Git login for that remote.
-- `--allow-pr` also needs a [supported forge](forge-delivery.md) and your login for it, the same as a
-  local run that opens a pull request.
+- `--allow-pr` also needs a [supported forge](forge-delivery.md) and your login for it. GitHub offers
+  draft pull requests in private repositories only with its Team and Enterprise plans; use `--push`
+  with the others.
+
+`--allow-pr` takes the forge login from the same sources as a local run that opens a pull request. The
+first one that exists is used:
+
+1. for GitHub.com with `ZEROSHOT_GITHUB_TOKEN_FILE` set: `GH_TOKEN`, otherwise that file
+2. the connection that you saved under the provider's
+   [default name](forge-delivery.md#docker-and-platform), for example with
+   `zeroshot connection set github --field GH_TOKEN`
+3. the token variables of the forge, then your login with `gh`, `glab` or `az`
+
+It reads the login again when the run has ended, so a token that you or a tool renewed in the meantime
+is used.
 
 Like a run, `--allow-pr` identifies GitHub.com, GitLab.com and Azure DevOps Services by the remote and
 other hosts by your `gh` or `glab` login. Select any other forge yourself, and also a host that both
-tools have a login for. Forgejo always needs this, with its login in `FORGEJO_HOST` and
-`FORGEJO_TOKEN`:
+tools have a login for. Forgejo always needs this. Its login is the saved connection `forgejo` or, as
+here, `FORGEJO_HOST` and `FORGEJO_TOKEN`:
 
 ```console
 export FORGEJO_HOST=https://forge.example FORGEJO_TOKEN=...
@@ -214,8 +237,10 @@ The base URL includes the installation path when there is one. These options sel
 remote; they do not change the remote. See [forge delivery](forge-delivery.md) for the providers and
 their logins.
 
-The remote, the login and branches that would be in the way are checked before anything runs, so a
-long run does not end at a problem that was there from the start.
+Before anything runs, the command checks the remote, your login, its permission to push and branches
+that would be in the way, so a long run does not end at a problem that was there from the start. The
+check starts a push without completing it, so it leaves nothing on the remote. Branch protection rules
+and server hooks answer only to the real push and can still refuse it.
 
 ### Base branch
 
@@ -233,10 +258,12 @@ one without commits.
 ### Delete remote benchmark branches
 
 The command never deletes remote branches. Close the pull requests, then delete the branches of a
-scenario. Replace `origin` if your remote has another name:
+scenario. Both commands use the push URL, which is where the benchmark pushed. Replace `origin` if your
+remote has another name:
 
 ```console
-git ls-remote --heads origin 'refs/heads/zeroshot-bench/status-json/*' | cut -f 2 | xargs git push origin --delete
+url="$(git remote get-url --push origin)"
+git ls-remote --heads "$url" 'refs/heads/zeroshot-bench/status-json/*' | cut -f 2 | xargs git push "$url" --delete
 ```
 
 ## Read a sample
@@ -448,6 +475,10 @@ The exit code is 0 when the complete sample is stored and everything you asked f
 includes a sample whose run failed, because the failure is a result: read `outcome.status`. Any other
 exit code means that there is no complete sample or that its delivery is incomplete.
 
+In two cases the exit code is 0 without the delivery you asked for: you pressed Ctrl-C during the
+measured run, or the run changed nothing, which gives no pull request. Scripts should read
+`delivery.remoteBranch` and `delivery.pullRequest`.
+
 - **Ctrl-C during the measured run** force-stops the run and stores its sample as `failed`, with the
   exit code 0. Press it once and wait for the output. The result is not pushed; stderr names the
   command to push it yourself.
@@ -458,9 +489,13 @@ exit code means that there is no complete sample or that its delivery is incompl
 - **The result cannot be collected**: nothing is delivered. The sample is stored with `branch`
   and `headCommit` set to `null`, the exit code is not 0, and the temporary checkout stays. See
   [the reasons and what to do](#when-the-result-cannot-be-collected).
-- **The command itself is killed**: the run continues without anyone to store its sample. Stop it with
-  [`zeroshot force-stop RUN_ID`](observe-and-control.md#stop-only-with-explicit-intent) and delete its
-  checkout in the `zeroshot-worktrees/benchmarks` folder beside the state folder.
+- **The command itself is killed during a run**: the run continues without anyone to store its sample.
+  Stop it with [`zeroshot force-stop RUN_ID`](observe-and-control.md#stop-only-with-explicit-intent)
+  and delete its checkout in the `zeroshot-worktrees/benchmarks` folder beside the state folder.
+- **The command itself is killed during the delivery**: the run has ended, so there is nothing to stop.
+  The sample is stored, but without a confirmed delivery: `remoteBranch` and `pullRequest` are `null`
+  and `timeMs` is 0. The remote may have received the branch or the pull request all the same, so look
+  there before you push the local branch yourself.
 
 ### When the result cannot be collected
 

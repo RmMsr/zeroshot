@@ -312,6 +312,7 @@ async fn prepare<B: NativeV2CliBackend>(
         level: arguments.delivery_level(),
         forge: arguments.source_forge(),
         root: &root,
+        invoking_directory: &directory,
         state_root: &state_root,
         scenario: name,
         start: &scenario.start_commit,
@@ -502,8 +503,10 @@ impl Benchmark {
         }
     }
 
-    /// Collects the result, delivers it, stores the sample and prints it. The checkout stays when the
-    /// result could not be collected completely, or when the run may still write to it.
+    /// Collects the result, stores the sample, delivers the result and prints the sample. The sample
+    /// is stored before the remote is contacted, so nothing that ends this command during the delivery
+    /// loses it, and again with what was delivered. The checkout stays when the result could not be
+    /// collected completely, or when the run may still write to it.
     async fn conclude(
         &self,
         measured: MeasuredRun,
@@ -521,10 +524,16 @@ impl Benchmark {
         let folder = SampleFolder::create(&self.state_root, &sample.scenario.name, &sample.id)
             .map_err(|error| kept(error.to_string()))?;
         let collected = self.collect(&run, &sample, &folder.patch()).await;
-        let mut delivered = Ok(());
         if let Ok((branch, head)) = &collected {
             sample.branch = Some(branch.clone());
             sample.head_commit = Some(head.clone());
+        }
+        folder
+            .store(&sample)
+            .map_err(|error| kept(error.to_string()))?;
+        let mut delivered = Ok(());
+        if let Ok((branch, head)) = &collected {
+            remove(&run.checkout);
             let result = CollectedResult {
                 sample: &sample.id,
                 branch,
@@ -533,13 +542,12 @@ impl Benchmark {
                 outcome: &sample.outcome,
             };
             delivered = self.deliver(&result, interrupt, &mut sample.delivery).await;
-            sample.wall_time_ms = sample.wall_time_ms.saturating_add(sample.delivery.time_ms);
-        }
-        folder
-            .store(&sample)
-            .map_err(|error| kept(error.to_string()))?;
-        if collected.is_ok() {
-            remove(&run.checkout);
+            if sample.delivery != Delivery::default() {
+                sample.wall_time_ms = sample.wall_time_ms.saturating_add(sample.delivery.time_ms);
+                folder.store(&sample).map_err(|error| {
+                    delivery_not_stored(&sample, (&error, delivered.as_ref().err()))
+                })?;
+            }
         }
         serde_json::to_writer(
             &mut *output,
@@ -624,6 +632,31 @@ impl Benchmark {
         delivery.time_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
         delivered
     }
+}
+
+/// The delivery is over, but the stored sample does not have it. This is the only place that tells
+/// what it did.
+fn delivery_not_stored(
+    sample: &Sample,
+    (error, problem): (&NativeV2CliError, Option<&String>),
+) -> NativeV2CliError {
+    let Delivery {
+        remote_branch,
+        pull_request,
+        ..
+    } = &sample.delivery;
+    let mut text = format!(
+        "{error}. The stored sample {} lacks its delivery. Its result is on the local branch {}; \
+         confirmed as pushed: {}; confirmed pull request: {}",
+        sample.id,
+        sample.branch.as_deref().unwrap_or("none"),
+        remote_branch.as_deref().unwrap_or("none"),
+        pull_request.as_deref().unwrap_or("none"),
+    );
+    if let Some(problem) = problem {
+        text.push_str(&format!(". The delivery is incomplete: {problem}"));
+    }
+    NativeV2CliError::Local(text)
 }
 
 fn remove(checkout: &Checkout) {

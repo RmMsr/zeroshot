@@ -1,5 +1,5 @@
 use super::*;
-use openengine_cluster_testkit::assertions::AssertValue;
+use openengine_cluster_testkit::assertions::{AssertError as _, AssertValue};
 use crate::source_code_provider::SourceGitCredential;
 
 const GIT_FIXTURE_BUDGET: Duration = Duration::from_secs(60);
@@ -288,6 +288,35 @@ async fn exact_checkout_and_captured_candidate_push_use_git_alone() {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn a_push_check_asks_the_receiving_side_and_changes_nothing() {
+    let repository = Repository::new();
+    let head = repository.commit("candidate");
+    let transport = repository.transport(
+        Path::new("git"),
+        &repository.workspace,
+        repository.remote.as_os_str(),
+    );
+    let refs = || git(&repository.remote, &["for-each-ref"]);
+    let before = refs();
+    let credential = SourceDeliveryCredential::token("");
+
+    transport
+        .check_push("feature", &head, credential)
+        .await
+        .assert_value();
+    assert_eq!(refs(), before);
+
+    // Reading still works with this value, and receiving does not.
+    let broken = ["config", "receive.fsckObjects", "notabool"];
+    git(&repository.remote, &broken);
+    let read = transport.read_ref("main", credential).await;
+    assert_eq!(read.assert_value(), Some(repository.base.clone()));
+    let error = transport.check_push("feature", &head, credential).await;
+    assert!(error.assert_error().to_string().contains("notabool"));
+    assert_eq!(refs(), before);
+}
+
 #[tokio::test]
 async fn an_accepted_push_with_a_lost_response_is_confirmed_through_git() {
     let repository = Repository::new();

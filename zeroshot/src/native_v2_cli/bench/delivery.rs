@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use openengine_cluster_protocol::{ResolvedSource, RunId, SourceRevisionId};
+use openengine_cluster_protocol::{ResolvedSource, RunId, SourceForgeIdentity, SourceRevisionId};
 use serde::{Deserialize, Serialize};
 
 use super::super::{NativeV2CliError, RunSourceForge};
-use super::super::local::native_forge::{self, NativeContext};
+use super::super::local::native_forge::{self, LocalLogins, NativeContext};
 use super::super::support::invalid;
 use super::run::BRANCH_ROOT;
 use super::sample::Outcome;
@@ -22,7 +22,8 @@ use crate::native_v2_local::{
 use crate::source_code_provider::adapters::contributed::forgejo::FORGEJO_PROVIDER_ID;
 use crate::source_code_provider::adapters::core::network::ForgeNetwork;
 use crate::source_code_provider::adapters::core::{
-    SourceDeliveryFactoryRequest, delivery_authority, delivery_uses_github, source_remote,
+    SourceDeliveryFactoryRequest, delivery_authority, delivery_uses_github, source_forge,
+    source_remote,
 };
 use crate::source_code_provider::{
     DeliveryTarget, SourceCapability, SourceDeliveryAuthority, SourceDeliveryCredential,
@@ -31,7 +32,9 @@ use crate::source_code_provider::{
 
 /// Private files of Git and forge clients, below the state root.
 const PRIVATE_FOLDER: &str = "benchmark-delivery";
-const READ_DEADLINE: Duration = Duration::from_secs(60);
+const CHECK_DEADLINE: Duration = Duration::from_secs(60);
+/// Takes the place of a sample ID in the check for write access, which never creates the branch.
+const WRITE_CHECK: &str = "write-check";
 /// A forge may see a branch only some time after Git has confirmed its push.
 const REVIEW_ATTEMPTS: usize = 5;
 const REVIEW_RETRY_DELAY: Duration = Duration::from_secs(3);
@@ -62,6 +65,7 @@ pub(super) struct DestinationRequest<'a> {
     /// The user's choice. Without it the forge must be known by its host name or a login.
     pub(super) forge: Option<RunSourceForge>,
     pub(super) root: &'a Path,
+    pub(super) invoking_directory: &'a Path,
     pub(super) state_root: &'a Path,
     pub(super) scenario: &'a str,
     pub(super) start: &'a SourceRevisionId,
@@ -77,10 +81,39 @@ pub(super) struct Destination {
     scenario: String,
     /// The base branch of all pull requests of this scenario, at its start commit.
     base: DeliveryTarget,
-    pull_request: bool,
-    /// Login of the forge API. A push alone needs only the user's own Git login.
-    token: Option<String>,
+    /// Only for a pull request. A push alone needs only the user's own Git login.
+    login: Option<ForgeLogin>,
     network: ForgeNetwork,
+}
+
+/// Login of the forge API. A token can expire during the runs, so this is what it takes to read it
+/// again.
+struct ForgeLogin {
+    forge: SourceForgeIdentity,
+    environment: BTreeMap<String, String>,
+    invoking_directory: PathBuf,
+    workspace: PathBuf,
+    state_root: PathBuf,
+    /// The token that passed the checks before the runs.
+    checked: String,
+}
+
+impl ForgeLogin {
+    async fn read(&self) -> Result<String, NativeV2CliError> {
+        let logins = LocalLogins {
+            environment: &self.environment,
+            invoking_directory: &self.invoking_directory,
+            workspace: &self.workspace,
+            state_root: &self.state_root,
+        };
+        native_forge::review_token_for(&self.forge, logins).await
+    }
+}
+
+/// The destination together with the login that is valid now.
+struct Access<'a> {
+    destination: &'a Destination,
+    token: Option<String>,
 }
 
 /// The collected result of a measured run.
@@ -107,7 +140,7 @@ impl Destination {
         let remote = checkout_delivery_remote(request.root).map_err(no_remote)?;
         let base = format!("{BRANCH_ROOT}/{}/base", request.scenario);
         let mut source = remote_source(remote, &base, request.start.clone()).map_err(unusable)?;
-        let token = if pull_request {
+        let login = if pull_request {
             Some(forge_login(&mut source, &request).await?)
         } else {
             None
@@ -120,71 +153,22 @@ impl Destination {
             scenario: request.scenario.to_owned(),
             base: DeliveryTarget::new(source.repository.as_str(), base, request.start.as_str())
                 .map_err(unusable)?,
-            pull_request,
-            token,
+            login,
             network: ForgeNetwork::from_snapshot(request.environment),
         };
-        destination.check(&setup).await?;
+        let token = destination
+            .login
+            .as_ref()
+            .map(|login| login.checked.clone());
+        destination.access(token).check(&setup).await?;
         Ok(Some(destination))
     }
 
-    async fn check(&self, setup: &Setup<'_>) -> Result<(), NativeV2CliError> {
-        if self.pull_request {
-            self.authority
-                .check_access(&self.base.repository, self.credential(), None)
-                .await
-                .map_err(|error| {
-                    invalid(&format!(
-                        "--allow-pr has no access to {} on its forge; check your forge login, or \
-                         use `--push`, which needs none: {}",
-                        self.base.repository,
-                        self.explain(&error)
-                    ))
-                })?;
+    fn access(&self, token: Option<String>) -> Access<'_> {
+        Access {
+            destination: self,
+            token,
         }
-        let remote = &self.remote;
-        for branch in [
-            BRANCH_ROOT.to_owned(),
-            format!("{BRANCH_ROOT}/{}", self.scenario),
-        ] {
-            if self.remote_head(setup, &branch).await?.is_some() {
-                return Err(invalid(&format!(
-                    "branch {branch} on {remote} prevents result branches named \
-                     {BRANCH_ROOT}/{}/SAMPLE-ID; rename or delete it there and retry",
-                    self.scenario
-                )));
-            }
-        }
-        if self.pull_request {
-            let base = self.remote_head(setup, &self.base.target_branch).await?;
-            self.require_base(base.as_deref())
-                .map_err(|problem| invalid(&problem))?;
-        }
-        Ok(())
-    }
-
-    async fn remote_head(
-        &self,
-        setup: &Setup<'_>,
-        branch: &str,
-    ) -> Result<Option<String>, NativeV2CliError> {
-        let mut credential = self.credential();
-        // The GitHub adapter pushes with this token as well.
-        if let Some(token) = self.token.as_deref().filter(|_| setup.uses_github()) {
-            credential = credential.with_github_git_token(token);
-        }
-        setup
-            .transport()
-            .read_ref(branch, credential)
-            .await
-            .map_err(|error| {
-                invalid(&format!(
-                    "could not read branch {branch} of {}; check the connection and your Git login \
-                     for this remote: {}",
-                    self.remote,
-                    self.explain(&error)
-                ))
-            })
     }
 
     /// Older pull requests of the scenario build on the base branch, so it never moves.
@@ -213,25 +197,39 @@ impl Destination {
         delivery: &mut Delivery,
     ) -> Result<(), String> {
         let branch = result.branch;
+        let token = match &self.login {
+            Some(login) => Some(login.read().await.map_err(|error| {
+                format!(
+                    "nothing was pushed, because your forge login could not be read again: {}. {}",
+                    reason(error),
+                    self.push_hint(branch)
+                )
+            })?),
+            None => None,
+        };
+        let access = self.access(token);
+        let pull_request = self.login.is_some();
         // Forges refuse a pull request without commits.
         let changed = result.head.as_str() != self.base.base_revision;
-        if self.pull_request && changed {
-            self.publish_base()
+        if pull_request && changed {
+            access
+                .publish_base()
                 .await
                 .map_err(|problem| format!("{problem}. {}", self.push_hint(branch)))?;
         }
-        self.push(branch, result.head.as_str())
+        access
+            .push(branch, result.head.as_str())
             .await
             .map_err(|error| {
                 format!(
                     "could not push {branch} to {}. {}. {}",
                     self.remote,
                     self.push_hint(branch),
-                    self.explain(&error)
+                    access.explain(&error)
                 )
             })?;
         delivery.remote_branch = Some(branch.to_owned());
-        if !self.pull_request {
+        if !pull_request {
             return Ok(());
         }
         if !changed {
@@ -240,13 +238,13 @@ impl Destination {
             );
             return Ok(());
         }
-        let link = self.open_pull_request(result).await.map_err(|error| {
+        let link = access.open_pull_request(result).await.map_err(|error| {
             format!(
                 "pushed {branch} to {}, but could not confirm its pull request. Look for it on the \
                  forge, or open a draft from {branch} into {} yourself. {}",
                 self.remote,
                 self.base.target_branch,
-                self.explain(&error)
+                access.explain(&error)
             )
         })?;
         delivery.pull_request = Some(link);
@@ -272,86 +270,6 @@ impl Destination {
         format!("Push it yourself with `git push {} {branch}`", self.remote)
     }
 
-    async fn publish_base(&self) -> Result<(), String> {
-        let branch = &self.base.target_branch;
-        let failed = |action: &str, error: &SourceDeliveryError| {
-            format!(
-                "could not {action} the base branch {branch} on {}: {}",
-                self.remote,
-                self.explain(error)
-            )
-        };
-        let read = SourceDeliveryRead {
-            include_terminal_reviews: false,
-            target: &self.base,
-            head_branch: branch,
-            known_review: None,
-            include_review: false,
-        };
-        let observed = self
-            .authority
-            .observe_delivery(read, self.credential())
-            .await
-            .map_err(|error| failed("read", &error))?
-            .head_revision;
-        self.require_base(observed.as_deref())?;
-        if observed.is_none() {
-            self.push(branch, &self.base.base_revision)
-                .await
-                .map_err(|error| failed("push", &error))?;
-        }
-        Ok(())
-    }
-
-    async fn push(&self, branch: &str, revision: &str) -> Result<(), SourceDeliveryError> {
-        let request = SourcePushRequest {
-            workspace: self.root.clone(),
-            target: self.base.clone(),
-            head_branch: branch.to_owned(),
-            head_revision: revision.to_owned(),
-        };
-        self.authority
-            .push_branch(&request, self.credential())
-            .await
-    }
-
-    /// Opens the draft and answers with its link.
-    async fn open_pull_request(
-        &self,
-        result: &CollectedResult<'_>,
-    ) -> Result<String, SourceDeliveryError> {
-        let request = SourceReviewRequest {
-            known_review: None,
-            include_terminal_reviews: false,
-            target: self.base.clone(),
-            head_branch: result.branch.to_owned(),
-            head_revision: result.head.as_str().to_owned(),
-            draft: true,
-            title: format!("[Benchmark] {} {}", self.scenario, result.sample),
-            description: self.description(result),
-            source_issue: None,
-            issue_link: None,
-        };
-        let mut attempt = 1;
-        let review = loop {
-            let opened = self
-                .authority
-                .open_or_update_review(&request, self.credential())
-                .await;
-            match opened {
-                Err(error) if attempt < REVIEW_ATTEMPTS && may_pass_later(&error) => {
-                    attempt += 1;
-                    tokio::time::sleep(REVIEW_RETRY_DELAY).await;
-                }
-                opened => break opened?,
-            }
-        };
-        self.authority
-            .review_links(&review)?
-            .map(|links| links.url)
-            .ok_or_else(|| SourceDeliveryError::identity("the forge has no link for it"))
-    }
-
     /// Leaves out the scenario's input: mentions and closing keywords in it would take effect.
     fn description(&self, result: &CollectedResult<'_>) -> String {
         let outcome = match result.outcome {
@@ -366,14 +284,180 @@ impl Destination {
             self.base.base_revision
         )
     }
+}
+
+impl Access<'_> {
+    async fn check(&self, setup: &Setup<'_>) -> Result<(), NativeV2CliError> {
+        let Destination {
+            authority,
+            remote,
+            scenario,
+            base,
+            login,
+            ..
+        } = self.destination;
+        if login.is_some() {
+            authority
+                .check_access(&base.repository, self.credential(), None)
+                .await
+                .map_err(|error| {
+                    invalid(&format!(
+                        "--allow-pr has no access to {} on its forge; check your forge login, or \
+                         use `--push`, which needs none: {}",
+                        base.repository,
+                        self.explain(&error)
+                    ))
+                })?;
+        }
+        for branch in [BRANCH_ROOT.to_owned(), format!("{BRANCH_ROOT}/{scenario}")] {
+            if self.remote_head(setup, &branch).await?.is_some() {
+                return Err(invalid(&format!(
+                    "branch {branch} on {remote} prevents result branches named \
+                     {BRANCH_ROOT}/{scenario}/SAMPLE-ID; rename or delete it there and retry"
+                )));
+            }
+        }
+        if login.is_some() {
+            let observed = self.remote_head(setup, &base.target_branch).await?;
+            self.destination
+                .require_base(observed.as_deref())
+                .map_err(|problem| invalid(&problem))?;
+        }
+        let branch = format!("{BRANCH_ROOT}/{scenario}/{WRITE_CHECK}");
+        setup
+            .transport()
+            .check_push(&branch, &base.base_revision, self.git_credential(setup))
+            .await
+            .map_err(|error| {
+                invalid(&format!(
+                    "{remote} can be read but not pushed to; check your Git login for this remote \
+                     and its permission to push: {}",
+                    self.explain(&error)
+                ))
+            })
+    }
+
+    async fn remote_head(
+        &self,
+        setup: &Setup<'_>,
+        branch: &str,
+    ) -> Result<Option<String>, NativeV2CliError> {
+        setup
+            .transport()
+            .read_ref(branch, self.git_credential(setup))
+            .await
+            .map_err(|error| {
+                invalid(&format!(
+                    "could not read branch {branch} of {}; check the connection and your Git login \
+                     for this remote: {}",
+                    self.destination.remote,
+                    self.explain(&error)
+                ))
+            })
+    }
+
+    /// The GitHub adapter pushes with the token of the API as well.
+    fn git_credential(&self, setup: &Setup<'_>) -> SourceDeliveryCredential<'_> {
+        let credential = self.credential();
+        match self.token.as_deref().filter(|_| setup.uses_github()) {
+            Some(token) => credential.with_github_git_token(token),
+            None => credential,
+        }
+    }
+
+    async fn publish_base(&self) -> Result<(), String> {
+        let destination = self.destination;
+        let branch = &destination.base.target_branch;
+        let failed = |action: &str, error: &SourceDeliveryError| {
+            format!(
+                "could not {action} the base branch {branch} on {}: {}",
+                destination.remote,
+                self.explain(error)
+            )
+        };
+        let read = SourceDeliveryRead {
+            include_terminal_reviews: false,
+            target: &destination.base,
+            head_branch: branch,
+            known_review: None,
+            include_review: false,
+        };
+        let observed = destination
+            .authority
+            .observe_delivery(read, self.credential())
+            .await
+            .map_err(|error| failed("read", &error))?
+            .head_revision;
+        destination.require_base(observed.as_deref())?;
+        if observed.is_none() {
+            self.push(branch, &destination.base.base_revision)
+                .await
+                .map_err(|error| failed("push", &error))?;
+        }
+        Ok(())
+    }
+
+    async fn push(&self, branch: &str, revision: &str) -> Result<(), SourceDeliveryError> {
+        let request = SourcePushRequest {
+            workspace: self.destination.root.clone(),
+            target: self.destination.base.clone(),
+            head_branch: branch.to_owned(),
+            head_revision: revision.to_owned(),
+        };
+        self.destination
+            .authority
+            .push_branch(&request, self.credential())
+            .await
+    }
+
+    /// Opens the draft and answers with its link.
+    async fn open_pull_request(
+        &self,
+        result: &CollectedResult<'_>,
+    ) -> Result<String, SourceDeliveryError> {
+        let destination = self.destination;
+        let request = SourceReviewRequest {
+            known_review: None,
+            include_terminal_reviews: false,
+            target: destination.base.clone(),
+            head_branch: result.branch.to_owned(),
+            head_revision: result.head.as_str().to_owned(),
+            draft: true,
+            title: format!("[Benchmark] {} {}", destination.scenario, result.sample),
+            description: destination.description(result),
+            source_issue: None,
+            issue_link: None,
+        };
+        let mut attempt = 1;
+        let review = loop {
+            let opened = destination
+                .authority
+                .open_or_update_review(&request, self.credential())
+                .await;
+            match opened {
+                Err(error) if attempt < REVIEW_ATTEMPTS && may_pass_later(&error) => {
+                    attempt += 1;
+                    tokio::time::sleep(REVIEW_RETRY_DELAY).await;
+                }
+                opened => break opened?,
+            }
+        };
+        destination
+            .authority
+            .review_links(&review)?
+            .map(|links| links.url)
+            .ok_or_else(|| SourceDeliveryError::identity("the forge has no link for it"))
+    }
 
     fn credential(&self) -> SourceDeliveryCredential<'_> {
         SourceDeliveryCredential::token(self.token.as_deref().unwrap_or(""))
     }
 
     fn explain(&self, error: &SourceDeliveryError) -> String {
-        let text = self.network.redact(&error.to_string());
-        redact(&text, self.token.as_slice())
+        let Destination { login, network, .. } = self.destination;
+        let checked = login.as_ref().map(|login| login.checked.clone());
+        let tokens: Vec<_> = self.token.iter().cloned().chain(checked).collect();
+        redact(&network.redact(&error.to_string()), &tokens)
     }
 }
 
@@ -384,73 +468,113 @@ fn may_pass_later(error: &SourceDeliveryError) -> bool {
 
 fn no_remote(error: DeliveryRemoteError) -> NativeV2CliError {
     let problem = match error {
-        DeliveryRemoteError::Upstream { remote } => format!(
-            "--push and --allow-pr use {remote}, the upstream remote of the current branch, but it \
-             has no HTTPS or SSH URL without credentials. Change its URL, or configure another \
-             upstream"
-        ),
-        DeliveryRemoteError::UnknownUpstream => {
-            "--push and --allow-pr use the upstream remote of the current branch, but the branch \
-             names none of the remotes that `git remote` lists. Configure an upstream"
+        DeliveryRemoteError::Unreadable => {
+            "Git could not tell which remote the current branch is pushed to. Check that \
+             `git status` and `git remote --verbose` work, and that the branch has a UTF-8 name"
                 .to_owned()
         }
-        DeliveryRemoteError::NoSingleRemote => {
-            "--push and --allow-pr found no remote to use; they need an HTTPS or SSH URL without \
-             credentials, on the upstream remote of the current branch or on the only such remote. \
-             Configure an upstream"
+        DeliveryRemoteError::UnknownRemote { setting } => format!(
+            "the Git setting {setting} names none of the remotes that `git remote` lists. {}",
+            select_with(&setting)
+        ),
+        DeliveryRemoteError::Unusable { remote, setting } => {
+            let (origin, alternative) = match setting {
+                Some(setting) => (
+                    format!("which the Git setting {setting} selects"),
+                    format!(" {}", select_with(&setting)),
+                ),
+                None => ("the only remote".to_owned(), String::new()),
+            };
+            format!(
+                "remote {remote}, {origin}, needs exactly one push URL, an HTTPS or SSH URL without \
+                 credentials. `git remote get-url --push --all {remote}` shows what it has, and \
+                 `git remote set-url --push {remote} URL` changes it.{alternative}"
+            )
+        }
+        DeliveryRemoteError::NoRemote => {
+            "this repository has no remote. Add one with `git remote add NAME URL`".to_owned()
+        }
+        DeliveryRemoteError::SeveralRemotes { detached: false } => {
+            "the current branch names no remote, and there are several. Select one with \
+             `git branch --set-upstream-to=REMOTE/BRANCH` or `git config remote.pushDefault REMOTE`"
+                .to_owned()
+        }
+        DeliveryRemoteError::SeveralRemotes { detached: true } => {
+            "HEAD is detached, and there are several remotes. Check out a branch that has an \
+             upstream, or select a remote with `git config remote.pushDefault REMOTE`"
                 .to_owned()
         }
     };
     invalid(&format!(
-        "{problem} with `git branch --set-upstream-to=REMOTE/BRANCH` and retry"
+        "--push and --allow-pr push where `git push` sends the current branch, but {problem}"
     ))
+}
+
+/// How to select another remote where `setting` decides.
+fn select_with(setting: &str) -> String {
+    if setting.ends_with(".remote") {
+        "Select another remote with `git branch --set-upstream-to=REMOTE/BRANCH`".to_owned()
+    } else {
+        format!("Select another remote with `git config {setting} REMOTE`")
+    }
+}
+
+/// The text of a problem, without the name of a local controller that takes no part here.
+fn reason(error: NativeV2CliError) -> String {
+    match error {
+        NativeV2CliError::Local(problem) => problem,
+        error => error.to_string(),
+    }
 }
 
 fn unusable(error: impl std::fmt::Display) -> NativeV2CliError {
     invalid(&error.to_string())
 }
 
-/// Identifies the forge of `source` and answers with the user's login for its API.
+/// Identifies the forge of `source` and reads the user's login for its API.
 async fn forge_login(
     source: &mut ResolvedSource,
     request: &DestinationRequest<'_>,
-) -> Result<String, NativeV2CliError> {
-    let context = NativeContext {
-        environment: request.environment,
-        directory: request.root,
-    };
+) -> Result<ForgeLogin, NativeV2CliError> {
     let refused = |error: NativeV2CliError| {
         invalid(&format!(
-            "--allow-pr needs a supported forge and your login for it: {error}. `--push` works with \
-             any Git host"
+            "--allow-pr needs a supported forge and your login for it: {}. `--push` works with any \
+             Git host",
+            reason(error)
         ))
     };
     match &request.forge {
         Some(selection) => {
             native_forge::select_source_forge(source, selection).map_err(refused)?;
         }
-        None => native_forge::enrich_source(source, context)
-            .await
-            .map_err(|error| {
-                invalid(&format!(
-                    "--allow-pr could not identify the forge of your remote: {error}. Or select it \
-                     with `--source-provider PROVIDER --source-base-url URL`; Forgejo always needs \
-                     this, with the provider {FORGEJO_PROVIDER_ID}. `--push` works with any Git host"
-                ))
-            })?,
+        None => {
+            let context = NativeContext {
+                environment: request.environment,
+                directory: request.root,
+            };
+            native_forge::enrich_source(source, context)
+                .await
+                .map_err(|error| {
+                    invalid(&format!(
+                        "--allow-pr could not identify the forge of your remote: {}. Or select it \
+                         with `--source-provider PROVIDER --source-base-url URL`; Forgejo always \
+                         needs this, with the provider {FORGEJO_PROVIDER_ID}. `--push` works with \
+                         any Git host",
+                        reason(error)
+                    ))
+                })?;
+        }
     }
-    let forge = source
-        .remote
-        .as_ref()
-        .and_then(|remote| remote.forge.as_ref())
-        .ok_or_else(|| {
-            refused(NativeV2CliError::Local(
-                "the remote belongs to none".to_owned(),
-            ))
-        })?;
-    native_forge::token_for(forge, context)
-        .await
-        .map_err(refused)
+    let mut login = ForgeLogin {
+        forge: source_forge(source).expect("both branches above store the forge or fail"),
+        environment: request.environment.clone(),
+        invoking_directory: request.invoking_directory.to_owned(),
+        workspace: request.root.to_owned(),
+        state_root: request.state_root.to_owned(),
+        checked: String::new(),
+    };
+    login.checked = login.read().await.map_err(refused)?;
+    Ok(login)
 }
 
 /// The trusted programs and folders behind [`Destination`].
@@ -507,7 +631,8 @@ impl<'a> Setup<'a> {
         delivery_authority(request, None, None).map_err(unusable)
     }
 
-    /// Reads refs like the authority's own transport, but from Git itself for every forge.
+    /// Reads refs and checks a push like the authority's own transport, but with Git itself for
+    /// every forge.
     fn transport(&self) -> GitTransport {
         let config = GitTransportConfig {
             git_program: self.git.clone(),
@@ -516,9 +641,9 @@ impl<'a> Setup<'a> {
             private_directory: self.private.clone(),
             identity: None,
             local_environment: Some(self.request.environment.clone()),
-            deadline: READ_DEADLINE,
+            deadline: CHECK_DEADLINE,
         };
-        GitTransport::new(config, source_remote(self.source))
+        GitTransport::new(config, source_remote(self.source)).with_named_refs_only(true)
     }
 
     fn uses_github(&self) -> bool {
