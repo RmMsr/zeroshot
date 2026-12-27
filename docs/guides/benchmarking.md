@@ -195,8 +195,10 @@ loop is entered. A review loop that passes in its third round has 3 `loopIterati
 When a verifier crashes and its `attempts` allow another try, that try counts in `attemptRetries` and
 not in `retries`.
 
-In these measurements `null` means unknown, not zero. Only the `tokenUsage` of a node is also `null`
-when the node used no model.
+In these measurements `null` means unknown, not zero. Only `tokenUsage` is different: it is `null` when
+no usage was recorded, for a node that was never reached or for the whole sample. Scripts report zero
+tokens. When the usage of an execution was lost, for example because the run's controller died,
+`complete` is `false` and the counts are only the known part.
 
 `digest` identifies the task. It is the SHA-256 of the scenario's `schema`, `repository`,
 `startCommit`, `referenceCommit` and `input`, written as compact JSON with sorted keys and `null` for
@@ -267,7 +269,8 @@ map. A failed or interrupted run has a breakdown of the work it did.
 - `toolMs`: at least one tool call was running. Tool calls that overlap count once.
 - `agentMs`: the harness was running without a tool call. This includes waiting for the model and the
   provider's retries.
-- `waitingMs`: the node was executing without a harness, for example while Zeroshot prepared it.
+- `waitingMs`: the node was executing without a harness, for example while Zeroshot prepared it or when
+  the harness could not be started.
 
 The time of a script is tool time, that of a decision is agent time, and that of a node which waits
 for an answer is waiting time.
@@ -277,8 +280,10 @@ of the run. Without parallel nodes, `totalMs` and `outsideNodesMs` add up to `wa
 run in parallel each count their own time, so their sum can exceed the wall time.
 
 One unknown part makes the sum unknown. `agentMs` and `toolMs` are `null` when a
-[harness does not report](#what-each-harness-reports) when its tool calls start and end. All times of a
-node are `null` when the end of one of its executions was not recorded.
+[harness does not report](#what-each-harness-reports) when its tool calls start and end. `waitingMs` is
+`null` as well when the measurement of an agent was lost, for example because the run's controller died;
+then only `totalMs` is known. All times of a node are `null` when the end of one of its executions was
+not recorded.
 
 ### Cost
 
@@ -288,7 +293,8 @@ your bill.
 
 `cost` is left out when no harness stated an amount. When only a part of the model work has one, `usd`
 is the sum of that part and `complete` is `false`. A stated zero for used tokens counts as no amount,
-because harnesses write it for models whose price they do not know.
+because harnesses write it for models whose price they do not know. An agent whose harness could not be
+started did no model work and leaves `complete` as it is.
 
 ### What each harness reports
 
@@ -302,10 +308,11 @@ because harnesses write it for models whose price they do not know.
 | OpenCode    | no                  | yes  |
 | Pi          | yes                 | yes  |
 
-The total and waiting time are known for all of them. A value can still be missing, for example the
+The total and waiting time do not depend on the harness. A value can still be missing, for example the
 cost of an agent that was stopped before it stated one. Hermes states a cost for each model call. When
 one of them has none, for example because it failed or its model has no known price, the cost of that
-agent is unknown instead of too low.
+agent is unknown instead of too low. The same holds for an OpenCode agent that used a subagent, because
+OpenCode does not report what the subagent cost.
 
 ### Inspect the result
 
