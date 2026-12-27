@@ -197,8 +197,9 @@ not in `retries`.
 
 In these measurements `null` means unknown, not zero. Only `tokenUsage` is different: it is `null` when
 no usage was recorded, for a node that was never reached or for the whole sample. Scripts report zero
-tokens. When the usage of an execution was lost, for example because the run's controller died,
-`complete` is `false` and the counts are only the known part.
+tokens. When the usage of an execution was lost, for example because the run's controller died, or when
+a harness [does not report a part of its model work](#what-each-harness-reports), `complete` is `false`
+and the counts are only the known part.
 
 `digest` identifies the task. It is the SHA-256 of the scenario's `schema`, `repository`,
 `startCommit`, `referenceCommit` and `input`, written as compact JSON with sorted keys and `null` for
@@ -269,8 +270,8 @@ map. A failed or interrupted run has a breakdown of the work it did.
 - `toolMs`: at least one tool call was running. Tool calls that overlap count once.
 - `agentMs`: the harness was running without a tool call. This includes waiting for the model and the
   provider's retries.
-- `waitingMs`: the node was executing without a harness, for example while Zeroshot prepared it or when
-  the harness could not be started.
+- `waitingMs`: the node was executing without a harness, for example while Zeroshot prepared it, when
+  the harness could not be started or when the agent ended before that, as with refused credentials.
 
 The time of a script is tool time, that of a decision is agent time, and that of a node which waits
 for an answer is waiting time.
@@ -294,7 +295,8 @@ your bill.
 `cost` is left out when no harness stated an amount. When only a part of the model work has one, `usd`
 is the sum of that part and `complete` is `false`. A stated zero for used tokens counts as no amount,
 because harnesses write it for models whose price they do not know. An agent whose harness could not be
-started did no model work and leaves `complete` as it is.
+started, or that ended before its harness was launched, for example because its credentials were
+refused, did no model work and leaves `complete` as it is.
 
 ### What each harness reports
 
@@ -311,8 +313,9 @@ started did no model work and leaves `complete` as it is.
 The total and waiting time do not depend on the harness. A value can still be missing, for example the
 cost of an agent that was stopped before it stated one. Hermes states a cost for each model call. When
 one of them has none, for example because it failed or its model has no known price, the cost of that
-agent is unknown instead of too low. The same holds for an OpenCode agent that used a subagent, because
-OpenCode does not report what the subagent cost.
+agent is unknown instead of too low. An OpenCode agent that used a subagent has an unknown cost and
+incomplete token usage, because OpenCode reports neither the tokens nor the cost of the subagent. A Pi
+compaction without stated usage has the same effect.
 
 ### Inspect the result
 

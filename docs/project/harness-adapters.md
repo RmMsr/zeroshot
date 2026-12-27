@@ -213,6 +213,8 @@ finishes its turns with the shared `provider_process::turn` helpers implements `
 - Cost: the amount the harness states, read with `stated_cost`. Report nothing when it states none;
   never calculate one from tokens or prices.
 
+Model work that the harness hides, such as that of a subagent, makes both usage and cost unknown.
+
 [Benchmark samples](../guides/benchmarking.md#what-each-harness-reports) show these values. Add the
 harness to the table there.
 
