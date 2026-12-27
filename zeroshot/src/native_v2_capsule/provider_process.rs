@@ -252,6 +252,7 @@ pub(crate) async fn open_provider_process_with_cancellation(
     control: &DriverControl,
     cancellation: crate::execution::driver::DriverCancellation,
 ) -> Result<Result<ProviderProcess, ProcessRunnerError>, NodeRunnerError> {
+    control.mark_launch_attempted();
     files.begin_process();
     let clock = InvocationClock::start();
     match files.runner.open(command, cancellation).await {

@@ -249,6 +249,7 @@ async fn a_launch_that_started_nothing_records_that_no_harness_ran() {
             assert!(matches!(opened, Ok(Err(ProcessRunnerError::Launch(_)))));
         }
         files.ensure_idle().assert_value();
+        assert!(control.launch_attempted());
         drop(control);
         let not_started =
             DurableNodeEvent::InvocationMeasured(Some(InvocationMeasurement::NOT_STARTED));

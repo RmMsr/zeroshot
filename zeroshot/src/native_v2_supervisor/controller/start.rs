@@ -1,10 +1,17 @@
 use super::*;
+use crate::native_v2_contract::InvocationMeasurement;
 use super::resolution::InitialEnvironment;
 use tokio::time::Instant;
 
 pub(super) struct PendingNode {
     pub(super) invocation: NodeInvocation,
     pub(super) dispatch: crate::native_v2_runner::NodeDispatchMetadata,
+}
+
+enum Startup {
+    Started(NodeHandle),
+    /// The execution ended before a handle existed.
+    Settled(DispatchResult),
 }
 
 impl NativeV2Supervisor {
@@ -35,19 +42,47 @@ impl NativeV2Supervisor {
         deadline: Option<Instant>,
         mut cancel: oneshot::Receiver<ExecutionInterrupt>,
     ) -> Result<DispatchResult, NativeV2SupervisorError> {
+        let execution = pending.invocation.reference.execution;
+        let is_agent = matches!(
+            pending.invocation.binding,
+            crate::native_v2_contract::NodeRuntimeBinding::Agent { .. }
+        );
+        match self.start_node(pending, deadline, &mut cancel).await? {
+            Startup::Started(handle) => self.run_started_node(handle, deadline, cancel).await,
+            Startup::Settled(result) => {
+                // `NodeRunner::start` leaves no work behind without a handle, so no harness ran.
+                // The ledger accepts this only before the execution is settled.
+                if is_agent {
+                    self.record_failure_logs(vec![RunEvent::InvocationMeasured {
+                        execution,
+                        measurement: Some(InvocationMeasurement::NOT_STARTED),
+                    }])
+                    .await;
+                }
+                Ok(result)
+            }
+        }
+    }
+
+    async fn start_node(
+        &self,
+        pending: PendingNode,
+        deadline: Option<Instant>,
+        cancel: &mut oneshot::Receiver<ExecutionInterrupt>,
+    ) -> Result<Startup, NativeV2SupervisorError> {
         let PendingNode {
             invocation,
             dispatch,
         } = pending;
         let environment = match self
-            .resolve_initial_environment(&invocation, deadline, &mut cancel)
+            .resolve_initial_environment(&invocation, deadline, cancel)
             .await?
         {
             InitialEnvironment::Ready(environment) => environment,
-            InitialEnvironment::Stopped(result) => return Ok(result),
+            InitialEnvironment::Stopped(result) => return Ok(Startup::Settled(result)),
         };
-        if let Some(stopped) = self.startup_interrupt(deadline, &mut cancel) {
-            return Ok(stopped);
+        if let Some(stopped) = self.startup_interrupt(deadline, cancel) {
+            return Ok(Startup::Settled(stopped));
         }
         let delivery_state = if matches!(
             invocation.binding,
@@ -69,15 +104,14 @@ impl NativeV2Supervisor {
             invocation,
             environment,
         };
-        let handle = tokio::select! {
+        Ok(tokio::select! {
             biased;
             result = self.runner.start(request) => match result {
-                Ok(handle) => handle,
-                Err(error) => return Ok(DispatchResult::Completed(Err(error))),
+                Ok(handle) => Startup::Started(handle),
+                Err(error) => Startup::Settled(DispatchResult::Completed(Err(error))),
             },
-            stopped = self.wait_startup_interrupt(deadline, &mut cancel) => return Ok(stopped),
-        };
-        self.run_started_node(handle, deadline, cancel).await
+            stopped = self.wait_startup_interrupt(deadline, cancel) => Startup::Settled(stopped),
+        })
     }
 
     async fn run_started_node(

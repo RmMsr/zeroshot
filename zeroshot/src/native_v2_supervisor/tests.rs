@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::native_v2_admission::NativeV2Admission;
-use crate::native_v2_contract::RunSubmission;
+use crate::native_v2_contract::{InvocationMeasurement, RunSubmission, TokenUsageDelta};
 use crate::execution::SessionScope;
 use crate::native_v2_runner::test_support::CountingSession;
 use crate::native_v2_runner::{
@@ -56,6 +56,8 @@ enum Behavior {
     Together(Arc<tokio::sync::Barrier>),
     CancelAfterStart(Arc<tokio::sync::Barrier>, NodeRunnerError),
     VerifierThenHang(WorkerOutcome),
+    /// Records one harness invocation with its usage, as an adapter does.
+    Measured(InvocationMeasurement, TokenUsageDelta),
     Hang,
 }
 
@@ -190,6 +192,11 @@ impl NodeDriver for FakeDriver {
                 control.cancelled().await;
                 self.state().cancellations.push(node.clone());
                 Err(NodeRunnerError::Cancelled)
+            }
+            Behavior::Measured(measurement, usage) => {
+                control.record_token_usage(Some(usage)).await?;
+                control.record_invocation(Some(measurement)).await;
+                Ok(success_for(invocation.role))
             }
             Behavior::Fail(error) => Err(error),
             Behavior::Reported { message, result } => {
@@ -366,6 +373,11 @@ async fn harness_with_options(
                 )
             }) {
                 return (name, json!({"kind":"request"}));
+            }
+            if name == "script" {
+                let binding =
+                    json!({"kind": "script", "command": ["true"], "connections": connections});
+                return (name, binding);
             }
             (
                 name,

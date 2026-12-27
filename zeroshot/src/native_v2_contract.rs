@@ -336,8 +336,8 @@ pub struct InvocationMeasurement {
 }
 
 impl InvocationMeasurement {
-    /// Stands for a launch that certainly started no harness process, so nothing about it is
-    /// unknown.
+    /// Stands for an execution that ended before it launched a harness, or for a launch that
+    /// certainly started no harness process, so nothing about it is unknown.
     pub(crate) const NOT_STARTED: Self = Self {
         duration_ms: 0,
         tool_ms: Some(0),

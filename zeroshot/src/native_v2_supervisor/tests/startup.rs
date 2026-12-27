@@ -45,10 +45,14 @@ impl NodeRunner for DelayedRunner {
 }
 
 async fn hanging_worker(timeout: Option<u64>) -> Harness {
+    hanging_step("worker", timeout).await
+}
+
+async fn hanging_step(name: &'static str, timeout: Option<u64>) -> Harness {
     harness(
-        super::resolution::worker_graph(timeout),
+        super::resolution::single_step_graph(name, timeout),
         Value::Null,
-        FakeDriver::scripted([("worker", vec![Behavior::Hang])]),
+        FakeDriver::scripted([(name, vec![Behavior::Hang])]),
     )
     .await
 }
@@ -111,6 +115,7 @@ async fn force_stop_and_runtime_loss_cancel_a_never_ready_start_without_late_wor
                 .assert_value();
         } else {
             force_stop_and_join(&harness, drive).await;
+            super::resolution::assert_no_harness_started(&harness, "worker").await;
         }
         assert_eq!(delayed.dropped.load(Ordering::SeqCst), 1);
         delayed.release.notify_one();
@@ -133,6 +138,7 @@ async fn deadline_cancels_a_never_ready_start_before_live_registration() {
         .assert_value();
     assert_eq!(delayed.dropped.load(Ordering::SeqCst), 1);
     assert_eq!(harness.driver.starts("worker"), 0);
+    super::resolution::assert_no_harness_started(&harness, "worker").await;
     assert!(registrar.registered.lock().assert_value().is_empty());
     let stored = stored_run(&harness.ledger).await;
     assert_eq!(
@@ -146,6 +152,35 @@ async fn deadline_cancels_a_never_ready_start_before_live_registration() {
         Some(&WorkerOutcome::declared_failure(WorkerErrorCode::Timeout))
     );
     assert_terminal_is_last(&harness).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_script_whose_start_never_became_ready_records_no_harness_invocation() {
+    let mut harness = hanging_step("script", Some(20)).await;
+    let delayed = with_delayed_start(&mut harness, "script");
+    harness.supervisor.drive().await.assert_value();
+    assert_eq!(delayed.dropped.load(Ordering::SeqCst), 1);
+    let accounting = super::resolution::accounting(&harness, "script").await;
+    assert_eq!(accounting, (vec![], 0));
+}
+
+struct RefusingRunner;
+
+#[async_trait]
+impl NodeRunner for RefusingRunner {
+    async fn start(&self, _request: NodeRunRequest) -> Result<NodeHandle, NodeRunnerError> {
+        Err(NodeRunnerError::ExecutionActive)
+    }
+
+    async fn close_run(&self, _run_id: &RunId) {}
+}
+
+#[tokio::test]
+async fn a_refused_start_records_that_no_harness_ran() {
+    let mut harness = hanging_worker(None).await;
+    harness.supervisor.runner = Arc::new(RefusingRunner);
+    harness.supervisor.drive().await.assert_value();
+    super::resolution::assert_no_harness_started(&harness, "worker").await;
 }
 
 async fn assert_terminal_is_last(harness: &Harness) {
