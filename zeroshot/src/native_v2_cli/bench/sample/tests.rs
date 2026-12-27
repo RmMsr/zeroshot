@@ -97,20 +97,29 @@ fn a_broken_down_sample_reads_back_as_it_was_stored() {
 }
 
 #[test]
-fn a_sample_from_before_the_breakdown_has_unknown_values() {
-    let mut old = document();
-    let fields = old.as_object_mut().assert_value();
-    for field in [
+fn a_sample_from_an_earlier_version_has_unknown_values() {
+    let conditions = ["conditions", "fingerprint", "host"];
+    let breakdown = [
         "loopIterations",
         "executions",
         "attemptRetries",
         "time",
         "nodes",
-    ] {
-        fields.remove(field).assert_value();
+    ];
+    // The first version had neither, the second one the breakdown only.
+    for missing in [[&conditions[..], &breakdown].concat(), conditions.to_vec()] {
+        let mut old = document();
+        let mut expected = document();
+        for field in missing {
+            old.as_object_mut()
+                .assert_value()
+                .remove(field)
+                .assert_value();
+            expected[field] = Value::Null;
+        }
+        let sample: Sample = serde_json::from_value(old).assert_value();
+        assert_eq!(serde_json::to_value(&sample).assert_value(), expected);
     }
-    let sample: Sample = serde_json::from_value(old).assert_value();
-    assert_eq!(serde_json::to_value(&sample).assert_value(), document());
 }
 
 #[test]
@@ -147,14 +156,19 @@ fn unknown_fields_are_rejected_at_every_level() {
 }
 
 #[test]
-fn a_sample_without_its_starting_conditions_is_rejected() {
-    for field in ["conditions", "fingerprint", "host"] {
+fn incomplete_starting_conditions_are_rejected() {
+    for (place, field) in [
+        ("/conditions", "runtimePlan"),
+        ("/conditions/runtimePlan", "digest"),
+        ("/host", "operatingSystem"),
+    ] {
         let mut sample = document();
-        sample.as_object_mut().assert_value().remove(field);
+        let object = sample.pointer_mut(place).assert_value();
+        object.as_object_mut().assert_value().remove(field);
         let error = serde_json::from_value::<Sample>(sample)
             .assert_error()
             .to_string();
-        assert!(error.contains(field), "{error}");
+        assert!(error.contains(field), "{place}: {error}");
     }
 }
 

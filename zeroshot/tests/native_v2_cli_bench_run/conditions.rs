@@ -27,6 +27,7 @@ pub(super) fn expected(fixture: &Fixture) -> Value {
     let mut plan = fixture.read("runtime.json");
     // A benchmark never learns from its runs.
     plan["globalAgents"] = json!({"postmortem": {"enabled": false}});
+    plan["maxConcurrency"] = json!(64);
     let plan = normalized::<RuntimePlan>(plan);
     json!({
         "zeroshotVersion": env!("CARGO_PKG_VERSION"),

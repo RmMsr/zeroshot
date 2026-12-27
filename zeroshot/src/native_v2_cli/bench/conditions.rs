@@ -2,8 +2,9 @@
 use std::collections::BTreeMap;
 
 use openengine_cluster_protocol::{
-    GraphSpec, HarnessId, ModelId, NodeName, NodeRuntimeBinding, ProviderId, ReasoningEffort,
-    RunSize, RuntimePlan, Sha256Digest,
+    ActiveMemoryConfig, GraphSpec, HarnessId, ModelId, NodeName, NodeRuntimeBinding,
+    PositiveInteger, PostmortemConfig, ProviderId, ReasoningEffort, RunSize, RuntimePlan,
+    Sha256Digest,
 };
 use serde::{Deserialize, Serialize};
 
@@ -70,10 +71,7 @@ struct NodeConditions {
 impl Conditions {
     /// Everything that the submitted request fixes. What only the controller knows is unknown.
     pub(super) fn planned(intent: &TargetRunIntent) -> Result<Self, NativeV2CliError> {
-        // A plan that omits the size and one that states the same size are equal conditions.
-        let mut plan = intent.runtime.clone();
-        resolve_runtime_size(&mut plan, &host_run_sizes())
-            .map_err(|error| invalid(&error.to_string()))?;
+        let plan = normalized(&intent.runtime)?;
         let size = plan
             .size
             .clone()
@@ -131,6 +129,39 @@ impl Conditions {
     pub(super) fn fingerprint(&self) -> Result<Sha256Digest, NativeV2CliError> {
         sorted_digest(self)
     }
+}
+
+/// Brings settings that make no difference to the run to one form, because plans for the same run
+/// are equal conditions.
+fn normalized(plan: &RuntimePlan) -> Result<RuntimePlan, NativeV2CliError> {
+    let mut plan = plan.clone();
+    resolve_runtime_size(&mut plan, &host_run_sizes())
+        .map_err(|error| invalid(&error.to_string()))?;
+    let max_concurrency = PositiveInteger::new(plan.effective_max_concurrency())
+        .map_err(|error| invalid(&error.to_string()))?;
+    plan.max_concurrency = Some(max_concurrency);
+    let run_lane = plan.lane();
+    for binding in plan.nodes_mut().values_mut() {
+        if let NodeRuntimeBinding::Agent { lane, .. } = binding {
+            lane.take_if(|lane| *lane == run_lane);
+        }
+    }
+    let memory = plan.active_memory_mut();
+    if !memory.enabled() {
+        *memory = ActiveMemoryConfig {
+            repository: false,
+            graph: false,
+            ..Default::default()
+        };
+    }
+    let postmortem = &mut plan.global_agents_mut().postmortem;
+    if !postmortem.enabled {
+        *postmortem = PostmortemConfig {
+            enabled: false,
+            ..Default::default()
+        };
+    }
+    Ok(plan)
 }
 
 #[cfg(test)]

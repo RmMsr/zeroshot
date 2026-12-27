@@ -69,6 +69,12 @@ fn this_machine_is_described() {
     assert!(host.cores.is_some_and(|cores| cores > 0));
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     assert!(host.memory_bytes.is_some_and(|bytes| bytes > 1024 * 1024));
+    // Linux does not tell these on every machine.
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        assert!(host.operating_system.version.is_some());
+        assert!(host.cpu_model.is_some());
+    }
     assert_eq!(Host::describe(state.as_path()), host);
 }
 

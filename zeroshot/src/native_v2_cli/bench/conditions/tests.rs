@@ -2,7 +2,7 @@ use openengine_cluster_testkit::assertions::AssertValue as _;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::native_v2_candidate::test_support::{full_graph, success_node};
+use crate::native_v2_candidate::test_support::{full_graph, success_node, success_node_named};
 
 fn plan() -> Value {
     json!({
@@ -16,10 +16,33 @@ fn plan() -> Value {
     })
 }
 
+/// The plan with a JSON merge patch, in which null removes a field.
+fn patched(mut plan: Value, patch: Value) -> Value {
+    fn merge(target: &mut Value, patch: Value) {
+        let Value::Object(fields) = patch else {
+            *target = patch;
+            return;
+        };
+        for (field, value) in fields {
+            if value.is_null() {
+                target.as_object_mut().assert_value().remove(&field);
+            } else {
+                merge(&mut target[field], value);
+            }
+        }
+    }
+    merge(&mut plan, patch);
+    plan
+}
+
 fn planned(plan: &Value) -> Conditions {
+    planned_with(success_node(), plan)
+}
+
+fn planned_with(only_node: Value, plan: &Value) -> Conditions {
     let intent = json!({
         "title": "Benchmark fix",
-        "graph": full_graph(vec![success_node()]),
+        "graph": full_graph(vec![only_node]),
         "initialInput": null,
         "runtime": plan,
         "submissionKey": "benchmark-fix",
@@ -28,7 +51,7 @@ fn planned(plan: &Value) -> Conditions {
 }
 
 fn facts(versions: Value) -> ControllerConditions {
-    let facts = json!({"harnessVersions": versions, "lessonsDigest": "a".repeat(64)});
+    let facts = json!({"harnessVersions": versions, "lessonsDigest": null});
     serde_json::from_value(facts).assert_value()
 }
 
@@ -58,15 +81,37 @@ fn each_agent_node_has_its_effective_harness_and_that_harness_version() {
 }
 
 #[test]
-fn an_omitted_size_equals_the_stated_host_size() {
-    let stated = planned(&plan());
-    let mut omitted = plan();
-    omitted.as_object_mut().assert_value().remove("size");
-    let omitted = planned(&omitted);
-
-    assert_eq!(omitted.size.as_str(), "host");
-    assert_eq!(omitted.runtime_plan.digest, stated.runtime_plan.digest);
-    assert_eq!(fingerprint(&omitted), fingerprint(&stated));
+fn plans_for_the_same_run_are_equal_conditions() {
+    for (setting, one, other) in [
+        ("size", json!({"size": null}), json!({"size": "host"})),
+        ("concurrency", json!({}), json!({"maxConcurrency": 64})),
+        (
+            "lane",
+            json!({}),
+            json!({"nodes": {"inherited": {"lane": {"harness": "codex", "provider": "openai"}}}}),
+        ),
+        (
+            "disabled postmortem",
+            json!({"globalAgents": {"postmortem": {"enabled": false}}}),
+            json!({"globalAgents": {"postmortem":
+                {"enabled": false, "sourceNode": "own", "timeoutMs": 1000}}}),
+        ),
+        (
+            "disabled memory",
+            json!({"activeMemory": {"repository": false, "graph": false}}),
+            json!({"activeMemory": {"repository": false, "graph": false,
+                "nodeInjectionTokens": 1, "hookInjectionTokens": 2}}),
+        ),
+    ] {
+        let one = planned(&patched(plan(), one));
+        let other = planned(&patched(plan(), other));
+        assert_eq!(one.size.as_str(), "host", "{setting}");
+        assert_eq!(
+            one.runtime_plan.digest, other.runtime_plan.digest,
+            "{setting}"
+        );
+        assert_eq!(fingerprint(&one), fingerprint(&other), "{setting}");
+    }
 }
 
 #[test]
@@ -84,27 +129,40 @@ fn the_digests_cover_what_is_stored_beside_them() {
 
 #[test]
 fn the_fingerprint_changes_with_every_condition_and_survives_storing() {
-    let unknown = planned(&plan());
+    // Each case below changes one field only, because the baseline states the memory scopes too.
+    let explicit = json!({"activeMemory": {"repository": true, "graph": true}});
+    let plan = patched(plan(), explicit);
+    let unknown = planned(&plan);
+    let baseline = fingerprint(&unknown);
+
     let known = unknown.clone().observed(facts(json!({"codex": "0.155.0"})));
-    assert_ne!(fingerprint(&known), fingerprint(&unknown));
+    assert_ne!(fingerprint(&known), baseline);
     let stored = serde_json::to_vec(&known).assert_value();
     let stored: Conditions = serde_json::from_slice(&stored).assert_value();
     assert_eq!(fingerprint(&stored), fingerprint(&known));
 
-    for (place, value) in [
-        ("/nodes/own/model", json!("sonnet")),
-        ("/nodes/own/effort", json!("low")),
-        ("/nodes/check/command", json!(["false"])),
-        ("/activeMemory", json!({"repository": false, "graph": true})),
+    let lessons = ControllerConditions {
+        lessons_digest: Some(baseline.clone()),
+        ..facts(json!({}))
+    };
+    assert_ne!(fingerprint(&unknown.observed(lessons)), baseline);
+
+    let graph = planned_with(success_node_named("other"), &plan);
+    assert_ne!(fingerprint(&graph), baseline);
+
+    for change in [
+        json!({"maxConcurrency": 1}),
+        json!({"nodes": {"own": {"model": "sonnet"}}}),
+        json!({"nodes": {"own": {"effort": "low"}}}),
+        json!({"nodes": {"own": {"lane": null}}}),
+        json!({"nodes": {"inherited": {"lane": {"harness": "codex", "provider": "azure"}}}}),
+        json!({"nodes": {"check": {"command": ["false"]}}}),
+        json!({"activeMemory": {"repository": false}}),
+        json!({"activeMemory": {"nodeInjectionTokens": 1}}),
+        json!({"activeMemory": {"hookInjectionTokens": 1}}),
+        json!({"globalAgents": {"postmortem": {"timeoutMs": 1000}}}),
     ] {
-        let mut changed = plan();
-        changed["activeMemory"] = json!({"repository": true, "graph": true});
-        let (parent, field) = place.rsplit_once('/').assert_value();
-        changed.pointer_mut(parent).assert_value()[field] = value;
-        assert_ne!(
-            fingerprint(&planned(&changed)),
-            fingerprint(&unknown),
-            "{place}"
-        );
+        let changed = planned(&patched(plan.clone(), change.clone()));
+        assert_ne!(fingerprint(&changed), baseline, "{change}");
     }
 }

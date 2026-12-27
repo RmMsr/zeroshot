@@ -193,6 +193,9 @@ A folder without `sample.json` is not a sample. It is left over from an interrup
 | `branch`         | Local branch with the result, or `null` when it could not be collected                   |
 | `headCommit`     | Commit of that branch, or `null`                                                         |
 
+Samples from earlier versions of Zeroshot lack fields that were added later, such as `conditions`. For
+such a sample, a missing field means unknown.
+
 `retries` counts every round of a loop after its first, over all loops of the graph and each time a
 loop is entered. A review loop that passes in its third round has 3 `loopIterations` and 2 `retries`.
 When a verifier crashes and its `attempts` allow another try, that try counts in `attemptRetries` and
@@ -228,7 +231,7 @@ records what the measured run started with:
 | `target`          | Always `local`, the only place where benchmarks run                                         |
 | `size`            | Run size, `host` for a local run                                                            |
 | `graph`           | The complete graph with saved profiles expanded as `spec`, and its `digest`                 |
-| `runtimePlan`     | The complete runtime plan as `plan`, and its `digest`. The size is always filled in         |
+| `runtimePlan`     | The runtime plan as `plan` in a [common form](#equal-conditions), and its `digest`          |
 | `activeMemory`    | Whether `repository` and `graph` lessons are enabled, and the `lessonsDigest` of those read |
 | `nodes`           | For each agent node its `harness`, `harnessVersion`, `provider`, `model` and `effort`       |
 
@@ -243,11 +246,24 @@ records what the measured run started with:
 
 Script, decision and request nodes have no entry in `conditions.nodes`; the runtime plan describes them.
 
+#### Equal conditions
+
 `fingerprint` is the SHA-256 of `conditions`, written as compact JSON with sorted keys. The digests of
-the graph and the runtime plan are computed the same way from the stored `spec` and `plan`, in which
-Zeroshot has filled in defaults and sorted lists without a meaningful order. The fingerprint leaves
-out everything else: the scenario, which has its own digest, the host, role, experiment, tags, times,
-outcome and other measurements. An unknown value takes part as `null`.
+the graph and the runtime plan are computed the same way from the stored `spec` and `plan`. The
+fingerprint leaves out everything else: the scenario, which has its own digest, the host, role,
+experiment, tags, times, outcome and other measurements. An unknown value takes part as `null`.
+
+Runtime plans that differ only in settings without effect on the run have the same digest. For this,
+Zeroshot changes the recorded `plan`, not the one that runs:
+
+- The run size and `maxConcurrency` are always filled in.
+- A node's `lane` is left out when it equals the lane of the run.
+- The other settings of the disabled postmortem, and the token limits of Active Memory when both of its
+  scopes are off, are set to their defaults.
+
+Other settings can be missing from `plan` when they have their default value. The lists in the graph
+keep the order in which you wrote them, so reordering one can change the digest and the fingerprint
+even when the run stays the same.
 
 Zeroshot cannot detect every condition. Record these with `--tag`, for example
 `--tag build=3f9c2ab`:

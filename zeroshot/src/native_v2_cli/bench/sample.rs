@@ -22,6 +22,8 @@ pub(super) const FOLDER: &str = "benchmarks";
 const RECORD: &str = "sample.json";
 const PATCH: &str = "result.patch";
 
+/// `conditions`, `fingerprint`, `host` and the fields from `loop_iterations` to `nodes` came after
+/// the first version of this format. A sample from before then lacks them, which reads as unknown.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Sample {
@@ -34,18 +36,20 @@ pub(super) struct Sample {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) experiment: Option<String>,
     pub(super) tags: BTreeMap<String, String>,
-    pub(super) conditions: Conditions,
+    #[serde(default)]
+    pub(super) conditions: Option<Conditions>,
     /// See [`Conditions::fingerprint`].
-    pub(super) fingerprint: Sha256Digest,
-    pub(super) host: Host,
+    #[serde(default)]
+    pub(super) fingerprint: Option<Sha256Digest>,
+    #[serde(default)]
+    pub(super) host: Option<Host>,
     pub(super) outcome: Outcome,
     pub(super) wall_time_ms: u64,
     /// Null when the run reported no usage, which differs from zero tokens.
     pub(super) token_usage: Option<TokenUsage>,
     /// Loop rounds after the first one, over all loops and visits. Null when unknown.
     pub(super) retries: Option<u64>,
-    /// Loop rounds, the first of each visit included. This and the fields below are null as well in
-    /// a sample from before they existed.
+    /// Loop rounds, the first of each visit included.
     #[serde(default)]
     pub(super) loop_iterations: Option<u64>,
     #[serde(default)]
