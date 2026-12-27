@@ -67,13 +67,13 @@ impl OpenCodeTranscript {
                 ProviderJsonLine::Record(bytes) => match parse_provider_json(&bytes) {
                     Ok(value) => self.accept_record(&value, &mut emissions),
                     Err(_) if bytes.iter().any(|byte| !byte.is_ascii_whitespace()) => {
-                        self.usage_invalid = true
+                        self.lose_accounting();
                     }
                     Err(_) => {}
                 },
                 _ => {
                     self.failure = Some("OpenCode emitted an oversized native event".to_owned());
-                    self.usage_invalid = true;
+                    self.lose_accounting();
                 }
             }
         }
@@ -124,8 +124,11 @@ impl OpenCodeTranscript {
                         LiveOutputStream::System,
                         &format!("OpenCode tool: {name}"),
                     );
+                    // The steps of a subagent have tokens and a cost too, but they belong to a
+                    // session of their own, and noninteractive.ts writes no event of another
+                    // session. So both are unknown once one ran.
                     if name == SUBAGENT_TOOL {
-                        self.cost.add(None);
+                        self.lose_accounting();
                     }
                 }
             }
@@ -155,7 +158,7 @@ impl OpenCodeTranscript {
         }
         if self.seen.len() >= MAX_EVENT_IDENTITIES {
             self.failure = Some("OpenCode native event identity budget was exceeded".to_owned());
-            self.usage_invalid = true;
+            self.lose_accounting();
             return None;
         }
         self.seen.insert(id.to_owned());
@@ -199,6 +202,12 @@ impl OpenCodeTranscript {
         }
         self.session_id = Some(id.to_owned());
         true
+    }
+
+    /// Some model work of this invocation is not in the events that were read.
+    fn lose_accounting(&mut self) {
+        self.usage_invalid = true;
+        self.cost.add(None);
     }
 
     fn record_usage(&mut self, value: Option<&Value>) {
@@ -247,8 +256,6 @@ fn usage(value: &Value) -> Option<TokenUsageDelta> {
 // A step carries the cost its endpoint reported or else OpenCode's own price, and zero without
 // either: `record` in packages/core/src/session/usage.ts and `reconcile` in
 // packages/cli/src/run/noninteractive.ts.
-// The steps of a subagent have a cost too, but they belong to a session of their own, and
-// noninteractive.ts writes no event of another session. So the cost is unknown once one ran.
 // https://github.com/anomalyco/opencode/tree/44aed4fd144611879046ae923c25541f913780ad
 fn step_cost(part: &Value) -> Option<u64> {
     stated_cost(part.get("cost"), part.get("tokens").and_then(usage))
@@ -288,9 +295,7 @@ impl ProviderTranscript for OpenCodeTranscript {
     }
 
     fn cost_nano_usd(&self) -> Option<u64> {
-        (!self.usage_invalid && !self.step_open)
-            .then(|| self.cost.total())
-            .flatten()
+        self.cost.total().filter(|_| !self.step_open)
     }
 
     fn is_success(&self) -> bool {
