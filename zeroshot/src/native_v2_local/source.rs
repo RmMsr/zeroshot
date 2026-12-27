@@ -114,6 +114,47 @@ pub(super) fn select_remote(
     }
 }
 
+/// Why [`checkout_delivery_remote`] has no answer.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum DeliveryRemoteError {
+    /// The current branch names a remote whose URL is not eligible.
+    Upstream { remote: String },
+    /// The current branch names something else than a configured remote. Its value stays out of
+    /// here because Git also accepts a URL, which can hold credentials.
+    UnknownUpstream,
+    /// The current branch names no remote, and not exactly one remote is eligible.
+    NoSingleRemote,
+}
+
+/// Remote that may receive code of the checkout: the one the current branch is configured for, even
+/// if the rest of its upstream is missing, and no other in its place. Only a branch without a
+/// remote and a detached `HEAD` leave the choice to the only eligible remote.
+pub(crate) fn checkout_delivery_remote(
+    workspace: &Path,
+) -> Result<GitRemoteUrl, DeliveryRemoteError> {
+    let git_program = Path::new("git");
+    let configured = git_line(git_program, workspace, &["symbolic-ref", "--quiet", "HEAD"])
+        .ok()
+        .and_then(|head| {
+            let branch = head.strip_prefix("refs/heads/")?;
+            let key = format!("branch.{branch}.remote");
+            git_output(git_program, workspace, &["config", "--get", &key]).ok()
+        })
+        // The upstream is another local branch.
+        .filter(|remote| remote != ".");
+    let Some(remote) = configured else {
+        return select_remote(workspace, git_program, None)
+            .map_err(|_| DeliveryRemoteError::NoSingleRemote);
+    };
+    let known = git_output(git_program, workspace, &["remote"])
+        .is_ok_and(|names| names.lines().any(|name| name == remote));
+    if !known {
+        return Err(DeliveryRemoteError::UnknownUpstream);
+    }
+    remote_url(workspace, git_program, &remote)
+        .map_err(|_| DeliveryRemoteError::Upstream { remote })
+}
+
 fn remote_url(
     workspace: &Path,
     git_program: &Path,

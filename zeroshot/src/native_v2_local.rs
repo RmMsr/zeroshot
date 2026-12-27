@@ -39,6 +39,7 @@ mod source;
 pub(crate) use forge::{check_forge_access, check_restored_forge_access};
 use source::resolved_git_source;
 pub(crate) use source::remote_source;
+pub(crate) use source::{DeliveryRemoteError, checkout_delivery_remote};
 pub(crate) use source::validate_remote_base_branch;
 pub(crate) use source::verified_detached_branch;
 mod workspace;
@@ -387,7 +388,8 @@ pub(crate) fn local_memory_remote(
 /// Remote that identifies the checkout where naming one is optional: the remote of the attached
 /// branch's upstream if it is eligible, otherwise the only eligible remote. `None` means that no
 /// remote is eligible or that several are and no upstream decides between them. A run reports
-/// these cases as errors instead, see [`source::resolved_git_source`].
+/// these cases as errors instead, see [`source::resolved_git_source`]. It must not decide where code
+/// is sent, see [`checkout_delivery_remote`].
 pub(crate) fn local_checkout_remote(
     workspace: &Path,
 ) -> Option<openengine_cluster_protocol::GitRemoteUrl> {

@@ -614,7 +614,7 @@ impl Benchmark {
             );
             return Ok(());
         }
-        eprintln!("zeroshot: delivering {branch}");
+        eprintln!("zeroshot: delivering {branch} to {}", destination.remote());
         let clock = Instant::now();
         let delivered = tokio::select! {
             biased;

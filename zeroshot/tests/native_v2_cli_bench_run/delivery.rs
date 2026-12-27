@@ -146,6 +146,51 @@ fn a_remote_that_cannot_be_used_is_refused_before_the_warm_up() {
 }
 
 #[test]
+fn an_unusable_upstream_is_refused_and_never_replaced_by_another_remote() {
+    let published = Published::new();
+    let fixture = &published.fixture;
+    let with_login = "https://user:secret-token@private.example.invalid/acme/widgets.git";
+    fixture.git(&["remote", "add", "private", with_login]);
+    // Without `branch.trunk.merge` the upstream is incomplete, but it names its remote.
+    fixture.git(&["config", "branch.trunk.remote", "private"]);
+    let refused = |expected: &str| {
+        for option in ["--push", "--allow-pr"] {
+            let problem = fixture.refused(&["fix", "--warmup", option]);
+            assert!(problem.contains(expected), "{expected}: {problem}");
+            assert!(!problem.contains("secret-token"), "{problem}");
+            assert_eq!(published.received(), Vec::<String>::new());
+        }
+    };
+    refused("use private, the upstream remote");
+    fixture.git(&["config", "branch.trunk.merge", "refs/heads/trunk"]);
+    refused("use private, the upstream remote");
+    fixture.git(&["remote", "set-url", "private", "/srv/git/widgets.git"]);
+    refused("use private, the upstream remote");
+    // Git also accepts a URL in place of a remote's name.
+    for unknown in [with_login, "missing", ""] {
+        fixture.git(&["config", "branch.trunk.remote", unknown]);
+        refused("names none of the remotes");
+    }
+}
+
+#[test]
+fn the_upstream_decides_between_several_usable_remotes() {
+    let published = Published::new();
+    let fixture = &published.fixture;
+    let other = "https://other.example.invalid/acme/widgets.git";
+    fixture.git(&["remote", "add", "other", other]);
+    let problem = fixture.refused(&["fix", "--push"]);
+    assert!(problem.contains("found no remote to use"), "{problem}");
+    fixture.git(&["config", "branch.trunk.remote", "origin"]);
+
+    let stored = fixture.sampled(&["--push"]);
+
+    published.assert_received_only(&stored);
+    let progress = format!("delivering {} to {URL}", stored.text("branch"));
+    assert!(stored.errors.contains(&progress), "{}", stored.errors);
+}
+
+#[test]
 fn a_remote_branch_in_the_way_is_refused_before_the_warm_up() {
     let published = Published::new();
     for branch in ["zeroshot-bench", "zeroshot-bench/fix"] {

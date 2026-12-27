@@ -81,10 +81,10 @@ pub enum BenchCommand {
     /// Progress is written to stderr.
     ///
     /// Without --push or --allow-pr no remote is contacted and the result stays on this machine.
-    /// Both use the upstream remote of the current branch, or the only usable remote, and never the
-    /// repository named in the scenario. The remote is checked before anything starts. The result
-    /// of a failed run is delivered as well, that of a warm-up never. A pushed branch may start the
-    /// CI of the remote repository.
+    /// Both use the upstream remote of the current branch and stop if its URL is unusable. Without an
+    /// upstream they use the only usable remote. They never use the repository named in the scenario.
+    /// The remote is checked before anything starts. The result of a failed run is delivered as well,
+    /// that of a warm-up never. A pushed branch may start the CI of the remote repository.
     ///
     /// The exit code is 0 once the complete sample is stored and its result delivered as requested,
     /// also when the run itself failed: its outcome is part of the result. Any other exit code

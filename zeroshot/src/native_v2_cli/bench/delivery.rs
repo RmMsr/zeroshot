@@ -16,7 +16,9 @@ use super::sample::Outcome;
 use crate::execution::platform::private_directory;
 use crate::native_v2_delivery::command::redact;
 use crate::native_v2_delivery::transport::{GitTransport, GitTransportConfig};
-use crate::native_v2_local::{local_checkout_remote, local_delivery_git, remote_source};
+use crate::native_v2_local::{
+    DeliveryRemoteError, checkout_delivery_remote, local_delivery_git, remote_source,
+};
 use crate::source_code_provider::adapters::contributed::forgejo::FORGEJO_PROVIDER_ID;
 use crate::source_code_provider::adapters::core::network::ForgeNetwork;
 use crate::source_code_provider::adapters::core::{
@@ -102,14 +104,7 @@ impl Destination {
             DeliveryLevel::Pushed => false,
             DeliveryLevel::PullRequest => true,
         };
-        let remote = local_checkout_remote(request.root).ok_or_else(|| {
-            invalid(
-                "--push and --allow-pr found no remote to use; they need an HTTPS or SSH URL \
-                 without credentials, on the upstream remote of the current branch or on the only \
-                 such remote. Configure an upstream with `git branch \
-                 --set-upstream-to=REMOTE/BRANCH` and retry",
-            )
-        })?;
+        let remote = checkout_delivery_remote(request.root).map_err(no_remote)?;
         let base = format!("{BRANCH_ROOT}/{}/base", request.scenario);
         let mut source = remote_source(remote, &base, request.start.clone()).map_err(unusable)?;
         let token = if pull_request {
@@ -268,6 +263,11 @@ impl Destination {
         )
     }
 
+    /// Credential-free URL.
+    pub(super) fn remote(&self) -> &str {
+        &self.remote
+    }
+
     pub(super) fn push_hint(&self, branch: &str) -> String {
         format!("Push it yourself with `git push {} {branch}`", self.remote)
     }
@@ -380,6 +380,30 @@ impl Destination {
 /// The errors after which normal delivery repeats the same call, too.
 fn may_pass_later(error: &SourceDeliveryError) -> bool {
     error.retryable_operation() || error.retryable_review_sync()
+}
+
+fn no_remote(error: DeliveryRemoteError) -> NativeV2CliError {
+    let problem = match error {
+        DeliveryRemoteError::Upstream { remote } => format!(
+            "--push and --allow-pr use {remote}, the upstream remote of the current branch, but it \
+             has no HTTPS or SSH URL without credentials. Change its URL, or configure another \
+             upstream"
+        ),
+        DeliveryRemoteError::UnknownUpstream => {
+            "--push and --allow-pr use the upstream remote of the current branch, but the branch \
+             names none of the remotes that `git remote` lists. Configure an upstream"
+                .to_owned()
+        }
+        DeliveryRemoteError::NoSingleRemote => {
+            "--push and --allow-pr found no remote to use; they need an HTTPS or SSH URL without \
+             credentials, on the upstream remote of the current branch or on the only such remote. \
+             Configure an upstream"
+                .to_owned()
+        }
+    };
+    invalid(&format!(
+        "{problem} with `git branch --set-upstream-to=REMOTE/BRANCH` and retry"
+    ))
 }
 
 fn unusable(error: impl std::fmt::Display) -> NativeV2CliError {

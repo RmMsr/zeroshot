@@ -189,9 +189,11 @@ and send notifications, like any others in that repository.
 
 ### Remote and login
 
-The command uses the remote of the current branch's upstream. Without an upstream, it uses the only
-remote with an HTTPS or SSH URL that holds no credentials. The scenario's `repository` is never used,
-because a shared file must not decide where your code goes.
+The command uses the remote of the current branch's upstream. It needs an HTTPS or SSH URL that holds
+no credentials. If the upstream's remote has no such URL, the command stops before the run and never
+uses another remote instead. Without an upstream or with a detached `HEAD`, it uses the only remote
+with such a URL. The scenario's `repository` is never used, because a shared file must not decide where
+your code goes.
 
 - `--push` works with every Git host and uses your normal Git login for that remote.
 - `--allow-pr` also needs a [supported forge](forge-delivery.md) and your login for it, the same as a
