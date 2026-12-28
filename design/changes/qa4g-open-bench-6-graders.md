@@ -1,22 +1,15 @@
 ---
-started_at: 2026-12-28T09:35:31Z
-updated_at: 2026-12-28T19:21:34Z
-issue_url:
-requested_reviews:
-merge_url: https://github.com/RmMsr/zeroshot/pull/6
-runner_type: zeroshot
-runner_instance:
-runner_reference: zeroshot:01a2bdc9-697d-7c60-8139-9e57468f3fc6
-runner_attempts: 4
-runner_seconds: 35091
-runner_stats:
-  runner: zeroshot 17.7.0
-  tokens: {input: 7311, output: 731396, cache_read: 62682967, cache_creation: 9430564, incomplete: true}
-  attempts:
-    - {seconds: 22140, tokens: unknown}
-    - {seconds: 4010, after: stopped by user, tokens: {input: 224, output: 136383, cache_read: 13996176, cache_creation: 2053390}}
-    - {seconds: 3666, tokens: {input: 500, output: 382733, cache_read: 22491032, cache_creation: 4703342}}
-    - {seconds: 5275, after: "review findings: 0 high, 7 medium", tokens: {input: 6587, output: 212280, cache_read: 26195759, cache_creation: 2673832}}
+started_at:        # ISO UTC timestamp of started work
+updated_at:        # ISO UTC timestamp of last action
+issue_url:         # Optional link to a source issue
+requested_reviews: # full, code-quality, end-to-end or none; empty takes the configured default
+merge_url:         # Optional link to the delivery's merge request / pull request
+runner_type:       # Runner type (e.g. zeroshot)
+runner_instance:   # Optional runner-internal identifier (never a plain host name)
+runner_reference:  # Unique identifier inside the runner
+runner_attempts:   # How often the change was handed to a runner
+runner_seconds:    # Sum of duration the runners worked from start to finish
+runner_stats:      # Runner and version, token usage in total and per attempt
 ---
 Benchmark samples can be graded by a check command or a review (6/7)
 
@@ -28,8 +21,3 @@ Time and tokens alone reward cheap, poor results. A grader adds a quality signal
 - `zeroshot bench grade SAMPLE` grades an existing sample from its stored patch. `--grader FILE` uses another grader configuration and `--like OTHER-SAMPLE` the one recorded with another sample; the output names every part of that configuration that could not be matched exactly.
 - A grading is added to the sample. Earlier gradings stay.
 - A scenario without a grader gives samples with the run outcome only.
-
-<!-- intent-factory:runner-feedback -->
-## Runner feedback
-
-Edge case, not blocking: in a partial clone, looking up a `headCommit` that was deleted locally lets Git try a lazy fetch, because `bench/git.rs` does not set `GIT_NO_LAZY_FETCH`. The lookup still ended as `missing` in a trial, but the guide says that `bench grade` contacts no remote itself.
