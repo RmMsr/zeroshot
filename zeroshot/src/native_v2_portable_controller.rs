@@ -32,7 +32,7 @@ pub use lease::{ControllerLease, ControllerLeaseError};
 pub(crate) use lease::workspace_lease_path;
 pub use process::{load_bootstrap_file, read_ready, wait_ready, write_bootstrap_file};
 pub use process::{
-    PortableControllerServer, PortableControllerTransport, connect_transport,
+    ControllerConditions, PortableControllerServer, PortableControllerTransport, connect_transport,
     guard_controller_process, record_unloaded_startup_failure, run_controller_process,
     take_startup_failure,
 };
@@ -96,6 +96,11 @@ impl PortableControllerPaths {
     #[must_use]
     pub fn startup_failure(&self) -> PathBuf {
         self.storage.join("controller.startup-failure.txt")
+    }
+
+    /// Starting conditions that only the controller knows, written before readiness.
+    pub(crate) fn conditions(&self) -> PathBuf {
+        self.storage.join("controller.conditions.json")
     }
 
     /// Retained supplemental runtime diagnostic; inspection never consumes it.

@@ -40,7 +40,7 @@ use crate::native_v2_platform::submission_digest;
 use crate::native_v2_local::{PreparedLocalRun, prepare_local_run};
 use crate::native_v2_supervisor::RunEnvironment;
 use crate::native_v2_portable_controller::{
-    ControllerLease, ControllerLeaseError, DEFAULT_PREPARATION_TIMEOUT,
+    ControllerLease, ControllerLeaseError, DEFAULT_PREPARATION_TIMEOUT, ControllerConditions,
     PortableControllerBootstrap, PortableControllerPaths, PortableRunController, read_ready,
     take_startup_failure, write_bootstrap_file,
 };

@@ -13,6 +13,7 @@ use openengine_cluster_testkit::assertions::{AssertError as _, AssertValue as _}
 use serde_json::Value;
 
 use super::*;
+use crate::native_v2_portable_controller::ControllerConditions;
 use crate::native_v2_candidate::test_support::{full_graph, success_node};
 use crate::native_v2_cli::{
     CliRunForceResult, CliRunListResult, CliRunStatusResult, CliSubscription, CliSubscriptionItem,
@@ -98,6 +99,7 @@ struct ScriptedBackend {
     statuses: Answers,
     stops: Answers,
     controller: Controller,
+    conditions: Option<ControllerConditions>,
 }
 
 impl ScriptedBackend {
@@ -106,6 +108,7 @@ impl ScriptedBackend {
             statuses: Answers::new(statuses),
             stops: Answers::new(stops),
             controller: Controller::Exited,
+            conditions: None,
         }
     }
 
@@ -205,6 +208,16 @@ impl NativeV2CliBackend for ScriptedBackend {
         _: RunForceParams,
     ) -> Result<CliRunForceResult, NativeV2CliError> {
         self.stops.next()
+    }
+
+    async fn local_run_conditions(
+        &self,
+        _: &RunId,
+    ) -> Result<Option<ControllerConditions>, NativeV2CliError> {
+        match self.controller {
+            Controller::StorageRemoved => unavailable(),
+            _ => Ok(self.conditions.clone()),
+        }
     }
 
     async fn local_run_released(&self, _: &RunId) -> Result<bool, NativeV2CliError> {
@@ -372,7 +385,9 @@ impl Prepared {
             "runtime": {"harness": "codex", "provider": "openai", "size": "host", "nodes": {}},
             "submissionKey": "benchmark-fix",
         });
+        let intent = serde_json::from_value(intent).assert_value();
         let benchmark = Benchmark {
+            planned: Conditions::planned(&intent, DeliveryLevel::Local).assert_value(),
             root,
             state_root: path.join("state"),
             checkouts: path.join("checkouts"),
@@ -383,7 +398,7 @@ impl Prepared {
             },
             request: PreparedRunRequest {
                 run_id: RunId::new(RUN),
-                intent: serde_json::from_value(intent).assert_value(),
+                intent,
                 memory_identity: None,
                 context_sources: Vec::new(),
                 git_credentials: None,
@@ -476,7 +491,8 @@ async fn a_run_that_may_exist_keeps_its_checkout_and_is_named() {
         let sample: Sample = serde_json::from_value(json!({
             "schema": sample::SCHEMA, "id": "sample", "scenario": prepared.benchmark.scenario,
             "startedAt": run.started_at, "role": "baseline", "tags": {},
-            "conditions": {"delivery": "pushed"}, "fingerprint": "b".repeat(64),
+            "conditions": prepared.benchmark.planned, "fingerprint": "b".repeat(64),
+            "host": Host::describe(&prepared.benchmark.state_root),
             "outcome": run.end.outcome, "wallTimeMs": 1, "tokenUsage": null, "retries": null,
             "runId": id, "branch": null, "headCommit": null,
             "delivery": {"remoteBranch": null, "pullRequest": null, "timeMs": 0},
@@ -501,6 +517,27 @@ async fn a_run_that_may_exist_keeps_its_checkout_and_is_named() {
         assert_eq!(stored, sample);
         assert!(!folder.join("result.patch").exists());
         tokio::time::resume();
+    }
+}
+
+#[tokio::test]
+async fn conditions_that_the_controller_did_not_leave_are_unknown() {
+    let prepared = Prepared::new();
+    let run = RunId::new(RUN);
+    let digest = serde_json::from_value(json!("c".repeat(64))).assert_value();
+    let mut backend = ScriptedBackend::new(&[], &[]);
+    backend.conditions = Some(ControllerConditions {
+        lessons_digest: Some(digest),
+        ..Default::default()
+    });
+    let known = prepared.benchmark.conditions(&backend, &run).await;
+    assert_ne!(known, prepared.benchmark.planned);
+
+    let missing = ScriptedBackend::new(&[], &[]);
+    let unreadable = ScriptedBackend::new(&[], &[]).with_controller(Controller::StorageRemoved);
+    for backend in [missing, unreadable] {
+        let unknown = prepared.benchmark.conditions(&backend, &run).await;
+        assert_eq!(unknown, prepared.benchmark.planned);
     }
 }
 

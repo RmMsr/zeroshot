@@ -227,6 +227,7 @@ fn a_selected_forgejo_receives_a_draft_pull_request_on_the_base_branch() {
     assert_eq!(hosted.published.received(), expected);
     let delivery = &stored.sample["delivery"];
     assert_eq!(delivery["remoteBranch"], branch);
+    assert_eq!(stored.sample["conditions"]["delivery"], "pull_request");
     hosted.assert_pull_request(&stored);
     let created = hosted.forge.created.lock().assert_value();
     let [request] = created.as_slice() else {

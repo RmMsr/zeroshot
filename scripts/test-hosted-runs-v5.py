@@ -34,6 +34,7 @@ for selection in (
     "active_memory::postmortem::tests::initialization::one_public_history_keeps_distinct_completion_positions_from_both_owners",
     "active_memory::postmortem::tests::scoped_maintenance::all_postmortem_roles_preserve_public_environment_and_private_ownership",
     "native_v2_platform::tests::runtime_failure::",
+    "native_v2_cli::bench::host::tests::",
     "native_v2_cli::execution::request_tests::",
     "native_v2_cli::execution::incomplete_stream_tests::",
     "native_v2_cli::execution::failure_tests::",

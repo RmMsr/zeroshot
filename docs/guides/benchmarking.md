@@ -287,8 +287,9 @@ A folder without `sample.json` is not a sample. It is left over from an interrup
 | `role`           | `baseline` or `experiment`                                                               |
 | `experiment`     | Name of the experiment, only for that role                                               |
 | `tags`           | Labels given with `--tag`                                                                |
-| `conditions`     | Conditions of the measurement; `delivery` is `local`, `pushed` or `pull_request`         |
-| `fingerprint`    | SHA-256 of `conditions`                                                                  |
+| `conditions`     | [Starting conditions](#starting-conditions) of the run and its agent nodes               |
+| `fingerprint`    | Digest of `conditions`. Runs under equal conditions have the same one                    |
+| `host`           | The [machine](#host) that the command ran on                                             |
 | `outcome`        | `status` is `succeeded` or `failed`. A failure has a `reason`                            |
 | `wallTimeMs`     | Time from submitting the run until its end was observed, plus `delivery.timeMs`          |
 | `tokenUsage`     | Tokens as [reported by the run](observe-and-control.md), or `null` when it reported none |
@@ -303,6 +304,11 @@ A folder without `sample.json` is not a sample. It is left over from an interrup
 | `branch`         | Local branch with the result, or `null` when it could not be collected                   |
 | `headCommit`     | Commit of that branch, or `null`                                                         |
 | `delivery`       | What reached the remote: `remoteBranch`, `pullRequest` and `timeMs`                      |
+
+Samples from earlier versions of Zeroshot lack fields that were added later, such as `host`. For such a
+sample, a missing field means unknown; without `delivery`, nothing was delivered. If `conditions` holds
+only `delivery`, the other conditions are unknown and `fingerprint` does not cover them. Do not compare
+the fingerprints of such samples.
 
 `retries` counts every round of a loop after its first, over all loops of the graph and each time a
 loop is entered. A review loop that passes in its third round has 3 `loopIterations` and 2 `retries`.
@@ -320,10 +326,6 @@ and the counts are only the known part.
 missing fields. `graph`, `profile` and `runtimePlan` are left out because they select how the task is
 solved: samples with the same digest solved the same task, even with different workflows.
 
-`conditions` says how the sample was measured, and `fingerprint` is the digest of what it holds, as
-compact JSON with sorted keys. It covers only the requested delivery so far. In particular, equal
-fingerprints do not mean that two samples used the same graph, runtime plan or harness.
-
 `delivery` holds only what the remote confirmed. `remoteBranch` is the name of the pushed branch and
 `pullRequest` the link of the pull request, or `null`. `timeMs` is the time for both, 0 without
 delivery. It is part of `wallTimeMs`, but collecting the result between the run and the delivery is
@@ -336,6 +338,80 @@ The reason of a failed outcome is the one that the run reports, with three addit
 - `controller_lost`: the run's controller process died, or it gave no answer for two minutes. The
   command then force-stops the run.
 - `stop_unconfirmed`: the command had to stop the run but could not confirm that it ended.
+
+### Starting conditions
+
+A difference between two samples only means something when you know what else differed. `conditions`
+records what the measured run started with:
+
+| Field             | Content                                                                                     |
+| ----------------- | ------------------------------------------------------------------------------------------- |
+| `zeroshotVersion` | Version of Zeroshot                                                                         |
+| `target`          | Always `local`, the only place where benchmarks run                                         |
+| `delivery`        | Requested level of delivery: `local`, `pushed` or `pull_request`                            |
+| `size`            | Run size, `host` for a local run                                                            |
+| `graph`           | The complete graph with saved profiles expanded as `spec`, and its `digest`                 |
+| `runtimePlan`     | The runtime plan as `plan` in a [common form](#equal-conditions), and its `digest`          |
+| `activeMemory`    | Whether `repository` and `graph` lessons are enabled, and the `lessonsDigest` of those read |
+| `nodes`           | For each agent node its `harness`, `harnessVersion`, `provider`, `model` and `effort`       |
+
+`null` always means unknown, and an unknown condition never fails the run:
+
+- `harnessVersion` is the version that the run's own check of the harness found. It is `null` when
+  Zeroshot has no version check for that harness, or when the run left no record of it.
+- `effort` is `null` when the runtime plan sets none. The harness then uses its own default, which
+  Zeroshot does not know.
+- `lessonsDigest` is `null` when Active Memory was unavailable or the run left no record. A run that
+  reads no lessons has the digest of an empty list instead.
+
+Script, decision and request nodes have no entry in `conditions.nodes`; the runtime plan describes them.
+
+#### Equal conditions
+
+`fingerprint` is the SHA-256 of `conditions`, written as compact JSON with sorted keys. The digests of
+the graph and the runtime plan are computed the same way from the stored `spec` and `plan`. The
+fingerprint leaves out everything else: the scenario, which has its own digest, the host, role,
+experiment, tags, times, outcome, what really reached the remote and other measurements. An unknown
+value takes part as `null`.
+
+Some differences between runtime plans have no effect on the run. In these cases the plans have the
+same digest, because Zeroshot changes the recorded `plan`, not the one that runs:
+
+- The run size and `maxConcurrency` are always filled in.
+- The `harness` and `provider` of the run are chosen from the lanes that the agent nodes use, so they
+  can differ from the ones in your plan file. A node's `lane` is left out when it equals them, and
+  stated otherwise. The effective harness and provider of each node are in `conditions.nodes`.
+- The token limit of each Active Memory scope that is off is set to its default: `hookInjectionTokens`
+  belongs to `repository`, `nodeInjectionTokens` to `graph`.
+- The other settings of the postmortem are set to their defaults when it is disabled.
+
+Other settings can be missing from `plan` when they have their default value. The lists in the graph
+keep the order in which you wrote them, so reordering one can change the digest and the fingerprint
+even when the run stays the same.
+
+Zeroshot cannot detect every condition. Record these with `--tag`, for example
+`--tag build=3f9c2ab`:
+
+- Development builds of Zeroshot all report the same placeholder version.
+- Personal settings of a harness, such as its global configuration or instruction files, are not part
+  of the runtime plan and are not detected.
+
+!!! warning "Check a sample before you share it"
+
+    A sample holds the full graph and runtime plan, including the instructions of every node.
+
+### Host
+
+`host` describes the machine: `operatingSystem` with `name` and `version`, `cpuModel`, `cores` and
+`memoryBytes`. `cores` counts those available to Zeroshot, which can be fewer than the machine has. A
+value that the system does not tell is `null`; many ARM machines running Linux do not name their CPU
+model.
+
+`id` tells samples of different machines apart without naming them. It is a random UUID, created with
+the first sample and kept in `benchmarks/host.id` of the state folder. It is not derived from the
+machine, and the host name is not recorded. Machines that share a state folder, or have a copy of the
+same one, share the ID; delete the file in a copy to get a new ID. `id` is `null` when the file cannot
+be read or written.
 
 ### Nodes
 

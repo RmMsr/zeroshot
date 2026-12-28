@@ -31,6 +31,7 @@ pub use crate::active_memory::hooks::run_hook_helper as run_active_memory_hook;
 pub use crate::native_v2_contract::RunSubmissionIntent as TargetRunIntent;
 use crate::native_v2_observability::history::breakdown::RunBreakdown;
 use crate::native_v2_admission::NativeV2AdmissionError;
+use crate::native_v2_portable_controller::ControllerConditions;
 use crate::native_v2_supervisor::RunEnvironmentError;
 
 #[path = "native_v2_templates.rs"]
@@ -1094,6 +1095,15 @@ pub trait NativeV2CliBackend: Send + Sync {
     ) -> Result<Option<RunBreakdown>, NativeV2CliError> {
         Ok(None)
     }
+
+    /// Starting conditions that only the controller of a local run knows. `None` means unknown.
+    async fn local_run_conditions(
+        &self,
+        _run_id: &RunId,
+    ) -> Result<Option<ControllerConditions>, NativeV2CliError> {
+        Ok(None)
+    }
+
     /// Reject unsupported recovery selections before reading caller credentials.
     async fn validate_resume_selection(
         &self,

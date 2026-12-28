@@ -122,7 +122,7 @@ fn a_push_sends_the_result_branch_and_nothing_else() {
     let remote_refs = after.pop().assert_value().0;
     assert!(remote_refs.contains("remote.git"), "{remote_refs}");
     assert_eq!(after, before[..before.len() - 1]);
-    assert_eq!(stored.sample["conditions"], json!({"delivery": "pushed"}));
+    assert_eq!(stored.sample["conditions"]["delivery"], "pushed");
     let wall_time = stored.sample["wallTimeMs"].as_u64().assert_value();
     let delivery = stored.sample["delivery"]["timeMs"].as_u64().assert_value();
     assert!(0 < delivery && delivery < wall_time, "{}", stored.sample);

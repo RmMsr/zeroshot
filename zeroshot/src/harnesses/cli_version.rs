@@ -96,11 +96,12 @@ impl HarnessCliVersion {
         )
     }
 
+    /// Answers with the accepted version that the executable reported.
     pub(crate) async fn check_local(
         &self,
         lane: &str,
         context: LocalCliContext<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<[u64; 3], String> {
         let LocalCliContext {
             executable,
             native,
@@ -137,8 +138,10 @@ impl HarnessCliVersion {
         if tokio::time::Instant::now() >= deadline {
             failure.get_or_insert_with(|| "CLI version probe timed out".to_owned());
         }
-        if failure.is_none() && reported.accepted_version(self).is_some() {
-            return Ok(());
+        if failure.is_none()
+            && let Some(version) = reported.accepted_version(self)
+        {
+            return Ok(version);
         }
         let reported = safe_provider_text(reported.diagnostic().trim(), &redactions);
         let mut detail = self.refusal(lane, executable, &reported);

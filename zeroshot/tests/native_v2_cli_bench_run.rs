@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 
 #[path = "native_v2_cli_bench_run/breakdown.rs"]
 mod breakdown;
+#[path = "native_v2_cli_bench_run/conditions.rs"]
+mod conditions;
 #[path = "native_v2_cli_bench_run/delivery.rs"]
 mod delivery;
 #[path = "native_v2_cli_bench_run/fixture.rs"]
@@ -122,8 +124,9 @@ fn a_succeeded_run_leaves_a_sample_a_branch_and_nothing_else() {
             "startedAt": started,
             "role": "baseline",
             "tags": {},
-            "conditions": {"delivery": "local"},
-            "fingerprint": stored.text("fingerprint"),
+            "conditions": conditions::expected(&fixture),
+            "fingerprint": conditions::sorted_digest(&stored.sample["conditions"]),
+            "host": conditions::this_host(&fixture),
             "outcome": {"status": "succeeded"},
             "wallTimeMs": wall_time,
             "tokenUsage": stored.sample["tokenUsage"],

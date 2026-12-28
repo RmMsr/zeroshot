@@ -7,7 +7,7 @@ use serde_json::json;
 use super::*;
 use crate::harnesses::HarnessRegistry;
 use crate::native_v2_contract::{RuntimeLane, RuntimePlan};
-use crate::native_v2_local::check_lane_versions;
+use crate::native_v2_local::{HarnessVersions, check_lane_versions};
 
 fn plan(harness: &str, providers: &[&str]) -> RuntimePlan {
     let nodes = providers
@@ -62,6 +62,16 @@ fn install(directory: &Path, harness: &str, output: &str, status: u8) -> PathBuf
     }
 }
 
+fn reported_versions(versions: &[(&str, &str)]) -> HarnessVersions {
+    versions
+        .iter()
+        .map(|(harness, version)| {
+            let harness = openengine_cluster_protocol::HarnessId::new(*harness).assert_value();
+            (harness, (*version).to_owned())
+        })
+        .collect()
+}
+
 fn environment(directory: &Path) -> BTreeMap<String, String> {
     BTreeMap::from([("PATH".to_owned(), directory.to_string_lossy().into_owned())])
 }
@@ -99,7 +109,8 @@ async fn every_declared_minimum_admits_the_boundary_and_refuses_older_or_unreada
             )
             .await;
             if accepted {
-                result.assert_value();
+                let versions = result.assert_value();
+                assert_eq!(versions, reported_versions(&[(descriptor.id, &minimum)]));
             } else {
                 let detail = result.assert_error().to_string();
                 for expected in [
@@ -120,7 +131,7 @@ async fn every_declared_minimum_admits_the_boundary_and_refuses_older_or_unreada
 async fn distinct_provider_lanes_probe_the_same_executable_once() {
     let root = tempfile::tempdir().assert_value();
     install(root.path(), "codex", "codex-cli 0.155.0", 0);
-    check_lane_versions(
+    let versions = check_lane_versions(
         &plan("codex", &["openai", "openrouter", "gateway"]),
         &environment(root.path()),
         root.path(),
@@ -130,6 +141,33 @@ async fn distinct_provider_lanes_probe_the_same_executable_once() {
     .assert_value();
     let probes = std::fs::read_to_string(root.path().join("probes")).assert_value();
     assert_eq!(probes.lines().collect::<Vec<_>>(), ["probe"]);
+    assert_eq!(versions, reported_versions(&[("codex", "0.155.0")]));
+}
+
+#[tokio::test]
+async fn every_harness_of_a_mixed_plan_has_the_version_of_its_own_executable() {
+    let root = tempfile::tempdir().assert_value();
+    install(root.path(), "codex", &reported("codex", "0.155.0"), 0);
+    install(root.path(), "claude", &reported("claude", "999.1.2"), 0);
+    let mixed = json!({
+        "harness": "codex", "provider": "openai", "nodes": {
+            "inherited": {"kind": "agent", "model": "opaque-model"},
+            "own": {"kind": "agent", "model": "opaque-model",
+                "lane": {"harness": "claude", "provider": "anthropic"}},
+        }
+    });
+    let versions = check_lane_versions(
+        &serde_json::from_value(mixed).assert_value(),
+        &environment(root.path()),
+        root.path(),
+        None,
+    )
+    .await
+    .assert_value();
+    assert_eq!(
+        versions,
+        reported_versions(&[("claude", "999.1.2"), ("codex", "0.155.0")])
+    );
 }
 
 #[tokio::test]

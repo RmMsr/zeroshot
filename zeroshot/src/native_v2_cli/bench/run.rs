@@ -14,6 +14,7 @@ use serde_json::json;
 use super::checkout::{Checkout, ResultRequest};
 use super::conditions::Conditions;
 use super::delivery::{CollectedResult, Delivery, DeliveryLevel, Destination, DestinationRequest};
+use super::host::Host;
 use super::sample::{self, Measured, Outcome, Role, Sample, SampleFolder, SampledScenario, total_usage};
 use super::scenario::{self, LoadError};
 use super::{SCENARIO_FOLDER, git};
@@ -191,6 +192,8 @@ struct Benchmark {
     checkouts: PathBuf,
     scenario: SampledScenario,
     request: PreparedRunRequest,
+    /// Without the facts that only the controller of a run knows.
+    planned: Conditions,
     /// Null when the result stays on this machine.
     destination: Option<Destination>,
 }
@@ -223,8 +226,6 @@ where
     W: Write,
 {
     let tags = arguments.unique_tags()?;
-    let conditions = Conditions::planned(arguments.delivery_level());
-    let fingerprint = conditions.fingerprint()?;
     let mut interrupt = Interrupt::new(signal);
     let benchmark = interrupt.or(prepare(&arguments, context)).await?;
     if arguments.warmup {
@@ -233,6 +234,7 @@ where
     }
     eprintln!("zeroshot: measured run");
     let run = benchmark.perform(context.backend, &mut interrupt).await?;
+    let conditions = benchmark.conditions(context.backend, &run.run_id).await;
     let id = uuid::Uuid::now_v7().to_string();
     let run_time_ms = u64::try_from(run.wall_time.as_millis()).unwrap_or(u64::MAX);
     let measured = Measured::new(run.end.breakdown.clone(), run_time_ms);
@@ -247,8 +249,9 @@ where
         },
         experiment: arguments.experiment,
         tags,
-        conditions,
-        fingerprint,
+        fingerprint: Some(conditions.fingerprint()?),
+        conditions: Some(conditions),
+        host: Some(Host::describe(&benchmark.state_root)),
         outcome: run.end.outcome.clone(),
         wall_time_ms: run_time_ms,
         token_usage: run.end.token_usage.clone(),
@@ -308,6 +311,7 @@ async fn prepare<B: NativeV2CliBackend>(
     let environment = capture_local_native_environment(&directory).map_err(unusable)?;
     check_lane_executables(&request.intent.runtime, &environment, &root).map_err(unusable)?;
     identify_source(&mut request, &root, &scenario.start_commit)?;
+    let planned = Conditions::planned(&request.intent, arguments.delivery_level())?;
     let destination = Destination::prepare(DestinationRequest {
         level: arguments.delivery_level(),
         forge: arguments.source_forge(),
@@ -329,6 +333,7 @@ async fn prepare<B: NativeV2CliBackend>(
             start_commit: scenario.start_commit,
         },
         request,
+        planned,
         destination,
     })
 }
@@ -394,6 +399,14 @@ struct End {
 }
 
 impl Benchmark {
+    /// What a run really started with. Facts that its controller did not leave stay unknown.
+    async fn conditions<B: NativeV2CliBackend>(&self, backend: &B, run_id: &RunId) -> Conditions {
+        let observed = backend.local_run_conditions(run_id).await;
+        self.planned
+            .clone()
+            .observed(observed.ok().flatten().unwrap_or_default())
+    }
+
     /// The warm-up leaves no branch, patch or sample. Only an interrupt keeps the measured run
     /// from taking place.
     async fn warm_up<B: NativeV2CliBackend>(

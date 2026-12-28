@@ -883,7 +883,7 @@ sys.exit(17)
     let storage = root.child("storage");
     let memory = root.child("memory");
     let run = RunId::new("local-steer-carriers");
-    let runner = build_local_process_candidate(LocalProcessCandidateRequest {
+    let candidate = build_local_process_candidate(LocalProcessCandidateRequest {
         memory_identity: None,
         delivery_receipt: None,
         admitted: &admitted,
@@ -900,6 +900,9 @@ sys.exit(17)
         native_environment: &environment,
     })
     .assert_value();
+    let no_lessons = crate::active_memory::MemorySnapshot::default().lessons_digest();
+    assert_eq!(candidate.lessons_digest, Some(no_lessons.assert_value()));
+    let runner = candidate.runner;
     for (node, execution, instructions) in [
         ("worker", 1, "Implement the worker node."),
         ("reviewer", 2, "Review the worker node."),

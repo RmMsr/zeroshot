@@ -21,6 +21,8 @@ mod delivery;
 mod digest;
 #[path = "bench/git.rs"]
 mod git;
+#[path = "bench/host.rs"]
+mod host;
 #[path = "bench/run.rs"]
 mod run;
 #[path = "bench/sample.rs"]
@@ -77,8 +79,8 @@ pub enum BenchCommand {
     /// The final files become one commit on the start commit, on the new local branch
     /// zeroshot-bench/SCENARIO/SAMPLE-ID. The sample and a patch of the same change are stored in
     /// benchmarks/SCENARIO/SAMPLE-ID of the Zeroshot state folder. Prints one JSON document with
-    /// this path and the sample: outcome, wall time, token usage, loop retries and delivery.
-    /// Progress is written to stderr.
+    /// this path and the sample: starting conditions, host, outcome, wall time, token usage, loop
+    /// retries and delivery. Progress is written to stderr.
     ///
     /// Without --push or --allow-pr no remote is contacted and the result stays on this machine.
     /// Both use the remote and push URL that `git push` uses for the current branch, and stop if that

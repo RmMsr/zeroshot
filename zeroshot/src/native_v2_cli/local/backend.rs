@@ -806,6 +806,14 @@ impl NativeV2CliBackend for LocalCliBackend {
         Ok(run_breakdown(ledger.as_ref(), run_id).await)
     }
 
+    async fn local_run_conditions(
+        &self,
+        run_id: &RunId,
+    ) -> Result<Option<ControllerConditions>, NativeV2CliError> {
+        let (paths, _directory) = self.recorded_directory(run_id)?;
+        Ok(ControllerConditions::read(&paths))
+    }
+
     async fn validate_resume_selection(
         &self,
         command: &crate::native_v2_cli::RunResumeCommand,

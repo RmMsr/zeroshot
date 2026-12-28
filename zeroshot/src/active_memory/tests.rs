@@ -139,6 +139,30 @@ fn revisions_tombstones_and_immutable_snapshots() {
 }
 
 #[test]
+fn the_digest_identifies_the_lessons_of_a_snapshot_and_not_the_writes_to_the_store() {
+    let root = private_root();
+    let mut store = ActiveMemoryStore::open(&root.path().join("memory.sqlite")).unwrap();
+    let none = store.snapshot(&repo_query()).unwrap();
+    let mut elsewhere = draft("lesson-b");
+    if let LessonScope::Repository { repository, .. } = &mut elsewhere.scope {
+        *repository = "example/other".into();
+    }
+    store.apply_batch(&[create(elsewhere)]).unwrap();
+    let unchanged = store.snapshot(&repo_query()).unwrap();
+    assert_ne!(unchanged.generation, none.generation);
+    assert_eq!(
+        unchanged.lessons_digest().unwrap(),
+        none.lessons_digest().unwrap()
+    );
+    store.apply_batch(&[create(draft("lesson-a"))]).unwrap();
+    let changed = store.snapshot(&repo_query()).unwrap();
+    assert_ne!(
+        changed.lessons_digest().unwrap(),
+        none.lessons_digest().unwrap()
+    );
+}
+
+#[test]
 fn retired_lessons_do_not_consume_live_lesson_capacity() {
     let root = private_root();
     let path = root.path().join("memory.sqlite");

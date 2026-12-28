@@ -173,6 +173,15 @@ pub struct LocalProcessCandidateRequest<'a> {
     pub native_environment: &'a BTreeMap<String, String>,
 }
 
+/// Version of each harness as its executable reported it.
+pub(crate) type HarnessVersions = BTreeMap<openengine_cluster_protocol::HarnessId, String>;
+
+pub struct LocalProcessCandidate {
+    pub runner: Arc<dyn NodeRunner>,
+    /// Identity of the lessons that the run reads, or `None` when Active Memory is unavailable.
+    pub lessons_digest: Option<openengine_cluster_protocol::Sha256Digest>,
+}
+
 pub(crate) async fn validate_clean_checkout(
     prepared: &PreparedLocalRun,
     git_program: &Path,
@@ -475,7 +484,7 @@ fn git_optional(
 /// admission, so this is the check a restoring resume gets, against the restored workspace.
 pub fn build_local_process_candidate(
     request: LocalProcessCandidateRequest<'_>,
-) -> Result<Arc<dyn NodeRunner>, LocalCompositionError> {
+) -> Result<LocalProcessCandidate, LocalCompositionError> {
     let admitted = request.admitted;
     check_lane_executables(
         &admitted.runtime,
@@ -498,14 +507,26 @@ pub fn build_local_process_candidate(
     let failure = prepared.as_ref().err().map(|error| {
         crate::active_memory::runtime::initialization_diagnostic(request.memory_storage, error)
     });
+    let lessons_digest = match &prepared {
+        Ok(Some(memory)) => memory.lessons_digest().ok(),
+        // Nothing is read from the store, which is the same as reading no lessons from it.
+        Ok(None) => crate::active_memory::MemorySnapshot::default()
+            .lessons_digest()
+            .ok(),
+        Err(_) => None,
+    };
     let runner = build_local_candidate_config(request, false, hooks)?;
-    Ok(match prepared {
+    let runner = match prepared {
         Ok(Some(memory)) => memory.wrap(admitted, runner),
         Ok(None) => Arc::new(runner),
         Err(_) => crate::active_memory::runtime::unavailable_memory(
             Arc::new(runner),
             failure.expect("failed preparation has a diagnostic"),
         ),
+    };
+    Ok(LocalProcessCandidate {
+        runner,
+        lessons_digest,
     })
 }
 
@@ -778,18 +799,20 @@ pub(crate) fn check_lane_executables(
     Ok(())
 }
 
-/// Local admission probes each distinct native executable before dispatching any lane.
+/// Local admission probes each distinct native executable before dispatching any lane. Answers with
+/// the accepted version of each harness, except those that declare no version check.
 pub(crate) async fn check_lane_versions(
     runtime: &RuntimePlan,
     native_environment: &BTreeMap<String, String>,
     working_directory: &Path,
     preparation: Option<crate::native_v2_portable_controller::RuntimePreparation>,
-) -> Result<(), LocalCompositionError> {
+) -> Result<HarnessVersions, LocalCompositionError> {
     check_lane_executables(runtime, native_environment, working_directory)?;
     let registry = crate::harnesses::HarnessRegistry::local();
     let native = LocalHarnessEnvironment::new(native_environment.clone());
     let search_path = local_search_path(&native);
-    let mut checked = std::collections::BTreeSet::new();
+    let mut checked = BTreeMap::new();
+    let mut versions = HarnessVersions::new();
     for lane in runtime.lanes() {
         let Some(version) = registry.cli_version(&lane)? else {
             continue;
@@ -800,8 +823,9 @@ pub(crate) async fn check_lane_versions(
                 lane: lane.clone(),
                 executable,
             })?;
-        if checked.insert(path.clone()) {
-            version
+        let accepted = match checked.get(&path) {
+            Some(accepted) => *accepted,
+            None => version
                 .check_local(
                     &lane.to_string(),
                     crate::harnesses::cli_version::LocalCliContext {
@@ -814,10 +838,15 @@ pub(crate) async fn check_lane_versions(
                     },
                 )
                 .await
-                .map_err(LocalCompositionError::UnsupportedLaneVersion)?;
-        }
+                .map_err(LocalCompositionError::UnsupportedLaneVersion)?,
+        };
+        checked.insert(path, accepted);
+        versions.insert(
+            lane.harness.clone(),
+            crate::harnesses::cli_version::display_release(accepted),
+        );
     }
-    Ok(())
+    Ok(versions)
 }
 
 /// Pin the executable from the caller's search path before the controller clears its environment.

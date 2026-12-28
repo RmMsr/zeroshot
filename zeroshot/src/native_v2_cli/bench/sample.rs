@@ -8,8 +8,9 @@ use openengine_cluster_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::super::NativeV2CliError;
-use super::conditions::Conditions;
+use super::conditions::{self, Conditions};
 use super::delivery::Delivery;
+use super::host::Host;
 use super::super::support::{CommitPaths, cleanup_temporary, invalid, write_and_commit};
 use crate::execution::platform::{FileAccess, private_directory, private_file};
 
@@ -18,10 +19,13 @@ mod measured;
 pub(super) use measured::{Cost, Measured, Node, RunTime, total_usage};
 
 pub(super) const SCHEMA: &str = "zeroshot.benchmark-sample/v1";
-const FOLDER: &str = "benchmarks";
+pub(super) const FOLDER: &str = "benchmarks";
 const RECORD: &str = "sample.json";
 const PATCH: &str = "result.patch";
 
+/// `conditions`, `fingerprint`, `host`, `delivery` and the fields from `loop_iterations` to `nodes`
+/// came after the first version of this format. A sample from before then lacks them, which reads as
+/// unknown, except for the delivery: nothing was delivered then.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Sample {
@@ -34,9 +38,13 @@ pub(super) struct Sample {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) experiment: Option<String>,
     pub(super) tags: BTreeMap<String, String>,
-    pub(super) conditions: Conditions,
-    /// See [`Conditions::fingerprint`].
-    pub(super) fingerprint: Sha256Digest,
+    #[serde(default, deserialize_with = "conditions::stored")]
+    pub(super) conditions: Option<Conditions>,
+    /// See [`Conditions::fingerprint`]. It says nothing about a sample whose conditions are unknown.
+    #[serde(default)]
+    pub(super) fingerprint: Option<Sha256Digest>,
+    #[serde(default)]
+    pub(super) host: Option<Host>,
     pub(super) outcome: Outcome,
     /// From the submission of the run to its observed end, plus the time of the delivery.
     pub(super) wall_time_ms: u64,
@@ -44,8 +52,7 @@ pub(super) struct Sample {
     pub(super) token_usage: Option<TokenUsage>,
     /// Loop rounds after the first one, over all loops and visits. Null when unknown.
     pub(super) retries: Option<u64>,
-    /// Loop rounds, the first of each visit included. This and the fields below are null as well in
-    /// a sample from before they existed.
+    /// Loop rounds, the first of each visit included.
     #[serde(default)]
     pub(super) loop_iterations: Option<u64>,
     #[serde(default)]
@@ -66,6 +73,7 @@ pub(super) struct Sample {
     pub(super) branch: Option<String>,
     pub(super) head_commit: Option<SourceRevisionId>,
     /// What came of the requested level, which is one of the conditions.
+    #[serde(default)]
     pub(super) delivery: Delivery,
 }
 
