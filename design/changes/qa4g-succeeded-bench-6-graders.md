@@ -3,13 +3,20 @@ started_at: 2026-12-28T09:35:31Z
 updated_at: 2026-12-28T19:21:34Z
 issue_url:
 requested_reviews:
-merge_url:
+merge_url: https://github.com/RmMsr/zeroshot/pull/6
 runner_type: zeroshot
 runner_instance:
 runner_reference: zeroshot:01a2bdc9-697d-7c60-8139-9e57468f3fc6
 runner_attempts: 4
 runner_seconds: 35091
 runner_stats:
+  runner: zeroshot 17.7.0
+  tokens: {input: 7311, output: 731396, cache_read: 62682967, cache_creation: 9430564, incomplete: true}
+  attempts:
+    - {seconds: 22140, tokens: unknown}
+    - {seconds: 4010, after: stopped by user, tokens: {input: 224, output: 136383, cache_read: 13996176, cache_creation: 2053390}}
+    - {seconds: 3666, tokens: {input: 500, output: 382733, cache_read: 22491032, cache_creation: 4703342}}
+    - {seconds: 5275, after: "review findings: 0 high, 7 medium", tokens: {input: 6587, output: 212280, cache_read: 26195759, cache_creation: 2673832}}
 ---
 Benchmark samples can be graded by a check command or a review (6/7)
 
