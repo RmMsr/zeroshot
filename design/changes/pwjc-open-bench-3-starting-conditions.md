@@ -2,7 +2,7 @@
 started_at:        # ISO UTC timestamp of started work
 updated_at:        # ISO UTC timestamp of last action
 issue_url:         # Optional link to a source issue
-requested_reviews: # full, code-quality, end-to-end or none; empty takes the configured default
+requested_reviews: full # full, code-quality, end-to-end or none; empty takes the configured default
 merge_url:         # Optional link to the delivery's merge request / pull request
 runner_type:       # Runner type (e.g. zeroshot)
 runner_instance:   # Optional runner-internal identifier (never a plain host name)
