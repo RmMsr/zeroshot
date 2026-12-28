@@ -391,6 +391,10 @@ The version of Zeroshot or of a harness and the lessons of Active Memory can dif
 or `lessonsDigest` that is unknown on either side is listed as well, because nobody can tell whether
 it is the same. Differences do not fail the command.
 
+Zeroshot does not know the versions of the programs that a check command uses, such as `npm` or
+`cargo`, so it neither records nor compares them. An empty `differences` says nothing about them. Pin
+the versions in the command or in the project if results must be comparable.
+
 ## Read a sample
 
 Samples are private files in the [Zeroshot state folder](active-memory.md#persistence-and-run-completion),
