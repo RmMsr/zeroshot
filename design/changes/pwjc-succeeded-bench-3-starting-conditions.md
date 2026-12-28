@@ -2,7 +2,7 @@
 started_at: 2026-12-26T13:56:08Z
 updated_at: 2026-12-28T13:56:36Z
 issue_url:
-requested_reviews:
+requested_reviews: full # full, code-quality, end-to-end or none; empty takes the configured default
 merge_url: https://github.com/RmMsr/zeroshot/pull/3
 runner_type: zeroshot
 runner_instance:
