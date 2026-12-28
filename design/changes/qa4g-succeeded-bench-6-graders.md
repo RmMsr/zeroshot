@@ -1,15 +1,15 @@
 ---
-started_at:        # ISO UTC timestamp of started work
-updated_at:        # ISO UTC timestamp of last action
-issue_url:         # Optional link to a source issue
-requested_reviews: # full, code-quality, end-to-end or none; empty takes the configured default
-merge_url:         # Optional link to the delivery's merge request / pull request
-runner_type:       # Runner type (e.g. zeroshot)
-runner_instance:   # Optional runner-internal identifier (never a plain host name)
-runner_reference:  # Unique identifier inside the runner
-runner_attempts:   # How often the change was handed to a runner
-runner_seconds:    # Sum of duration the runners worked from start to finish
-runner_stats:      # Runner and version, token usage in total and per attempt
+started_at: 2026-12-28T09:35:31Z
+updated_at: 2026-12-28T16:41:41Z
+issue_url:
+requested_reviews:
+merge_url:
+runner_type: zeroshot
+runner_instance:
+runner_reference: zeroshot:01a2bd53-f713-7a73-bf81-e1d8cbdd58fa
+runner_attempts: 2
+runner_seconds: 25518
+runner_stats:
 ---
 Benchmark samples can be graded by a check command or a review (6/7)
 
@@ -21,3 +21,8 @@ Time and tokens alone reward cheap, poor results. A grader adds a quality signal
 - `zeroshot bench grade SAMPLE` grades an existing sample from its stored patch. `--grader FILE` uses another grader configuration and `--like OTHER-SAMPLE` the one recorded with another sample; the output names every part of that configuration that could not be matched exactly.
 - A grading is added to the sample. Earlier gradings stay.
 - A scenario without a grader gives samples with the run outcome only.
+
+<!-- intent-factory:runner-feedback -->
+## Runner feedback
+
+Unexpected errors during acceptance: native_v2_cli_portable startup::busy_workspace_refusal_removes_only_the_new_run_directory failed once with "The database file is locked" while four shards ran in parallel; run alone it passed in all three finished runs. Six steering tests in native_v2_cli::local::inspection failed inside a Zeroshot run, in code the change does not touch; they should be rerun outside a run.
