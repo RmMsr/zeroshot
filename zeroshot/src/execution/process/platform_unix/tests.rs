@@ -735,6 +735,30 @@ async fn coverage_contract_process_group_configuration_and_fallback_cleanup_reap
         .assert_value();
 }
 
+/// A hosted Git command is configured with its identity and again when it is spawned contained.
+#[tokio::test]
+async fn a_command_configured_twice_starts_as_the_leader_of_its_own_session() {
+    let mut command = tokio::process::Command::new("/bin/sh");
+    command
+        .args(["-c", "read ignored"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    configure_process(&mut command, ProcessContainment::ProcessGroup);
+    configure_process(&mut command, ProcessContainment::ProcessGroup);
+    let mut child = command.spawn().assert_value();
+    let pid = i32::try_from(child.id().assert_value()).assert_value();
+    // SAFETY: getsid and getpgid only inspect the live child created above.
+    assert_eq!(unsafe { libc::getsid(pid) }, pid);
+    assert_eq!(unsafe { libc::getpgid(pid) }, pid);
+    assert!(kill_process_tree(Some(pid), ProcessContainment::ProcessGroup, &mut child).is_empty());
+    tokio::time::timeout(std::time::Duration::from_millis(250), child.wait())
+        .await
+        .assert_value()
+        .assert_value();
+}
+
 #[tokio::test]
 async fn root_writer_membership_survives_namespaces_and_detached_exec() {
     use tokio::io::AsyncBufReadExt;

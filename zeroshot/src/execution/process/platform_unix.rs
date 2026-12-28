@@ -24,7 +24,9 @@ pub(super) fn configure_process(command: &mut Command, containment: ProcessConta
         command.pre_exec(move || {
             // The new session is also a new process group. It has no terminal: a background group
             // that asks something on the user's terminal would be stopped and never end.
-            if libc::setsid() == -1 {
+            // A hosted Git command is configured with its identity first and again when it is
+            // spawned contained, and a session leader cannot start another session.
+            if libc::getsid(0) != libc::getpid() && libc::setsid() == -1 {
                 return Err(io::Error::last_os_error());
             }
             #[cfg(target_os = "linux")]
