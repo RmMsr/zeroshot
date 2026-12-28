@@ -1,17 +1,17 @@
 ---
 started_at: 2026-12-26T13:56:08Z
-updated_at: 2026-12-27T19:39:29Z
+updated_at: 2026-12-28T13:56:36Z
 issue_url:
-requested_reviews:
+requested_reviews: full # full, code-quality, end-to-end or none; empty takes the configured default
 merge_url: https://github.com/RmMsr/zeroshot/pull/3
 runner_type: zeroshot
 runner_instance:
-runner_reference: zeroshot:01a2b8bc-3107-74a3-9f23-5c579ccac5d7
-runner_attempts: 9
-runner_seconds: 61132
+runner_reference: zeroshot:01a2bcc7-c2e7-7e62-ae2f-13f0e31bc5d7
+runner_attempts: 11
+runner_seconds: 126930
 runner_stats:
   runner: zeroshot 17.7.0
-  tokens: {input: 1792, output: 1004006, cache_read: 86670414, cache_creation: 13084233, incomplete: true}
+  tokens: {input: 2002, output: 1124679, cache_read: 97489857, cache_creation: 14940483, incomplete: true}
   attempts:
     - {seconds: 5028, tokens: {input: 93, output: 79745, cache_read: 9427412, cache_creation: 505210}}
     - {seconds: 16619, after: force_stopped, tokens: {input: 208, output: 93568, cache_read: 10414930, cache_creation: 1273244}}
@@ -21,7 +21,9 @@ runner_stats:
     - {seconds: 2884, tokens: {input: 396, output: 212900, cache_read: 15456954, cache_creation: 2924784}}
     - {seconds: 3608, after: "review findings: 0 high, 3 medium", tokens: {input: 213, output: 123456, cache_read: 10893872, cache_creation: 1709665}}
     - {seconds: 1720, tokens: {input: 117, output: 68341, cache_read: 3826544, cache_creation: 1035971}}
-    - {seconds: 4704, after: "review findings: 0 high, 2 medium", tokens: {input: 350, output: 201313, cache_read: 20455219, cache_creation: 2523001}}
+    - {seconds: 12584, after: "review findings: 0 high, 2 medium", tokens: {input: 350, output: 201313, cache_read: 20455219, cache_creation: 2523001}}
+    - {seconds: 55253, tokens: {input: 0, output: 0, cache_read: 0, cache_creation: 0, incomplete: true}}
+    - {seconds: 2665, after: resume requested, tokens: {input: 210, output: 120673, cache_read: 10819443, cache_creation: 1856250}}
 ---
 Benchmark samples record their starting conditions (3/7)
 
@@ -36,4 +38,4 @@ A sample says how a run went, but not under which conditions, so a difference be
 <!-- intent-factory:runner-feedback -->
 ## Runner feedback
 
-Unexpected errors: in CI run 52151916052 (on 632b9c3ad) both attempts of the macOS job were cancelled without running a step because no hosted runner was acquired, so bench/host/macos.rs has never been linked or run on macOS. The Target image job failed in the same run after an environment smoke test timeout; the reviews did not confirm its cause. No CI run covers the later F17 fix (2ea8f7fd1) yet. Hosted Runs v5 must pass on macos-latest before merging.
+Unexpected errors: in CI run 52151916052 the Target image job failed in the "Smoke embedded UI and target restart" step (attributed to a smoke-test timeout in code this change does not touch; not investigated by the reviewers), and the macOS job was cancelled. The macOS host description (bench/host/macos.rs) was therefore never linked or run; Hosted Runs v5 on macos-latest should pass before merging.
