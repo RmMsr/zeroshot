@@ -1,13 +1,14 @@
 //! `bench grade` of a sample that already exists.
 use std::fs;
-use std::process::Output;
+use std::process::{Output, Stdio};
+use std::time::{Duration, Instant};
 
 use openengine_cluster_testkit::assertions::AssertValue;
 use openengine_cluster_testkit::fixture::write_executable;
 use serde_json::{Value, json};
 
 use super::delivery::Published;
-use super::fixture::{Fixture, Stored};
+use super::fixture::{DEADLINE, Fixture, Stored, try_git};
 use super::grading::{assert_nothing_left, check, held, reviewed, shell};
 use super::refusals::assert_contains;
 use super::untouched;
@@ -111,14 +112,23 @@ fn a_check_from_a_file_needs_no_scenario() {
         assert_eq!(answer.get("differences"), None);
         gradings.push(answer["grading"].clone());
     }
-    fixture.write("grader.json", &check(&["./absent"]));
-    let output = grade(&fixture, &[id, "--grader", "grader.json"]);
-    assert!(!output.status.success(), "{output:?}");
-    let answer = printed(&output);
-    assert_eq!(answer["grading"]["result"]["status"], "not_graded");
-    let hint = format!("zeroshot bench grade {id}");
-    assert_contains(&stderr(&output), &["could not start", &hint]);
-    gradings.push(answer["grading"].clone());
+    // The hint repeats the grader that was used, because there is no other one.
+    for (option, value, repeated) in [
+        ("--grader", "grader.json", "--grader grader.json"),
+        ("--grader", "my grader.json", "--grader 'my grader.json'"),
+        ("--like", id, &format!("--like {id}")),
+    ] {
+        if option == "--grader" {
+            fixture.write(value, &check(&["./absent"]));
+        }
+        let output = grade(&fixture, &[id, option, value]);
+        assert!(!output.status.success(), "{output:?}");
+        let answer = printed(&output);
+        assert_eq!(answer["grading"]["result"]["status"], "not_graded");
+        let hint = format!("`zeroshot bench grade {id} {repeated}`");
+        assert_contains(&stderr(&output), &["could not start", &hint]);
+        gradings.push(answer["grading"].clone());
+    }
 
     let gradings: Vec<_> = gradings.iter().collect();
     assert_eq!(record(&stored), with_gradings(&stored, &gradings));
@@ -313,4 +323,104 @@ fn a_sample_that_cannot_be_graded_here_is_refused() {
     assert_contains(&refused(&fixture, &[id]), &["sample.json"]);
     fs::remove_file(&file).assert_value();
     assert_contains(&refused(&fixture, &[id]), &["incomplete", "interrupted"]);
+}
+
+#[test]
+fn a_damaged_patch_is_refused_while_the_result_commit_exists() {
+    let mut fixture = Fixture::new();
+    fixture.start = fixture.commit("lines", "lines.txt", "1\n2\n3\n4\n");
+    let look = "test \"$(sed -n 3p lines.txt)\" = new; test -e other.txt";
+    fixture.scenario("fix", json!({"grader": shell(look)}));
+    fixture.agent("printf '1\\n2\\nnew\\n3\\n4\\n' > lines.txt; echo x > other.txt");
+    let stored = fixture.sampled(&[]);
+    let id = stored.text("id");
+    let head = stored.text("headCommit");
+    let patch = fs::read_to_string(stored.patch()).assert_value();
+
+    // Git applies all of these without an error.
+    let mut misplaced = fixture.git(&["diff", "--unified=0", &fixture.start, head]);
+    misplaced.push('\n');
+    let second = patch.rfind("diff --git").assert_value();
+    for damaged in [misplaced.as_str(), &patch[..second], ""] {
+        fs::write(stored.patch(), damaged).assert_value();
+        let problem = refused(&fixture, &[id]);
+        let file = stored.patch();
+        let file = file.to_str().assert_value();
+        assert_contains(&problem, &[file, head, "run the scenario again"]);
+        assert_eq!(record(&stored), stored.sample);
+    }
+
+    // Without the commit, the patch is all there is.
+    fs::write(stored.patch(), patch).assert_value();
+    fixture.git(&["branch", "--quiet", "-D", stored.text("branch")]);
+    fixture.git(&["reflog", "expire", "--expire=now", "--all"]);
+    fixture.git(&["gc", "--quiet", "--prune=now"]);
+    let gone = try_git(&fixture.repository, &["cat-file", "-e", head]);
+    assert!(!gone.status.success(), "{gone:?}");
+    let answer = graded(&fixture, &[id]);
+    assert_eq!(answer["grading"]["result"]["status"], "passed");
+}
+
+#[test]
+fn a_check_that_asks_on_the_terminal_fails_at_once() {
+    use std::fs::File;
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+    use std::os::unix::process::CommandExt as _;
+
+    let fixture = Fixture::new();
+    let stored = fixture.sampled(&[]);
+    fixture.write("grader.json", &shell("read answer </dev/tty"));
+    let (mut master, mut slave) = (-1, -1);
+    // SAFETY: the two descriptors are writable, and the other arguments are optional.
+    let opened = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(opened, 0);
+    // SAFETY: both descriptors were just opened and have no other owner.
+    let (terminal, input) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+    // SAFETY: only sets a flag of a descriptor that this test owns.
+    let private = unsafe { libc::fcntl(terminal.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+    assert_eq!(private, 0);
+    let mut command = fixture.command(&[
+        "bench",
+        "grade",
+        stored.text("id"),
+        "--grader",
+        "grader.json",
+    ]);
+    command
+        .stdin(input)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: setsid and ioctl are async-signal-safe. They make the terminal that of the command.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().assert_value();
+    let deadline = Instant::now() + DEADLINE;
+    while child.try_wait().assert_value().is_none() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("the check waits for an answer on the terminal");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let output = child.wait_with_output().assert_value();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let result = &printed(&output)["grading"]["result"];
+    assert_eq!(result["status"], "failed", "{}", stderr(&output));
+    assert!(result["exitCode"].is_i64(), "{result}");
 }

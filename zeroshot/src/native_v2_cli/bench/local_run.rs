@@ -1,5 +1,6 @@
 //! One local run in an isolated checkout, from its submission to its confirmed end. The measured
 //! run of a benchmark and the run of a review grader are both followed here.
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
@@ -12,14 +13,19 @@ use serde_json::Value;
 
 use super::checkout::Checkout;
 use super::conditions::Conditions;
+use super::delivery::{DeliveryLevel, reason};
+use super::place::Place;
 use super::sample::{Outcome, total_usage};
 use crate::native_v2_cli::execution::{RunEnd, another_run, wait_for_run_end};
+use crate::native_v2_cli::local::native_forge::{self, LocalLogins};
 use crate::native_v2_cli::support::invalid;
 use crate::native_v2_cli::{
     CliRunStatus, DetachSignal, NamedRunSource, NativeV2CliBackend, NativeV2CliError,
     PreparedRunRequest,
 };
-use crate::native_v2_local::local_resolved_source;
+use crate::native_v2_local::{
+    capture_local_native_environment, check_lane_versions, local_resolved_source,
+};
 use crate::native_v2_observability::history::breakdown::RunBreakdown;
 use crate::v2_run_ledger::RunLedgerError;
 
@@ -84,15 +90,73 @@ impl<'a> Interrupt<'a> {
     }
 }
 
+/// An admitted run that is to be measured, or to grade.
+pub(super) struct PreflightRequest<'a> {
+    pub(super) run: PreparedRunRequest,
+    pub(super) place: &'a Place,
+    pub(super) start: &'a SourceRevisionId,
+    pub(super) delivery: DeliveryLevel,
+}
+
+/// A run without the problems that would otherwise appear only when it starts, which can be after
+/// another long run.
+pub(super) struct Preflight {
+    pub(super) run: PreparedRunRequest,
+    /// Without the facts that only the controller of a run knows.
+    pub(super) planned: Conditions,
+    /// What the harnesses get to see of the user's environment.
+    pub(super) environment: BTreeMap<String, String>,
+}
+
+impl Preflight {
+    pub(super) async fn pass(request: PreflightRequest<'_>) -> Result<Self, NativeV2CliError> {
+        let PreflightRequest {
+            mut run,
+            place,
+            start,
+            delivery,
+        } = request;
+        let environment = capture_local_native_environment(&place.directory).map_err(unusable)?;
+        check_lane_versions(&run.intent.runtime, &environment, &place.root, None)
+            .await
+            .map_err(unusable)?;
+        identify_source(&mut run, &place.root, start)?;
+        let logins = LocalLogins {
+            environment: &environment,
+            invoking_directory: &place.directory,
+            workspace: &place.root,
+            state_root: &place.state_root,
+        };
+        native_forge::check_connections(&run, logins)
+            .await
+            .map_err(|error| {
+                invalid(&format!(
+                    "{}; export the variables that the runtime plan lists for the connection, or \
+                     save it under exactly this name with `zeroshot connection set NAME --field \
+                     VARIABLE`",
+                    reason(error)
+                ))
+            })?;
+        Ok(Self {
+            planned: Conditions::planned(&run.intent, delivery)?,
+            run,
+            environment,
+        })
+    }
+}
+
+fn unusable(error: impl std::fmt::Display) -> NativeV2CliError {
+    invalid(&error.to_string())
+}
+
 /// The run works in a checkout without a remote, but it is a run of the user's repository. The
 /// source, or the checkout's path when a normal run has none, selects the same Active Memory.
-pub(super) fn identify_source(
+fn identify_source(
     request: &mut PreparedRunRequest,
     root: &Path,
     start: &SourceRevisionId,
 ) -> Result<(), NativeV2CliError> {
-    let (workspace, source) = local_resolved_source(root, Path::new("git"))
-        .map_err(|error| invalid(&error.to_string()))?;
+    let (workspace, source) = local_resolved_source(root, Path::new("git")).map_err(unusable)?;
     match source {
         Some(mut resolved) => {
             resolved.revision = start.clone();

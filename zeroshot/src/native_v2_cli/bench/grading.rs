@@ -135,7 +135,7 @@ impl GradingConditions {
         sorted_digest(self)
     }
 
-    /// What differs in `used`, sorted by part. A fact that Zeroshot could not find out counts as
+    /// What differs in `used`, sorted by part. A value that Zeroshot does not know counts as
     /// different, also when it is unknown on both sides.
     pub(super) fn differences(&self, used: &Self) -> Result<Vec<Difference>, NativeV2CliError> {
         let (mut recorded, mut used) = (self.parts()?, used.parts()?);
@@ -144,7 +144,8 @@ impl GradingConditions {
         for part in names {
             let recorded = recorded.remove(&part).unwrap_or_default();
             let used = used.remove(&part).unwrap_or_default();
-            let unknown = is_observed(&part) && (recorded.is_null() || used.is_null());
+            let unknown =
+                Conditions::null_is_unknown(&part) && (recorded.is_null() || used.is_null());
             if unknown || recorded != used {
                 differences.push(Difference {
                     part,
@@ -184,12 +185,6 @@ fn collect_parts(name: String, value: Value, parts: &mut BTreeMap<String, Value>
         };
         collect_parts(name, value, parts);
     }
-}
-
-/// Facts that the controller of a run finds out. Null is not a setting for them, it means unknown.
-fn is_observed(part: &str) -> bool {
-    part == "activeMemory.lessonsDigest"
-        || (part.starts_with("nodes.") && part.ends_with(".harnessVersion"))
 }
 
 #[cfg(test)]

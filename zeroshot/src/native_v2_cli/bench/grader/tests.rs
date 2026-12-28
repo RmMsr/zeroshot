@@ -1,8 +1,9 @@
 use openengine_cluster_testkit::assertions::{AssertError as _, AssertValue as _};
 use serde_json::json;
 
-use super::perform::counted;
+use super::perform::{Checked, counted};
 use super::*;
+use crate::execution::process::{ProcessCleanupEvidence, ProcessLaunchEvidence, ProcessSessionOutput};
 use crate::native_v2_candidate::test_support::full_graph;
 use crate::native_v2_cli::bench::grading::GradingResult;
 
@@ -131,4 +132,83 @@ fn a_missing_program_is_found_before_a_run_unless_the_run_may_create_it() {
         "{error}"
     );
     prepare("./created-by-the-run").assert_value();
+}
+
+#[test]
+fn only_a_relative_path_names_a_program_of_the_checkout() {
+    let checkout = std::env::temp_dir();
+    let absolute = checkout.join("check");
+    for (program, expected) in [
+        ("./check.sh", Some("check.sh")),
+        ("tools/check", Some("tools/check")),
+        ("npm", None),
+        (absolute.to_str().assert_value(), None),
+    ] {
+        let expected = expected.map(|path| checkout.join(path));
+        assert_eq!(in_checkout(program, &checkout), expected, "{program}");
+    }
+}
+
+fn ended(exit_code: Option<i32>) -> ProcessSessionOutput {
+    ProcessSessionOutput {
+        launch_evidence: ProcessLaunchEvidence::MayHaveStarted,
+        exit_code,
+        termination_signal: exit_code.is_none().then_some(2),
+        core_dumped: false,
+        stderr_tail: Vec::new(),
+        stderr_tail_truncated: false,
+        cancelled: false,
+        timed_out: false,
+        cleanup: ProcessCleanupEvidence::Reaped,
+        post_launch_error: None,
+    }
+}
+
+#[test]
+fn only_a_command_that_ended_by_itself_passes_or_fails() {
+    let passed = GradingResult::Passed { exit_code: 0 };
+    let failed = |exit_code| GradingResult::Failed { exit_code };
+    let not_graded = |reason: &str| GradingResult::NotGraded {
+        reason: reason.to_owned(),
+    };
+    let stopped = |exit_code| ProcessSessionOutput {
+        cancelled: true,
+        ..ended(exit_code)
+    };
+    let broken = |exit_code| ProcessSessionOutput {
+        post_launch_error: Some("lost".to_owned()),
+        ..ended(exit_code)
+    };
+    for (output, interrupted, expected) in [
+        (ended(Some(0)), false, passed.clone()),
+        (ended(Some(3)), false, failed(Some(3))),
+        (ended(None), false, failed(None)),
+        // The command ended before it could be stopped.
+        (ended(Some(0)), true, passed),
+        (ended(Some(130)), true, not_graded("interrupted")),
+        (ended(None), true, not_graded("interrupted")),
+        (stopped(None), true, not_graded("interrupted")),
+        (broken(Some(0)), false, not_graded("lost")),
+        (broken(Some(0)), true, not_graded("lost")),
+        (broken(Some(1)), true, not_graded("interrupted")),
+    ] {
+        let context = format!("{output:?}, interrupted: {interrupted}");
+        let checked = Checked::from_output(output, interrupted);
+        assert_eq!(checked.result, expected, "{context}");
+        assert!(checked.stopped, "{context}");
+    }
+}
+
+#[test]
+fn a_checkout_that_may_be_in_use_is_kept() {
+    for (exit_code, interrupted) in [(Some(0), false), (Some(0), true), (None, true)] {
+        let output = ProcessSessionOutput {
+            cleanup: ProcessCleanupEvidence::TimedOut,
+            ..ended(exit_code)
+        };
+        let checked = Checked::from_output(output, interrupted);
+        assert!(!checked.stopped);
+        let reason = checked.result.problem().assert_value();
+        assert!(reason.contains("could not confirm"), "{reason}");
+    }
 }

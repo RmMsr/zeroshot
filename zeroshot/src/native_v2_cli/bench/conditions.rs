@@ -133,6 +133,16 @@ impl Conditions {
         self
     }
 
+    /// Whether null in the part with this path of fields means that Zeroshot does not know the
+    /// value. That holds for all that [`Self::observed`] adds, when the controller did not report it,
+    /// and for an effort that the plan leaves to the harness, see [`NodeConditions::effort`].
+    pub(super) fn null_is_unknown(part: &str) -> bool {
+        part == "activeMemory.lessonsDigest"
+            || part
+                .strip_prefix("nodes.")
+                .is_some_and(|node| node.ends_with(".harnessVersion") || node.ends_with(".effort"))
+    }
+
     /// The definitions as they ran, to run them again.
     pub(super) fn definitions(&self) -> (&GraphSpec, &RuntimePlan) {
         (&self.graph.spec, &self.runtime_plan.plan)

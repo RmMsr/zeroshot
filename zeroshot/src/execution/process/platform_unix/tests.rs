@@ -716,8 +716,9 @@ async fn coverage_contract_process_group_configuration_and_fallback_cleanup_reap
  {
     let mut grouped = blocked_child(Some(ProcessContainment::ProcessGroup)).await;
     let pid = i32::try_from(grouped.id().assert_value()).assert_value();
-    // SAFETY: getpgid only inspects the live child created above.
+    // SAFETY: getpgid and getsid only inspect the live child created above.
     assert_eq!(unsafe { libc::getpgid(pid) }, pid);
+    assert_eq!(unsafe { libc::getsid(pid) }, pid);
     assert!(
         kill_process_tree(Some(pid), ProcessContainment::ProcessGroup, &mut grouped).is_empty()
     );

@@ -3,6 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use openengine_cluster_testkit::assertions::AssertValue;
+use openengine_cluster_testkit::fixture::write_executable;
 use serde_json::{Value, json};
 
 use super::conditions::{expected, sorted_digest, this_host};
@@ -186,6 +187,61 @@ fn a_grader_gets_exactly_the_files_of_the_result() {
     let branch = format!("{}^{{tree}}", stored.text("branch"));
     let expected = fixture.git(&["rev-parse", &branch]);
     assert_eq!(fixture.recorded("tree").trim(), expected);
+}
+
+#[test]
+fn settings_of_git_do_not_change_the_graded_files() {
+    let mut fixture = Fixture::new();
+    fixture.start = fixture.commit("lines", "lines.txt", "1\n2\n3\n4\n");
+    let tree = fixture.path("record/tree");
+    let look = format!("git rev-parse 'HEAD^{{tree}}' > '{}'", tree.display());
+    fixture.scenario("fix", json!({"grader": shell(&look)}));
+    fixture.agent("printf '1\\n2\\nnew  \\n3\\n4\\n' > lines.txt");
+    let config = fixture.path("gitconfig");
+    let settings = "[apply]\nwhitespace = fix\nignoreWhitespace = change\n[diff]\ncontext = 0\n";
+    fs::write(&config, settings).assert_value();
+    for (name, value) in [
+        ("GIT_DIFF_OPTS", "-u0"),
+        ("GIT_CONFIG_GLOBAL", config.to_str().assert_value()),
+    ] {
+        let output = fixture
+            .command(&["bench", "run", "fix"])
+            .env(name, value)
+            .output()
+            .assert_value();
+
+        let stored = Stored::printed(&output);
+
+        let patch = fs::read_to_string(stored.patch()).assert_value();
+        assert_contains(&patch, &["\n 2\n+new  \n 3\n"]);
+        let branch = format!("{}^{{tree}}", stored.text("branch"));
+        let expected = fixture.git(&["rev-parse", &branch]);
+        assert_eq!(fixture.recorded("tree").trim(), expected, "{name}");
+    }
+}
+
+#[test]
+fn a_check_named_by_its_path_is_the_one_of_the_result() {
+    let fixture = graded_by(&check(&["./check.sh"]));
+    // Neither the folder of the command nor the user's checkout is the graded one.
+    let folder = fixture.repository.join("folder");
+    fs::create_dir(&folder).assert_value();
+    for own in [&fixture.repository, &folder] {
+        write_executable(&own.join("check.sh"), b"#!/bin/sh\nexit 9\n", 0o755).assert_value();
+    }
+    fixture.agent("printf '#!/bin/sh\\nexit 4\\n' > check.sh; chmod +x check.sh");
+
+    let output = fixture
+        .command(&["bench", "run", "fix"])
+        .current_dir(&folder)
+        .output()
+        .assert_value();
+
+    let stored = Stored::printed(&output);
+    let grading = only_grading(&stored.sample);
+    let result = json!({"status": "failed", "exitCode": 4});
+    assert_eq!(grading["result"], result);
+    assert_eq!(grading["conditions"]["command"], json!(["./check.sh"]));
 }
 
 #[test]
@@ -474,4 +530,53 @@ fn a_review_without_its_harness_is_refused_before_anything_starts() {
     assert_contains(&problem, &["the `grader` of scenario fix", "claude"]);
     assert_eq!(fixture.turns(), 0);
     assert_eq!(fixture.stored(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_review_with_an_unsupported_harness_is_refused_before_anything_starts() {
+    let fixture = Fixture::new();
+    reviewed(&fixture);
+    let mut plan = fixture.read("review.runtime.json");
+    plan["harness"] = json!("claude");
+    plan["provider"] = json!("anthropic");
+    fixture.write("review.runtime.json", &plan);
+    let old = b"#!/bin/sh\necho '1.0.0 (Claude Code)'\n";
+    write_executable(&fixture.path("bin/claude"), old, 0o755).assert_value();
+
+    let problem = fixture.refused(&["fix"]);
+
+    let parts = ["the `grader` of scenario fix", "claude", "1.0.0"];
+    assert_contains(&problem, &parts);
+}
+
+#[test]
+fn a_review_needs_its_connections_before_anything_starts() {
+    let fixture = Fixture::new();
+    reviewed(&fixture);
+    let mut plan = fixture.read("review.runtime.json");
+    plan["nodes"]["reviewer"]["connections"] = json!({"review-login": ["REVIEW_TOKEN"]});
+    fixture.write("review.runtime.json", &plan);
+
+    let problem = fixture.refused(&["fix"]);
+    let parts = [
+        "the `grader` of scenario fix",
+        "review-login",
+        "zeroshot connection set",
+    ];
+    assert_contains(&problem, &parts);
+
+    let exported = fixture
+        .command(&["bench", "run", "fix"])
+        .env("REVIEW_TOKEN", "private-value")
+        .output()
+        .assert_value();
+    let stored = Stored::printed(&exported);
+    let result = &only_grading(&stored.sample)["result"];
+    assert_eq!(result["status"], "reviewed");
+
+    fixture.save_connection("review-login", &json!({"REVIEW_TOKEN": "private-value"}));
+    let output = fixture.zeroshot(&["bench", "grade", stored.text("id")]);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{errors}");
+    assert!(!errors.contains("private-value"), "{errors}");
 }

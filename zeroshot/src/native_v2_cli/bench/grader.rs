@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::conditions::Conditions;
 use super::delivery::DeliveryLevel;
 use super::grading::GradingConditions;
-use super::local_run::identify_source;
+use super::local_run::{Preflight, PreflightRequest};
 use super::place::Place;
 use crate::execution::platform::find_executable;
 use crate::native_v2_candidate::script_environment;
@@ -26,7 +26,6 @@ use crate::native_v2_cli::support::invalid;
 use crate::native_v2_cli::{
     NativeV2CliBackend, NativeV2CliError, PreparedRunRequest, RunGraph, RunRuntime,
 };
-use crate::native_v2_local::{capture_local_native_environment, check_lane_executables};
 
 #[path = "grader/perform.rs"]
 mod perform;
@@ -148,9 +147,9 @@ impl PreparedCheck {
         let environment = script_environment(&captured);
         let program = &command.as_slice()[0];
         // The measured run may create a program that is named by its path in the checkout.
-        let in_checkout =
-            program.contains(std::path::is_separator) && !Path::new(program).is_absolute();
-        if !in_checkout && find_executable(program, &environment, root).is_none() {
+        if in_checkout(program, root).is_none()
+            && find_executable(program, &environment, root).is_none()
+        {
             return Err(invalid(&format!(
                 "the executable {program:?} of its `command` was not found; install it, check your \
                  PATH, or change `command`. Shell syntax needs a shell: [\"sh\", \"-c\", \"...\"]"
@@ -163,13 +162,19 @@ impl PreparedCheck {
     }
 }
 
+/// Where a program is that the command names by a relative path. The others are looked up on PATH or
+/// have an absolute path.
+fn in_checkout(program: &str, checkout: &Path) -> Option<PathBuf> {
+    let relative = program.contains(std::path::is_separator) && !Path::new(program).is_absolute();
+    relative.then(|| checkout.join(program))
+}
+
 impl PreparedReview {
     async fn prepare<B: NativeV2CliBackend>(
         grader: GraderRequest<'_>,
         work: BenchmarkWork,
         context: &CliExecutionContext<'_, B>,
     ) -> Result<Self, NativeV2CliError> {
-        let unusable = |error: &dyn std::fmt::Display| invalid(&error.to_string());
         let GraderRequest {
             place,
             scenario,
@@ -179,12 +184,12 @@ impl PreparedReview {
         } = grader;
         let submission = BenchmarkSubmission {
             title: RunTitle::new(format!("Grade benchmark {scenario}"))
-                .map_err(|error| unusable(&error))?,
+                .map_err(|error| invalid(&error.to_string()))?,
             // The commit of the result is not known yet. Any commit has the same type.
             input: review_input(&input, start, start),
             work,
         };
-        let mut request =
+        let request =
             prepare_benchmark(submission, context)
                 .await
                 .map_err(|error| match error {
@@ -196,14 +201,16 @@ impl PreparedReview {
                     error => error,
                 })?;
         check_output(&request.intent.graph)?;
-        let environment =
-            capture_local_native_environment(&place.directory).map_err(|error| unusable(&error))?;
-        check_lane_executables(&request.intent.runtime, &environment, &place.root)
-            .map_err(|error| unusable(&error))?;
-        identify_source(&mut request, &place.root, start)?;
+        let preflight = Preflight::pass(PreflightRequest {
+            run: request,
+            place,
+            start,
+            delivery: DeliveryLevel::Local,
+        })
+        .await?;
         Ok(Self {
-            planned: Conditions::planned(&request.intent, DeliveryLevel::Local)?,
-            request,
+            request: preflight.run,
+            planned: preflight.planned,
             input,
         })
     }

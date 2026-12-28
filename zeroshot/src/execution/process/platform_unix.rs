@@ -22,7 +22,9 @@ pub(super) fn register_process_tree(containment: ProcessContainment) -> Result<(
 pub(super) fn configure_process(command: &mut Command, containment: ProcessContainment) {
     unsafe {
         command.pre_exec(move || {
-            if libc::setpgid(0, 0) != 0 {
+            // The new session is also a new process group. It has no terminal: a background group
+            // that asks something on the user's terminal would be stopped and never end.
+            if libc::setsid() == -1 {
                 return Err(io::Error::last_os_error());
             }
             #[cfg(target_os = "linux")]

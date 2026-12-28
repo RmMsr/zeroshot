@@ -520,7 +520,7 @@ fn select_with(setting: &str) -> String {
 }
 
 /// The text of a problem, without the name of a local controller that takes no part here.
-fn reason(error: NativeV2CliError) -> String {
+pub(super) fn reason(error: NativeV2CliError) -> String {
     match error {
         NativeV2CliError::Local(problem) => problem,
         error => error.to_string(),

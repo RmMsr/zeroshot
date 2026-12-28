@@ -13,6 +13,7 @@ use super::local_run::{Interrupt, Session};
 use super::place::Place;
 use super::sample::{Sample, SampleFolder};
 use super::scenario::{self, FETCH_HINT, GRADER_FIELD, LoadError, Scenario};
+use crate::active_memory::hooks::native::shell_quote;
 use crate::native_v2_cli::execution::CliExecutionContext;
 use crate::native_v2_cli::support::invalid;
 use crate::native_v2_cli::{CliOutcome, DetachSignal, NativeV2CliBackend, NativeV2CliError};
@@ -30,6 +31,29 @@ pub struct BenchGradeArgs {
     /// could not be matched exactly.
     #[arg(long, value_name = "OTHER-SAMPLE", value_parser = parse_sample)]
     pub like: Option<String>,
+}
+
+impl BenchGradeArgs {
+    /// The options that select the grader, to be pasted into a shell. Without them the same command
+    /// could use another grader.
+    fn selection(&self) -> String {
+        if let Some(file) = &self.grader {
+            let name = file.to_string_lossy();
+            let plain = |character: char| {
+                character.is_ascii_alphanumeric()
+                    || std::path::is_separator(character)
+                    || "._-".contains(character)
+            };
+            if name.chars().all(plain) {
+                return format!(" --grader {name}");
+            }
+            return format!(" --grader {}", shell_quote(file));
+        }
+        match &self.like {
+            Some(other) => format!(" --like {other}"),
+            None => String::new(),
+        }
+    }
 }
 
 /// Also keeps the ID from leading to another folder.
@@ -77,6 +101,7 @@ where
         sample: &job.sample.id,
         start: &job.sample.scenario.start_commit,
         patch: &job.folder.patch(),
+        head: job.sample.head_commit.as_ref(),
     };
     let grading = job.grader.grade(&subject, &mut session).await?;
     job.folder
@@ -98,7 +123,7 @@ where
         Some(problem) => Err(NativeV2CliError::Local(format!(
             "stored a grading of sample {id} without a quality result: {problem}; {hint}",
             id = job.sample.id,
-            hint = retry_hint(&job.sample.id)
+            hint = retry_hint(&job.sample.id, &arguments.selection())
         ))),
     }
 }
@@ -121,8 +146,9 @@ pub(super) fn not_stored(grading: &Grading, error: &NativeV2CliError) -> NativeV
     ))
 }
 
-pub(super) fn retry_hint(sample: &str) -> String {
-    format!("grade it again with `zeroshot bench grade {sample}`")
+/// `selection` holds the options of `bench grade` that select the grader, if there were any.
+pub(super) fn retry_hint(sample: &str, selection: &str) -> String {
+    format!("grade it again with `zeroshot bench grade {sample}{selection}`")
 }
 
 /// Everything that is fixed before the grader starts.

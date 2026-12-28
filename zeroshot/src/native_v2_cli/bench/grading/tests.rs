@@ -4,7 +4,7 @@ use serde_json::json;
 use super::*;
 use crate::native_v2_candidate::test_support::{full_graph, success_node};
 
-/// The stored conditions of a review whose harness version and lessons are known.
+/// The stored conditions of a review without unknown values.
 fn review() -> Value {
     json!({
         "zeroshotVersion": "1.2.3",
@@ -19,7 +19,7 @@ fn review() -> Value {
         "activeMemory": {"repository": true, "graph": false, "lessonsDigest": "c".repeat(64)},
         "nodes": {"review": {
             "harness": "codex", "harnessVersion": "0.155.0", "provider": "openai",
-            "model": "gpt-6.1-sol", "effort": null,
+            "model": "gpt-6.1-sol", "effort": "low",
         }},
     })
 }
@@ -95,7 +95,6 @@ fn unknown_fields_of_a_grading_are_rejected() {
 
 #[test]
 fn equal_configurations_have_no_differences() {
-    // An effort of null on both sides is the same setting.
     assert_eq!(differences(review(), review()), json!([]));
     assert_eq!(differences(check(), check()), json!([]));
 }
@@ -119,7 +118,7 @@ fn every_part_that_differs_is_named_with_both_values() {
                 json!("0".repeat(64))
             ),
             part("graph", json!("a".repeat(64)), json!("e".repeat(64))),
-            part("nodes.review.effort", Value::Null, json!("high")),
+            part("nodes.review.effort", json!("low"), json!("high")),
             part(
                 "nodes.review.harnessVersion",
                 json!("0.155.0"),
@@ -138,13 +137,15 @@ fn every_part_that_differs_is_named_with_both_values() {
 }
 
 #[test]
-fn a_fact_that_is_unknown_on_any_side_cannot_be_confirmed_as_equal() {
+fn a_value_that_is_unknown_on_any_side_cannot_be_confirmed_as_equal() {
     for (pointer, part) in [
         ("/activeMemory/lessonsDigest", "activeMemory.lessonsDigest"),
         (
             "/nodes/review/harnessVersion",
             "nodes.review.harnessVersion",
         ),
+        // The harness then uses its own default, which may have changed.
+        ("/nodes/review/effort", "nodes.review.effort"),
     ] {
         let known = review();
         let value = known.pointer(pointer).assert_value().clone();

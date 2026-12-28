@@ -17,7 +17,7 @@ use super::git;
 use super::grade::{not_stored, retry_hint, scenario_error};
 use super::grader::{Configuration, GraderRequest, PreparedGrader, Subject};
 use super::host::Host;
-use super::local_run::{EndedRun, Interrupt, Session, identify_source, remove};
+use super::local_run::{EndedRun, Interrupt, Preflight, PreflightRequest, Session, remove};
 use super::place::Place;
 use super::sample::{self, Measured, Outcome, Role, Sample, SampleFolder, SampledScenario};
 use super::scenario::{self, Scenario};
@@ -29,7 +29,6 @@ use crate::native_v2_cli::{
     CliOutcome, DetachSignal, NativeV2CliBackend, NativeV2CliError, PreparedRunRequest,
     RunSourceForge,
 };
-use crate::native_v2_local::{capture_local_native_environment, check_lane_executables};
 
 /// Parent of all result branches: `zeroshot-bench/SCENARIO/SAMPLE-ID`.
 pub(super) const BRANCH_ROOT: &str = "zeroshot-bench";
@@ -238,7 +237,8 @@ async fn prepare<B: NativeV2CliBackend>(
     refuse_blocking_branch(&place.root, name).await?;
     let digest = scenario.digest()?;
     let submission = BenchmarkSubmission {
-        title: RunTitle::new(format!("Benchmark {name}")).map_err(unusable)?,
+        title: RunTitle::new(format!("Benchmark {name}"))
+            .map_err(|error| invalid(&error.to_string()))?,
         input: scenario.input.clone(),
         work: BenchmarkWork::Scenario {
             graph: scenario.graph(&place.root),
@@ -246,11 +246,13 @@ async fn prepare<B: NativeV2CliBackend>(
             profile: scenario.profile()?,
         },
     };
-    let mut request = prepare_benchmark(submission, context).await?;
-    let environment = capture_local_native_environment(&place.directory).map_err(unusable)?;
-    check_lane_executables(&request.intent.runtime, &environment, &place.root).map_err(unusable)?;
-    identify_source(&mut request, &place.root, &scenario.start_commit)?;
-    let planned = Conditions::planned(&request.intent, arguments.delivery_level())?;
+    let preflight = Preflight::pass(PreflightRequest {
+        run: prepare_benchmark(submission, context).await?,
+        place: &place,
+        start: &scenario.start_commit,
+        delivery: arguments.delivery_level(),
+    })
+    .await?;
     let grader = prepare_grader(&place, (name, &scenario), context).await?;
     let destination = Destination::prepare(DestinationRequest {
         level: arguments.delivery_level(),
@@ -260,7 +262,7 @@ async fn prepare<B: NativeV2CliBackend>(
         state_root: &place.state_root,
         scenario: name,
         start: &scenario.start_commit,
-        environment: &environment,
+        environment: &preflight.environment,
     })
     .await?;
     Ok(Benchmark {
@@ -270,8 +272,8 @@ async fn prepare<B: NativeV2CliBackend>(
             digest,
             start_commit: scenario.start_commit,
         },
-        request,
-        planned,
+        request: preflight.run,
+        planned: preflight.planned,
         destination,
         grader,
     })
@@ -295,10 +297,6 @@ async fn prepare_grader<B: NativeV2CliBackend>(
         origin: &format!("the `grader` of scenario {name}"),
     };
     PreparedGrader::prepare(request, context).await.map(Some)
-}
-
-fn unusable(error: impl std::fmt::Display) -> NativeV2CliError {
-    invalid(&error.to_string())
 }
 
 /// A branch of either name occupies the path that Git needs as a folder for the result branches.
@@ -438,7 +436,7 @@ impl Benchmark {
                     graded = record;
                     problems.push(format!(
                         "it has no quality result: {problem}; {}",
-                        retry_hint(&sample.id)
+                        retry_hint(&sample.id, "")
                     ));
                 }
             }
@@ -493,6 +491,7 @@ impl Benchmark {
             sample: id,
             start: &self.scenario.start_commit,
             patch: &folder.patch(),
+            head: sample.head_commit.as_ref(),
         };
         let grading = grader.grade(&subject, session).await?;
         let record = folder

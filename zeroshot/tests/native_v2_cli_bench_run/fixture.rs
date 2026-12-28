@@ -1,6 +1,6 @@
 //! A temporary repository, a private state folder and a fake Codex for `zeroshot bench run`.
 use std::fs;
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -179,6 +179,21 @@ impl Fixture {
         let mut command = vec!["bench", "run"];
         command.extend(arguments);
         self.zeroshot(&command)
+    }
+
+    pub(super) fn save_connection(&self, name: &str, fields: &Value) {
+        let mut saving = self
+            .command(&["connection", "set", name, "--json-stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .assert_value();
+        let mut input = saving.stdin.take().assert_value();
+        input
+            .write_all(fields.to_string().as_bytes())
+            .assert_value();
+        drop(input);
+        assert!(saving.wait().assert_value().success());
     }
 
     /// Runs the scenario `fix` to a stored sample.

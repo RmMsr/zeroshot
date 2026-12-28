@@ -287,7 +287,8 @@ none; add a `grader` to the scenario file:
 ```
 
 Both paths follow the same rules as those of the scenario. `bench run` checks the grader before
-anything starts, because a long run should not end at a grader that cannot work. It then grades the
+anything starts, because a long run should not end at a grader that cannot work. For a review, that
+includes the version of its harness and the connections of its runtime plan. It then grades the
 result of every measured run after the delivery, also when the run failed. It does not grade a warm-up,
 a run that you interrupted or a result that could not be collected.
 
@@ -311,7 +312,9 @@ other exit code is a failed check.
 - **It has no time limit.** Press Ctrl-C to stop it, or use a program such as `timeout`.
 - It gets the environment of a [script node](../reference/runtime-plan.md) without connections: basic
   variables such as `PATH` and `HOME`, but no other variables of your shell.
-- Its input is empty. Everything it writes goes to stderr of `zeroshot`; nothing of it is stored.
+- Its input is empty, and it cannot ask anything on the terminal: a prompt, for example for a password
+  or an SSH host key, fails. Everything it writes goes to stderr of `zeroshot`; nothing of it is stored.
+- A program with a relative path such as `./check.sh` is the one in the checkout of the result.
 
 !!! warning "A check runs code that agents wrote"
 
@@ -369,7 +372,8 @@ zeroshot bench grade SAMPLE-ID --like OTHER-SAMPLE-ID
   sample: its command, or its graph and runtime plan.
 
 Run the command in a checkout of the measured repository that has the sample's start commit. It
-contacts no remote itself.
+contacts no remote itself. While the repository still has the sample's `headCommit`, the command
+refuses a `result.patch` that does not give the files of that commit.
 
 A sample does not store the input of its run. A review therefore needs the scenario file with an
 unchanged task, that is, with the same [`digest`](#read-a-sample). A check with `--grader` or `--like`
@@ -387,9 +391,11 @@ The command prints one JSON document with the `path` and ID of the `sample` and 
 }
 ```
 
-The version of Zeroshot or of a harness and the lessons of Active Memory can differ. A harness version
-or `lessonsDigest` that is unknown on either side is listed as well, because nobody can tell whether
-it is the same. Differences do not fail the command.
+The version of Zeroshot or of a harness and the lessons of Active Memory can differ. A harness version,
+`lessonsDigest` or `effort` that is unknown on either side is listed as well, because nobody can tell
+whether it is the same. The effort is unknown when the runtime plan sets none, because the harness then
+uses its own default. Set `effort` in the grader's runtime plan if you want gradings to be confirmed as
+equal. Differences do not fail the command.
 
 Zeroshot does not know the versions of the programs that a check command uses, such as `npm` or
 `cargo`, so it neither records nor compares them. An empty `differences` says nothing about them. Pin

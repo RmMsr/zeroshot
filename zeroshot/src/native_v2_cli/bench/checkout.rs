@@ -41,6 +41,15 @@ pub(super) struct ResultRequest<'a> {
     pub(super) patch: &'a Path,
 }
 
+/// The result of an earlier run, as it is stored.
+pub(super) struct StoredResult<'a> {
+    pub(super) repository: &'a Path,
+    pub(super) start: &'a SourceRevisionId,
+    pub(super) patch: &'a Path,
+    /// The commit on the result branch. The user may have deleted it.
+    pub(super) head: Option<&'a SourceRevisionId>,
+}
+
 impl Checkout {
     /// Creates the empty private folder. The caller removes it, also when [`Self::fill`] fails.
     pub(super) fn reserve(parent: &Path) -> Result<Self, NativeV2CliError> {
@@ -77,18 +86,45 @@ impl Checkout {
         self.check_out(start).await
     }
 
-    /// Checks out what `patch` makes of `start`, as one commit on it. Without a change that is
-    /// `start` itself. Answers with the commit. The caller removes the folder, also after an error.
+    /// Checks out what the patch makes of the start commit, as one commit on it. Without a change
+    /// that is the start commit itself. Answers with the commit. The caller removes the folder, also
+    /// after an error.
     pub(super) async fn fill_result(
         &self,
-        root: &Path,
-        start: &SourceRevisionId,
-        patch: &Path,
+        result: &StoredResult<'_>,
     ) -> Result<SourceRevisionId, NativeV2CliError> {
-        self.copy_history(root, start).await?;
-        let head = self.commit_patch(start, patch).await?;
-        self.check_out(&head).await?;
-        Ok(head)
+        self.copy_history(result.repository, result.start).await?;
+        let replayed = self.commit_patch(result.start, result.patch).await?;
+        self.require_same_files(result, &replayed).await?;
+        self.check_out(&replayed).await?;
+        Ok(replayed)
+    }
+
+    /// Git applies a damaged patch without an error when it still finds a place for every part. The
+    /// commits themselves differ in their dates and messages.
+    async fn require_same_files(
+        &self,
+        result: &StoredResult<'_>,
+        replayed: &SourceRevisionId,
+    ) -> Result<(), NativeV2CliError> {
+        let Some(head) = result.head else {
+            return Ok(());
+        };
+        let repository = result.repository;
+        if git::resolve_commit(repository, head.as_str())
+            .await?
+            .is_none()
+        {
+            return Ok(());
+        }
+        if tree(repository, head).await? == tree(&self.path, replayed).await? {
+            return Ok(());
+        }
+        Err(invalid(&format!(
+            "the stored result {} does not give the files of commit {head}, which holds the result \
+             of the run; restore the original `result.patch`, or run the scenario again",
+            result.patch.display()
+        )))
     }
 
     /// Applies the patch only to an index of its own, so neither line ending rules nor filters can
@@ -371,6 +407,14 @@ fn copy_index(from: &Path, to: &Path) -> Result<bool, NativeV2CliError> {
             from.display()
         ))),
     }
+}
+
+async fn tree(root: &Path, commit: &SourceRevisionId) -> Result<String, NativeV2CliError> {
+    line(
+        root,
+        &["rev-parse", "--verify", &format!("{commit}^{{tree}}")],
+    )
+    .await
 }
 
 async fn line(root: &Path, arguments: &[&str]) -> Result<String, NativeV2CliError> {

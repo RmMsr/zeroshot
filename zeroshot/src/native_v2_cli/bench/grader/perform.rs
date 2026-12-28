@@ -1,26 +1,27 @@
 //! One grading of a stored result in a clean checkout.
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use openengine_cluster_protocol::{SourceRevisionId, TokenCount, TokenUsage};
 use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 
-use super::{FINDINGS, PreparedCheck, PreparedGrader, PreparedReview, SEVERITY};
+use super::{FINDINGS, PreparedCheck, PreparedGrader, PreparedReview, SEVERITY, in_checkout};
 use crate::execution::WorkspaceAccessMode;
 use crate::execution::driver::{DriverCancellation, WorkspaceCapability};
 use crate::execution::process::{
     LocalProcessRunner, ProcessLaunchEvidence, ProcessSession, ProcessSessionCommand,
     ProcessSessionOutput, ProcessOutputChunk,
 };
-use crate::native_v2_cli::bench::checkout::Checkout;
+use crate::native_v2_cli::bench::checkout::{Checkout, StoredResult};
 use crate::native_v2_cli::bench::grading::{CheckConditions, Grading, GradingConditions, GradingResult};
 use crate::native_v2_cli::bench::host::Host;
 use crate::native_v2_cli::bench::local_run::{EndedRun, FORCE_STOPPED, Interrupt, Session, remove};
 use crate::native_v2_cli::bench::place::Place;
 use crate::native_v2_cli::bench::sample::{Measured, Outcome};
 use crate::native_v2_cli::{NativeV2CliBackend, NativeV2CliError};
+use crate::native_v2_runner::conversations::process_cwd;
 
 const INTERRUPTED: &str = "interrupted";
 
@@ -30,6 +31,8 @@ pub(in crate::native_v2_cli::bench) struct Subject<'a> {
     pub(in crate::native_v2_cli::bench) sample: &'a str,
     pub(in crate::native_v2_cli::bench) start: &'a SourceRevisionId,
     pub(in crate::native_v2_cli::bench) patch: &'a Path,
+    /// The commit that the run's result was collected as.
+    pub(in crate::native_v2_cli::bench) head: Option<&'a SourceRevisionId>,
 }
 
 impl PreparedGrader {
@@ -44,10 +47,17 @@ impl PreparedGrader {
             sample,
             start,
             patch,
-        } = subject;
+            head,
+        } = *subject;
         eprintln!("zeroshot: grading sample {sample}");
         let checkout = Checkout::reserve(&place.checkouts)?;
-        let filled = checkout.fill_result(&place.root, start, patch);
+        let stored = StoredResult {
+            repository: &place.root,
+            start,
+            patch,
+            head,
+        };
+        let filled = checkout.fill_result(&stored);
         let result = match session.interrupt.or(filled).await {
             Ok(result) => result,
             Err(error) => {
@@ -67,10 +77,11 @@ impl PreparedGrader {
 }
 
 /// How a check ended.
-struct Checked {
-    result: GradingResult,
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct Checked {
+    pub(super) result: GradingResult,
     /// No process of the command can write to the checkout any more.
-    stopped: bool,
+    pub(super) stopped: bool,
 }
 
 impl Checked {
@@ -90,12 +101,14 @@ impl Checked {
         }
     }
 
-    fn from_output(output: ProcessSessionOutput) -> Self {
+    /// `interrupted` says that this command wanted to stop the check. Its processes may have ended
+    /// by themselves at that moment, and then `output` does not count as cancelled.
+    pub(super) fn from_output(output: ProcessSessionOutput, interrupted: bool) -> Self {
         if !output.cleanup.proves_tree_empty() {
             let problem = output.post_launch_error;
             return Self::unconfirmed(problem.as_deref().unwrap_or("its processes may still run"));
         }
-        if output.cancelled {
+        if output.cancelled || (interrupted && output.exit_code != Some(0)) {
             return Self::not_graded(INTERRUPTED.to_owned());
         }
         // The command was stopped because of this, so its exit code says nothing.
@@ -153,12 +166,19 @@ impl PreparedCheck {
 
     async fn run(&self, checkout: &Checkout, interrupt: &mut Interrupt<'_>) -> Checked {
         let argv = self.command.as_slice();
+        // On Windows a script does not start in, or from, the path that canonicalization gives.
+        let folder = PathBuf::from(process_cwd(checkout.path()));
+        // Not every system looks for a relative program in the folder where the command starts.
+        let program = in_checkout(&argv[0], &folder).map_or_else(
+            || argv[0].clone(),
+            |program| program.to_string_lossy().into_owned(),
+        );
         let command = ProcessSessionCommand {
-            program: argv[0].clone(),
+            program,
             argv: argv[1..].to_vec(),
             environment: self.environment.clone(),
             workspace: WorkspaceCapability {
-                current_dir: checkout.path().to_path_buf(),
+                current_dir: folder,
                 mode: WorkspaceAccessMode::ReadWrite,
             },
             deadline: None,
@@ -180,17 +200,19 @@ impl PreparedCheck {
         };
         let ended = follow(process, errors);
         tokio::pin!(ended);
+        let mut interrupted = false;
         let output = tokio::select! {
             biased;
             () = interrupt.wait() => {
                 eprintln!("zeroshot: interrupted; stopping the command of the grader");
+                interrupted = true;
                 cancel.send_replace(true);
                 ended.await
             }
             output = &mut ended => output,
         };
         match output {
-            Ok(output) => Checked::from_output(output),
+            Ok(output) => Checked::from_output(output, interrupted),
             Err(problem) => Checked::unconfirmed(&problem),
         }
     }
