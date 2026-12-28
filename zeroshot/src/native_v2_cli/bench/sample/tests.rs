@@ -214,17 +214,148 @@ fn what_was_delivered_does_not_change_the_fingerprint() {
 #[test]
 fn a_record_replaces_nothing_and_leaves_no_temporary_file() {
     let state = openengine_cluster_testkit::TemporaryDirectory::for_test("bench-sample");
-    let sample: Sample = serde_json::from_value(document()).assert_value();
+    let mut sample: Sample = serde_json::from_value(document()).assert_value();
     let folder = SampleFolder::create(state.as_path(), "fix", &sample.id).assert_value();
-    folder.store(&sample).assert_value();
-    let files: Vec<_> = std::fs::read_dir(folder.path())
-        .assert_value()
-        .map(|entry| entry.assert_value().file_name())
-        .collect();
-    assert_eq!(files, [RECORD]);
+    folder.store(&mut sample).assert_value();
+    assert_eq!(files(&folder), [RECORD, LOCK]);
     let stored = std::fs::read(folder.path().join(RECORD)).assert_value();
     let stored: Value = serde_json::from_slice(&stored).assert_value();
     assert_eq!(stored, document());
+}
+
+fn files(folder: &SampleFolder) -> Vec<String> {
+    let mut files: Vec<_> = std::fs::read_dir(folder.path())
+        .assert_value()
+        .map(|entry| {
+            entry
+                .assert_value()
+                .file_name()
+                .into_string()
+                .assert_value()
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// A folder that holds `record` as another version of Zeroshot stored it.
+fn folder_with(state: &Path, record: &Value) -> SampleFolder {
+    let folder = SampleFolder::create(state, "fix", record["id"].as_str().assert_value());
+    let folder = folder.assert_value();
+    std::fs::write(folder.path().join(RECORD), record.to_string()).assert_value();
+    folder
+}
+
+fn grading(exit_code: i32) -> Grading {
+    serde_json::from_value(json!({
+        "id": uuid::Uuid::now_v7().to_string(),
+        "startedAt": 1_798_239_426_902_u64,
+        "kind": "check",
+        "conditions": {"zeroshotVersion": "1.2.3", "target": "local", "command": ["npm", "test"]},
+        "fingerprint": "e".repeat(64),
+        "host": document()["host"],
+        "wallTimeMs": 12,
+        "tokenUsage": null,
+        "result": {"status": "failed", "exitCode": exit_code},
+    }))
+    .assert_value()
+}
+
+#[test]
+fn a_grading_changes_nothing_else_in_an_older_record() {
+    let state = openengine_cluster_testkit::TemporaryDirectory::for_test("bench-sample");
+    // Reading them as a sample loses the delivery-only conditions and adds the missing fields.
+    let mut old = document();
+    old["conditions"] = json!({"delivery": "pushed"});
+    for field in ["host", "fingerprint", "loopIterations", "nodes", "time"] {
+        old.as_object_mut().assert_value().remove(field);
+    }
+    let folder = folder_with(state.as_path(), &old);
+    let gradings = [grading(1), grading(2)];
+    let mut expected = old;
+    expected["gradings"] = json!([]);
+    for grading in &gradings {
+        let answer = folder.append(grading).assert_value();
+        let stored = serde_json::to_value(grading).assert_value();
+        expected["gradings"]
+            .as_array_mut()
+            .assert_value()
+            .push(stored);
+        assert_eq!(answer, expected);
+        assert_eq!(folder.read().assert_value().0, expected);
+    }
+    assert_eq!(folder.read().assert_value().1.gradings, gradings);
+}
+
+#[test]
+fn a_file_that_a_killed_command_left_does_not_block_a_grading() {
+    let state = openengine_cluster_testkit::TemporaryDirectory::for_test("bench-sample");
+    let folder = folder_with(state.as_path(), &document());
+    // The fixed name is the one of earlier versions.
+    let left = [
+        format!("{RECORD}.tmp"),
+        format!("{RECORD}.{}.tmp", uuid::Uuid::now_v7()),
+    ];
+    for name in &left {
+        std::fs::write(folder.path().join(name), "{").assert_value();
+    }
+    folder.append(&grading(1)).assert_value();
+    assert_eq!(folder.read().assert_value().1.gradings.len(), 1);
+    assert!(
+        folder.read().assert_value().1.gradings[0]
+            .result
+            .problem()
+            .is_none()
+    );
+}
+
+#[test]
+fn storing_the_delivery_keeps_a_grading_that_came_in_between() {
+    let state = openengine_cluster_testkit::TemporaryDirectory::for_test("bench-sample");
+    let mut sample: Sample = serde_json::from_value(document()).assert_value();
+    let folder = SampleFolder::create(state.as_path(), "fix", &sample.id).assert_value();
+    folder.store(&mut sample).assert_value();
+    folder.append(&grading(1)).assert_value();
+    sample.delivery.time_ms = 4200;
+    folder.store(&mut sample).assert_value();
+    let stored = folder.read().assert_value().1;
+    assert_eq!((stored.delivery.time_ms, stored.gradings.len()), (4200, 1));
+    assert_eq!(sample, stored);
+}
+
+#[test]
+fn gradings_from_several_threads_all_survive() {
+    let state = openengine_cluster_testkit::TemporaryDirectory::for_test("bench-sample");
+    let folder = folder_with(state.as_path(), &document());
+    std::thread::scope(|scope| {
+        for thread in 0..4 {
+            let folder = &folder;
+            scope.spawn(move || {
+                for _ in 0..5 {
+                    folder.append(&grading(thread)).assert_value();
+                }
+            });
+        }
+    });
+    assert_eq!(folder.read().assert_value().1.gradings.len(), 20);
+}
+
+#[test]
+fn a_record_of_a_newer_version_is_left_alone() {
+    let state = openengine_cluster_testkit::TemporaryDirectory::for_test("bench-sample");
+    let mut newer = document();
+    newer["surprise"] = json!(1);
+    let folder = folder_with(state.as_path(), &newer);
+    let error = folder.append(&grading(1)).assert_error().to_string();
+    assert!(
+        error.contains("surprise") && error.contains("zeroshot update"),
+        "{error}"
+    );
+    let stored = std::fs::read(folder.path().join(RECORD)).assert_value();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&stored).assert_value(),
+        newer
+    );
 }
 
 mod totals {

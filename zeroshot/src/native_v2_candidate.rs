@@ -39,6 +39,7 @@ use crate::native_v2_runner::{
 
 pub(crate) mod decision;
 mod script;
+pub(crate) use script::script_environment;
 pub(crate) mod stateless;
 mod timing;
 

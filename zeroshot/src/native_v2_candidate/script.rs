@@ -36,7 +36,8 @@ pub(crate) struct ScriptAdapter {
     environment: BTreeMap<String, String>,
 }
 
-fn script_environment(captured: &LocalHarnessEnvironment) -> BTreeMap<String, String> {
+/// What a script gets of the user's environment: enough to find programs, but no credentials.
+pub(crate) fn script_environment(captured: &LocalHarnessEnvironment) -> BTreeMap<String, String> {
     let mut environment = [
         "PATH",
         "USERPROFILE",

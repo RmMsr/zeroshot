@@ -11,9 +11,20 @@ use serde_json::{Value, json};
 use super::super::{NativeV2CliError, ProfileReference, definition, execution, parser};
 use super::digest::sorted_digest;
 use super::git;
+use super::grader::Grader;
 
 const SCHEMA: &str = "zeroshot.benchmark-scenario/v1";
 const FILE_KIND: &str = "benchmark scenario";
+const GRADER_KIND: &str = "benchmark grader";
+const GRADER_HINT: &str = "use {\"kind\": \"check\", \"command\": [\"EXECUTABLE\", \"ARGUMENT\"]} with at \
+                           most 128 entries, or {\"kind\": \"review\", \"graph\": \"PATH\", \
+                           \"runtimePlan\": \"PATH\"}";
+/// Leads the names of the fields of a scenario's grader.
+pub(super) const GRADER_FIELD: &str = "grader.";
+const UNKNOWN_FIELD_HINT: &str = "remove the field or correct its spelling";
+/// How to get a start commit that this repository does not have.
+pub(super) const FETCH_HINT: &str = "fetch the missing history (`git fetch --unshallow` in a \
+                                     shallow clone, or fetch the branch that contains it)";
 const MAX_NAME_BYTES: usize = 64;
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
@@ -37,6 +48,9 @@ pub(super) struct Scenario {
     /// the runtime plan saved with the named or default profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     runtime_plan: Option<PathBuf>,
+    /// Grades the result of every measured run. It takes no part in the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) grader: Option<Grader>,
 }
 
 pub(super) struct CommitScenario {
@@ -57,6 +71,7 @@ impl Scenario {
             graph: None,
             profile: None,
             runtime_plan: None,
+            grader: None,
         }
     }
 
@@ -65,7 +80,7 @@ impl Scenario {
     /// The digest covers schema, repository, start commit, reference commit and input, serialized
     /// with sorted keys. It leaves out `graph`, `profile` and `runtimePlan` on purpose: they select
     /// how the task is solved, so an experiment with another graph stays comparable with its
-    /// baseline.
+    /// baseline. `grader` is left out too: it judges the result and does not define the task.
     pub(super) fn digest(&self) -> Result<Sha256Digest, NativeV2CliError> {
         let task = json!({
             "schema": self.schema,
@@ -150,7 +165,8 @@ pub(super) fn stated_start_commit(path: &Path) -> Option<SourceRevisionId> {
     SourceRevisionId::new(document.get("startCommit")?.as_str()?).ok()
 }
 
-fn read(path: &Path) -> Result<Scenario, LoadError> {
+/// Decodes the file without checking what it names.
+pub(super) fn read(path: &Path) -> Result<Scenario, LoadError> {
     let document: Value = execution::read_json(FILE_KIND, path).map_err(|error| {
         rejected(
             error,
@@ -167,17 +183,57 @@ fn read(path: &Path) -> Result<Scenario, LoadError> {
         ));
     }
     definition::read(FILE_KIND, path).map_err(|error| {
-        let unknown = matches!(&error, NativeV2CliError::Definition(errors)
-            if errors.issues.iter().any(|issue| issue.message.starts_with("unknown field")));
-        rejected(
-            error,
-            if unknown {
-                "remove the field or correct its spelling"
-            } else {
-                "correct the named field, or recreate the scenario with `zeroshot bench add`"
-            },
-        )
+        let hint = if has_issue(&error, |issue| issue.message.starts_with("unknown field")) {
+            UNKNOWN_FIELD_HINT
+        } else if has_issue(&error, |issue| {
+            issue.path.first().is_some_and(|field| field == "grader")
+        }) {
+            GRADER_HINT
+        } else {
+            "correct the named field, or recreate the scenario with `zeroshot bench add`"
+        };
+        rejected(error, hint)
     })
+}
+
+fn has_issue(
+    error: &NativeV2CliError,
+    matches: impl Fn(&definition::DefinitionIssue) -> bool,
+) -> bool {
+    matches!(error, NativeV2CliError::Definition(errors) if errors.issues.iter().any(matches))
+}
+
+/// Reads and validates a file that holds the same object as the scenario's `grader`.
+pub(super) fn load_grader(root: &Path, path: &Path) -> Result<Grader, LoadError> {
+    let grader = definition::read(GRADER_KIND, path).map_err(|error| {
+        let unknown = has_issue(&error, |issue| issue.message.starts_with("unknown field"));
+        let unreadable = matches!(error, NativeV2CliError::Read { .. });
+        let hint = if unknown {
+            UNKNOWN_FIELD_HINT
+        } else if unreadable {
+            "check the path given with --grader"
+        } else {
+            GRADER_HINT
+        };
+        rejected(error, hint)
+    })?;
+    check_grader(root, &grader, "")?;
+    Ok(grader)
+}
+
+/// `parent` leads the names of the fields in messages.
+pub(super) fn check_grader(root: &Path, grader: &Grader, parent: &str) -> Result<(), LoadError> {
+    let Grader::Review {
+        graph,
+        runtime_plan,
+    } = grader
+    else {
+        return Ok(());
+    };
+    let graph = checkout_file(root, &format!("{parent}graph"), graph)?;
+    read_named::<GraphSpec>("grader graph", &graph)?;
+    let plan = checkout_file(root, &format!("{parent}runtimePlan"), runtime_plan)?;
+    read_named::<RuntimePlan>("grader runtime config", &plan)
 }
 
 fn check_selection(scenario: &Scenario) -> Result<(), LoadError> {
@@ -209,7 +265,10 @@ fn check_files(root: &Path, scenario: &Scenario) -> Result<(), LoadError> {
         let path = checkout_file(root, "runtimePlan", path)?;
         read_named::<RuntimePlan>("runtime config", &path)?;
     }
-    Ok(())
+    match &scenario.grader {
+        Some(grader) => check_grader(root, grader, GRADER_FIELD),
+        None => Ok(()),
+    }
 }
 
 /// Path of a named file, which must not leave the checkout, not even through a symbolic link.
@@ -268,8 +327,7 @@ async fn check_start_commit(root: &Path, start: &SourceRevisionId) -> Result<(),
         )),
         None => Err(rejected(
             format!("`startCommit` {start} is not a commit in this repository"),
-            "fetch the missing history (`git fetch --unshallow` in a shallow clone, or fetch the \
-             branch that contains it), or recreate the scenario with `zeroshot bench add`",
+            &format!("{FETCH_HINT}, or recreate the scenario with `zeroshot bench add`"),
         )),
     }
 }

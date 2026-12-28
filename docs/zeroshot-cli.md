@@ -17,7 +17,7 @@ Commands:
   cleanup            Explicitly remove managed publications and discardable checkpoint lineages retained for at least 60 days. Logs, ledgers, library files and live local outputs are kept
   effect             Inspect and reconcile durable local script effects
   file               Manage files and named directory trees on the selected target. Bytes stream outside graph JSON
-  bench              Create, list and run the benchmark scenarios of this checkout
+  bench              Create, list and run the benchmark scenarios of this checkout, and grade their results
   memory             Initialize local Active Memory through the canonical skill
   acp                Serve one local Zeroshot profile as an experimental ACP agent over stdio
   ui                 Serve the local profile editor and live or recorded run history
@@ -362,17 +362,18 @@ Commands:
 ### `zeroshot bench`
 
 ```text
-Create, list and run the benchmark scenarios of this checkout.
+Create, list and run the benchmark scenarios of this checkout, and grade their results.
 
-A scenario is a repeatable task: a start commit and a run input, stored as one JSON file in .zeroshot/benchmarks. Each measured run of a scenario is stored as a sample.
+A scenario is a repeatable task: a start commit, a run input and an optional grader, stored as one JSON file in .zeroshot/benchmarks. Each measured run of a scenario is stored as a sample, and each grading of its result is added to that sample.
 
 Usage: zeroshot bench <COMMAND>
 
 Commands:
-  add   Create a benchmark scenario from a commit of this checkout
-  list  List the benchmark scenarios of this checkout with name, start commit and validity
-  run   Run a benchmark scenario locally, measure it and store the sample
-  help  Print this message or the help of the given subcommand(s)
+  add    Create a benchmark scenario from a commit of this checkout
+  list   List the benchmark scenarios of this checkout with name, start commit and validity
+  run    Run a benchmark scenario locally, measure it and store the sample
+  grade  Grade the result of a stored benchmark sample
+  help   Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help
@@ -423,11 +424,13 @@ Run a benchmark scenario locally, measure it and store the sample.
 
 Runs the task of .zeroshot/benchmarks/SCENARIO.json with your default profile, or with the profile, graph or runtime plan named in the scenario. The run works in a temporary checkout that holds the start commit and its history: no later commit, tag, remote or uncommitted file of your repository. Your files, index, current branch and Git configuration stay unchanged. A graph that delivers to a repository, comment or issue, or a script with a declared external effect, is refused before anything starts.
 
-The final files become one commit on the start commit, on the new local branch zeroshot-bench/SCENARIO/SAMPLE-ID. The sample and a patch of the same change are stored in benchmarks/SCENARIO/SAMPLE-ID of the Zeroshot state folder. Prints one JSON document with this path and the sample: starting conditions, host, outcome, wall time, token usage, loop retries and delivery. Progress is written to stderr.
+The final files become one commit on the start commit, on the new local branch zeroshot-bench/SCENARIO/SAMPLE-ID. The sample and a patch of the same change are stored in benchmarks/SCENARIO/SAMPLE-ID of the Zeroshot state folder. Prints one JSON document with this path and the sample: starting conditions, host, outcome, wall time, token usage, loop retries, delivery and gradings. Progress is written to stderr.
+
+If the scenario names a `grader`, it grades the result after the delivery in a clean checkout of its own: a command that passes or fails, or a review that counts findings. A command runs code that the agents wrote, on this machine and without a time limit. The grader is checked before anything starts, and its time and tokens are not part of the measurements. The result of a failed run is graded as well, that of a warm-up never.
 
 Without --push or --allow-pr no remote is contacted and the result stays on this machine. Both use the remote and push URL that `git push` uses for the current branch, and stop if that URL is unusable. If neither a push setting nor the branch names a remote, they use the only remote and stop if there are several. They never use the repository named in the scenario. The remote, your login and its permission to push are checked before anything starts. The result of a failed run is delivered as well, that of a warm-up never. A pushed branch may start the CI of the remote repository.
 
-The exit code is 0 once the complete sample is stored and its result delivered as requested, also when the run itself failed: its outcome is part of the result. Any other exit code means that there is no complete sample, or that the delivery failed; then the sample and the local branch are stored. Ctrl-C stops the measured run and stores its sample without delivering it, with exit code 0; before that run it stores nothing. A run that changed nothing gets no pull request, also with exit code 0. Read `delivery` in the sample for what was delivered.
+The exit code is 0 once the complete sample is stored, its result delivered as requested and graded, also when the run itself or the check failed or findings exist: these are results. Any other exit code means that there is no complete sample, or that the delivery or the grading failed; then the sample and the local branch are stored. Ctrl-C stops the measured run and stores its sample without delivering or grading it, with exit code 0; before that run it stores nothing, and during the grading it stops the grader and the exit code is not 0. A run that changed nothing gets no pull request, also with exit code 0. Read `delivery` in the sample for what was delivered.
 
 Usage: zeroshot bench run [OPTIONS] <SCENARIO>
 
@@ -461,6 +464,36 @@ Options:
           Print help (see a summary with '-h')
 ```
 
+#### `zeroshot bench grade`
+
+```text
+Grade the result of a stored benchmark sample.
+
+Applies the stored patch of SAMPLE to its start commit in a clean temporary checkout, runs a grader there and adds the grading to the sample. Earlier gradings stay, and so do all measurements of the sample. Run it inside a checkout of the measured repository, which stays unchanged. No remote is contacted, except by the grader itself.
+
+A grader is a check command, which passes with exit code 0, or a review with its own graph and runtime plan, whose findings are counted as high, medium and low. A command runs code that the agents wrote, on this machine and without a time limit. By default the grader is the one that the sample's scenario file names now. A review needs that file in any case, with an unchanged task, because a sample does not store the input of its run.
+
+Prints one JSON document with the path and ID of the sample and the new grading. With --like it also holds `differences`: every part of the recorded configuration, such as the version of a harness, that differs now or whose equality cannot be confirmed. Progress and the output of a check command are written to stderr.
+
+The exit code is 0 for a completed grading, also when the check failed, findings exist or parts differ. Any other exit code means that the grader gave no result. If it had started, for example before Ctrl-C, the grading is stored as `not_graded` with the reason.
+
+Usage: zeroshot bench grade [OPTIONS] <SAMPLE>
+
+Arguments:
+  <SAMPLE>
+          ID of the sample to grade: its `id`, which is also the name of its folder
+
+Options:
+      --grader <FILE>
+          JSON file with the grader to use, the same object as `grader` in a scenario. Its paths are relative to the root of the checkout. Defaults to the grader of the sample's scenario
+
+      --like <OTHER-SAMPLE>
+          Use the grader configuration recorded with the newest grading of this sample, and print what could not be matched exactly
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
 #### `zeroshot bench help`
 
 ```text
@@ -469,10 +502,11 @@ Print this message or the help of the given subcommand(s)
 Usage: zeroshot bench help [COMMAND]
 
 Commands:
-  add   Create a benchmark scenario from a commit of this checkout
-  list  List the benchmark scenarios of this checkout with name, start commit and validity
-  run   Run a benchmark scenario locally, measure it and store the sample
-  help  Print this message or the help of the given subcommand(s)
+  add    Create a benchmark scenario from a commit of this checkout
+  list   List the benchmark scenarios of this checkout with name, start commit and validity
+  run    Run a benchmark scenario locally, measure it and store the sample
+  grade  Grade the result of a stored benchmark sample
+  help   Print this message or the help of the given subcommand(s)
 ```
 
 ### `zeroshot memory`
@@ -2439,7 +2473,7 @@ Commands:
   cleanup            Explicitly remove managed publications and discardable checkpoint lineages retained for at least 60 days. Logs, ledgers, library files and live local outputs are kept
   effect             Inspect and reconcile durable local script effects
   file               Manage files and named directory trees on the selected target. Bytes stream outside graph JSON
-  bench              Create, list and run the benchmark scenarios of this checkout
+  bench              Create, list and run the benchmark scenarios of this checkout, and grade their results
   memory             Initialize local Active Memory through the canonical skill
   acp                Serve one local Zeroshot profile as an experimental ACP agent over stdio
   ui                 Serve the local profile editor and live or recorded run history

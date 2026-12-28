@@ -1,17 +1,22 @@
 //! The stored record of one measured benchmark run.
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use openengine_cluster_protocol::{
     RunId, Sha256Digest, SourceRevisionId, TokenUsage, UnixTimestampMillis,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
-use super::super::NativeV2CliError;
+use super::super::{NativeV2CliError, execution};
 use super::conditions::{self, Conditions};
 use super::delivery::Delivery;
+use super::grading::Grading;
 use super::host::Host;
-use super::super::support::{CommitPaths, cleanup_temporary, invalid, write_and_commit};
+use super::super::support::{
+    CommitPaths, cleanup_temporary, invalid, remove_abandoned_temporaries, write_and_commit,
+};
 use crate::execution::platform::{FileAccess, private_directory, private_file};
 
 #[path = "sample/measured.rs"]
@@ -22,10 +27,13 @@ pub(super) const SCHEMA: &str = "zeroshot.benchmark-sample/v1";
 pub(super) const FOLDER: &str = "benchmarks";
 const RECORD: &str = "sample.json";
 const PATCH: &str = "result.patch";
+/// The record is replaced as a whole, so its own file cannot carry the lock.
+const LOCK: &str = "sample.lock";
 
 /// `conditions`, `fingerprint`, `host`, `delivery` and the fields from `loop_iterations` to `nodes`
 /// came after the first version of this format. A sample from before then lacks them, which reads as
-/// unknown, except for the delivery: nothing was delivered then.
+/// unknown, except for the delivery: nothing was delivered then. `gradings` came last and is left out
+/// when there are none.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Sample {
@@ -75,6 +83,9 @@ pub(super) struct Sample {
     /// What came of the requested level, which is one of the conditions.
     #[serde(default)]
     pub(super) delivery: Delivery,
+    /// In the order in which they were stored. No other field contains anything of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) gradings: Vec<Grading>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -130,13 +141,94 @@ impl SampleFolder {
         self.path.join(PATCH)
     }
 
-    /// Creates or replaces the record at once. It follows the patch, so a folder with a record is
-    /// complete, except that only a second record has the delivery.
-    pub(super) fn store(&self, sample: &Sample) -> Result<(), NativeV2CliError> {
-        let mut contents = serde_json::to_vec_pretty(sample)?;
+    /// The folder of the sample `id`, whatever its scenario. `None` when there is none.
+    pub(super) fn find(state_root: &Path, id: &str) -> Result<Option<Self>, NativeV2CliError> {
+        let samples = state_root.join(FOLDER);
+        let failed = |error: std::io::Error| {
+            invalid(&format!(
+                "could not read the samples in {}: {error}; check the folder's permissions",
+                samples.display()
+            ))
+        };
+        let scenarios = match std::fs::read_dir(&samples) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            scenarios => scenarios.map_err(failed)?,
+        };
+        for scenario in scenarios {
+            let path = scenario.map_err(failed)?.path().join(id);
+            if path.is_dir() {
+                return Ok(Some(Self { path }));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn is_complete(&self) -> bool {
+        self.path.join(RECORD).exists()
+    }
+
+    /// The record as it is stored, and what this version understands of it.
+    pub(super) fn read(&self) -> Result<(Value, Sample), NativeV2CliError> {
+        let path = self.path.join(RECORD);
+        let record: Value = execution::read_json("benchmark sample", &path)?;
+        let sample = Sample::deserialize(&record).map_err(|error| {
+            invalid(&format!(
+                "could not understand the sample {}: {error}; if a newer version of Zeroshot \
+                 stored it, update with `zeroshot update`",
+                path.display()
+            ))
+        })?;
+        Ok((record, sample))
+    }
+
+    /// Creates the record, or replaces it with more about the same run. It follows the patch, so a
+    /// folder with a record is complete, except that only a second record has the delivery. Another
+    /// command may have graded the sample in between, which stays.
+    pub(super) fn store(&self, sample: &mut Sample) -> Result<(), NativeV2CliError> {
+        let _lock = self.lock()?;
+        if self.is_complete() {
+            sample.gradings = self.read()?.1.gradings;
+        }
+        self.write(sample)
+    }
+
+    /// Adds a grading and answers with the whole record. Everything else in it stays as it is stored,
+    /// also what this version reads as unknown.
+    pub(super) fn append(&self, grading: &Grading) -> Result<Value, NativeV2CliError> {
+        let _lock = self.lock()?;
+        let (mut record, _) = self.read()?;
+        let grading = serde_json::to_value(grading)?;
+        match record.get_mut("gradings").and_then(Value::as_array_mut) {
+            Some(gradings) => gradings.push(grading),
+            None => record["gradings"] = json!([grading]),
+        }
+        self.write(&record)?;
+        Ok(record)
+    }
+
+    /// Held until the answer is dropped.
+    fn lock(&self) -> Result<File, NativeV2CliError> {
+        let path = self.path.join(LOCK);
+        private_file(&path, FileAccess::ReadWrite)
+            .and_then(|file| fs2::FileExt::lock_exclusive(&file).map(|()| file))
+            .map_err(|error| {
+                invalid(&format!(
+                    "could not lock the sample with {}: {error}; check the folder's permissions",
+                    path.display()
+                ))
+            })
+    }
+
+    /// Only for the holder of the lock.
+    fn write(&self, record: &impl Serialize) -> Result<(), NativeV2CliError> {
+        let mut contents = serde_json::to_vec_pretty(record)?;
         contents.push(b'\n');
         let destination = self.path.join(RECORD);
-        let temporary = self.path.join(format!("{RECORD}.tmp"));
+        // A command that was killed while it wrote may have left its file behind.
+        let _ = remove_abandoned_temporaries(&self.path, RECORD);
+        let temporary = self
+            .path
+            .join(format!("{RECORD}.{}.tmp", uuid::Uuid::now_v7()));
         let written = private_file(&temporary, FileAccess::CreateNew)
             .map_err(NativeV2CliError::Output)
             .and_then(|file| {

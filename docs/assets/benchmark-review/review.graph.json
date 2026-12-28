@@ -1,0 +1,344 @@
+{
+  "profile": "openengine.graph.full/v1",
+  "initialInput": {
+    "kind": "record",
+    "fields": {
+      "input": {
+        "type": {
+          "kind": "record",
+          "fields": {
+            "task": {
+              "type": {
+                "kind": "string"
+              },
+              "required": true
+            }
+          }
+        },
+        "required": true
+      },
+      "startCommit": {
+        "type": {
+          "kind": "string"
+        },
+        "required": true
+      },
+      "resultCommit": {
+        "type": {
+          "kind": "string"
+        },
+        "required": true
+      }
+    }
+  },
+  "policy": {
+    "policy": "policy.native-v2@1",
+    "default": "deny"
+  },
+  "root": {
+    "kind": "seq",
+    "name": "grade",
+    "state": {
+      "kind": "record",
+      "fields": {
+        "input": {
+          "type": {
+            "kind": "record",
+            "fields": {
+              "task": {
+                "type": {
+                  "kind": "string"
+                },
+                "required": true
+              }
+            }
+          },
+          "required": true
+        },
+        "startCommit": {
+          "type": {
+            "kind": "string"
+          },
+          "required": true
+        },
+        "resultCommit": {
+          "type": {
+            "kind": "string"
+          },
+          "required": true
+        },
+        "findings": {
+          "type": {
+            "kind": "array",
+            "items": {
+              "kind": "record",
+              "fields": {
+                "severity": {
+                  "type": {
+                    "kind": "enum",
+                    "values": ["high", "medium", "low"]
+                  },
+                  "required": true
+                },
+                "title": {
+                  "type": {
+                    "kind": "string"
+                  },
+                  "required": true
+                },
+                "body": {
+                  "type": {
+                    "kind": "string"
+                  },
+                  "required": true
+                }
+              }
+            }
+          },
+          "required": false
+        }
+      }
+    },
+    "children": [
+      {
+        "kind": "step",
+        "name": "reviewer",
+        "worker": "agent.reviewer@1",
+        "instructions": "Review a finished change. input.task is what was asked for. The change is `git diff startCommit resultCommit` in this repository, and the working folder holds its files; equal commits mean that nothing was changed. Do not edit files. Report every real problem once: high for a change that does not do what was asked or breaks something, medium for a bug or gap that should be fixed before a merge, low for the rest. Return an empty list when there is nothing to report.",
+        "input": {
+          "kind": "record",
+          "fields": {
+            "input": {
+              "type": {
+                "kind": "record",
+                "fields": {
+                  "task": {
+                    "type": {
+                      "kind": "string"
+                    },
+                    "required": true
+                  }
+                }
+              },
+              "required": true
+            },
+            "startCommit": {
+              "type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "resultCommit": {
+              "type": {
+                "kind": "string"
+              },
+              "required": true
+            }
+          }
+        },
+        "output": {
+          "kind": "record",
+          "fields": {
+            "findings": {
+              "type": {
+                "kind": "array",
+                "items": {
+                  "kind": "record",
+                  "fields": {
+                    "severity": {
+                      "type": {
+                        "kind": "enum",
+                        "values": ["high", "medium", "low"]
+                      },
+                      "required": true
+                    },
+                    "title": {
+                      "type": {
+                        "kind": "string"
+                      },
+                      "required": true
+                    },
+                    "body": {
+                      "type": {
+                        "kind": "string"
+                      },
+                      "required": true
+                    }
+                  }
+                }
+              },
+              "required": true
+            }
+          }
+        },
+        "inputBindings": [
+          {
+            "target": ["input"],
+            "value": {
+              "source": "state",
+              "path": ["input"]
+            }
+          },
+          {
+            "target": ["startCommit"],
+            "value": {
+              "source": "state",
+              "path": ["startCommit"]
+            }
+          },
+          {
+            "target": ["resultCommit"],
+            "value": {
+              "source": "state",
+              "path": ["resultCommit"]
+            }
+          }
+        ],
+        "writeBindings": [
+          {
+            "target": ["findings"],
+            "value": {
+              "node": "reviewer",
+              "channel": "out",
+              "path": ["findings"]
+            }
+          }
+        ],
+        "attempts": 1
+      },
+      {
+        "kind": "choice",
+        "name": "review_result",
+        "state": {
+          "kind": "record",
+          "fields": {
+            "input": {
+              "type": {
+                "kind": "record",
+                "fields": {
+                  "task": {
+                    "type": {
+                      "kind": "string"
+                    },
+                    "required": true
+                  }
+                }
+              },
+              "required": true
+            },
+            "startCommit": {
+              "type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "resultCommit": {
+              "type": {
+                "kind": "string"
+              },
+              "required": true
+            },
+            "findings": {
+              "type": {
+                "kind": "array",
+                "items": {
+                  "kind": "record",
+                  "fields": {
+                    "severity": {
+                      "type": {
+                        "kind": "enum",
+                        "values": ["high", "medium", "low"]
+                      },
+                      "required": true
+                    },
+                    "title": {
+                      "type": {
+                        "kind": "string"
+                      },
+                      "required": true
+                    },
+                    "body": {
+                      "type": {
+                        "kind": "string"
+                      },
+                      "required": true
+                    }
+                  }
+                }
+              },
+              "required": false
+            }
+          }
+        },
+        "branches": [
+          {
+            "when": {
+              "kind": "in",
+              "value": {
+                "name": "reviewer",
+                "source": "error",
+                "field": null
+              },
+              "labels": ["timeout", "crash", "malformed", "refusal"]
+            },
+            "node": {
+              "kind": "fail",
+              "name": "review_failed",
+              "reason": "review_failed"
+            }
+          }
+        ],
+        "otherwise": {
+          "kind": "succeed",
+          "name": "reviewed",
+          "output": {
+            "kind": "record",
+            "fields": {
+              "findings": {
+                "type": {
+                  "kind": "array",
+                  "items": {
+                    "kind": "record",
+                    "fields": {
+                      "severity": {
+                        "type": {
+                          "kind": "enum",
+                          "values": ["high", "medium", "low"]
+                        },
+                        "required": true
+                      },
+                      "title": {
+                        "type": {
+                          "kind": "string"
+                        },
+                        "required": true
+                      },
+                      "body": {
+                        "type": {
+                          "kind": "string"
+                        },
+                        "required": true
+                      }
+                    }
+                  }
+                },
+                "required": true
+              }
+            }
+          },
+          "bindings": [
+            {
+              "target": ["findings"],
+              "value": {
+                "source": "state",
+                "path": ["findings"]
+              }
+            }
+          ]
+        },
+        "promotedStatePaths": []
+      }
+    ],
+    "promotedStatePaths": []
+  }
+}

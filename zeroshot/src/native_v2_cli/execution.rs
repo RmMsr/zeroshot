@@ -60,7 +60,9 @@ pub use submission::{
 };
 pub(super) use benchmark::{RunEnd, wait_for_run_end};
 pub(super) use submission::read_json;
-pub(super) use submission::benchmark::{BenchmarkSubmission, another_run, prepare_benchmark};
+pub(super) use submission::benchmark::{
+    BenchmarkSubmission, BenchmarkWork, another_run, prepare_benchmark,
+};
 use submission::{
     GitHubTokenScope, RunSubmission, read_github_token, select_connection_requirements, submit_run,
 };
@@ -110,6 +112,9 @@ where
         NativeV2CliCommand::Run(run) => execute_run(*run, context, signal, output).await,
         NativeV2CliCommand::Bench(super::BenchCommand::Run(arguments)) => {
             super::bench::run(arguments, context, signal, output).await
+        }
+        NativeV2CliCommand::Bench(super::BenchCommand::Grade(arguments)) => {
+            super::bench::grade(arguments, context, signal, output).await
         }
         NativeV2CliCommand::File(_)
         | NativeV2CliCommand::Update

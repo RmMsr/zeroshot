@@ -711,7 +711,7 @@ mod runtime;
 pub use runtime::{
     DeclaredConnections, DeclaredEnvironment, MAX_MODEL_CONTEXT_WINDOW, MAX_MODEL_MAX_TOKENS,
     MIN_MODEL_CONTEXT_WINDOW, MIN_MODEL_MAX_TOKENS, NodeRuntimeBinding, PullRequestFeedback,
-    ScriptEffect, deserialize_optional_model_limit,
+    ScriptCommand, ScriptEffect, deserialize_optional_model_limit,
 };
 
 mod checkpoints;

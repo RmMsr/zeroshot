@@ -1,5 +1,5 @@
 ---
-description: 'Create benchmark scenarios from historic commits, run them locally and store each measured run as a sample.'
+description: 'Create benchmark scenarios from historic commits, run them locally, store each measured run as a sample and grade its result.'
 ---
 
 # Benchmark a workflow
@@ -13,6 +13,7 @@ Scenarios are JSON files in `.zeroshot/benchmarks/` at the root of the checkout.
 them needs Git, but no account, target or network access. Running one is a normal
 [local run](../concepts/targets.md) with the connections and costs of its workflow. The result stays
 on your machine unless you ask for a [push or a pull request](#push-the-result-or-open-a-pull-request).
+A [grader](#grade-the-result) can judge the resulting change.
 
 ## Create a scenario from a commit
 
@@ -61,6 +62,7 @@ them with `git add -f`.
 | `graph`           | no       | Path of a graph JSON file                                                      |
 | `profile`         | no       | Saved profile as `[SCOPE:]NAME`, like `zeroshot run --profile`                 |
 | `runtimePlan`     | no       | Path of an exact runtime plan JSON file, like `zeroshot run --runtime-config`  |
+| `grader`          | no       | What [grades the result](#grade-the-result) of each measured run               |
 
 The file name without `.json` is the scenario name. Unknown fields are rejected.
 
@@ -97,9 +99,9 @@ The JSON output holds every scenario's `name`, `startCommit` and whether it is `
 scenario also has a `problem` that says what is wrong and how to fix it. The most common one is a
 start commit missing from a shallow clone; `git fetch --unshallow` fetches it.
 
-The check covers the file, the start commit and the files named by `graph` and `runtimePlan`. It
-does not check that a profile exists, since profiles belong to you and not to the checkout, and it
-does not replace the admission checks of a run.
+The check covers the file, the start commit, the grader's form and the files named by `graph` and
+`runtimePlan`, also those of the grader. It does not check that a profile exists, since profiles
+belong to you and not to the checkout, and it does not replace the admission checks of a run.
 
 ## Run a scenario
 
@@ -266,6 +268,129 @@ url="$(git remote get-url --push origin)"
 git ls-remote --heads "$url" 'refs/heads/zeroshot-bench/status-json/*' | cut -f 2 | xargs git push "$url" --delete
 ```
 
+## Grade the result
+
+A run can succeed and still solve the task badly. A grader judges the quality of the resulting change.
+It is either a command that passes or fails, or a review that counts findings. `bench add` writes
+none; add a `grader` to the scenario file:
+
+```json
+"grader": { "kind": "check", "command": ["sh", "-c", "npm ci && npm test"] }
+```
+
+```json
+"grader": {
+  "kind": "review",
+  "graph": "benchmarks/review.graph.json",
+  "runtimePlan": "benchmarks/review.runtime.json"
+}
+```
+
+Both paths follow the same rules as those of the scenario. `bench run` checks the grader before
+anything starts, because a long run should not end at a grader that cannot work. It then grades the
+result of every measured run after the delivery, also when the run failed. It does not grade a warm-up,
+a run that you interrupted or a result that could not be collected.
+
+The grader works in a new temporary checkout and never in the one that the agents used. The checkout
+is made from the start commit and the stored patch, with the result as one commit on the branch
+`main`. It lacks everything that [the run did not see](#what-the-run-sees) and also everything that Git
+ignored in the run, such as installed dependencies and build output. It is deleted afterwards. Your
+repository stays unchanged.
+
+The time, tokens and cost of a grader are stored [with its grading](#gradings) and are never part of
+the sample's own measurements.
+
+### Check command
+
+`command` holds the program and its arguments, up to 128 entries. No shell is involved, so use
+`["sh", "-c", "..."]` for shell syntax. The check passes when the command ends with exit code 0. Every
+other exit code is a failed check.
+
+- **It must install what it needs**, for example with `npm ci`, because the checkout has no
+  dependencies.
+- **It has no time limit.** Press Ctrl-C to stop it, or use a program such as `timeout`.
+- It gets the environment of a [script node](../reference/runtime-plan.md) without connections: basic
+  variables such as `PATH` and `HOME`, but no other variables of your shell.
+- Its input is empty. Everything it writes goes to stderr of `zeroshot`; nothing of it is stored.
+
+!!! warning "A check runs code that agents wrote"
+
+    Tests, build scripts and installers of the result run on this machine with your user's rights and
+    network access. Use a container or a separate machine if you do not trust the result.
+
+### Review
+
+A review is a local run of its own with your connections and at your cost. Its graph must not deliver
+anything, like [that of the benchmark](#workflows-that-deliver). The postmortem is off, and Active
+Memory recalls lessons as the grader's runtime plan says.
+
+The graph gets exactly this input, so its `initialInput` is a record with these three required fields:
+
+| Field          | Type                   | Content                                                   |
+| -------------- | ---------------------- | --------------------------------------------------------- |
+| `input`        | the scenario's `input` | Run input of the benchmark, usually `{"task": "MESSAGE"}` |
+| `startCommit`  | string                 | Commit that the run started from                          |
+| `resultCommit` | string                 | Commit with the result, which is checked out              |
+
+`git diff startCommit resultCommit` shows the change. Both commits are the same when the run changed
+nothing. The grader does not learn the reference commit, so that it judges the result and not its
+likeness to one solution.
+
+Every `succeed` node must output a record with a required array `findings`. Its items are records with
+a required enum `severity` that has no other labels than `high`, `medium` and `low`. More fields are
+allowed. Zeroshot stores only the number of findings per severity; read their text with
+`zeroshot status RUN_ID`.
+
+This example is complete and fits scenarios whose input is `{"task": "MESSAGE"}`:
+
+| File                                                                    | Purpose                                                      |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------ |
+| [`review.graph.json`](../assets/benchmark-review/review.graph.json)     | One reviewer that reports findings                           |
+| [`review.runtime.json`](../assets/benchmark-review/review.runtime.json) | Its harness, provider and model; change them to what you use |
+
+Use the same grader for all samples that you want to compare. Agents also review differently every
+time, so grade a sample more than once if a small difference matters.
+
+### Grade a stored sample
+
+`zeroshot bench grade` adds a grading to a sample that already exists, for example with a better
+grader or after an interruption:
+
+```console
+zeroshot bench grade SAMPLE-ID
+zeroshot bench grade SAMPLE-ID --grader benchmarks/check.json
+zeroshot bench grade SAMPLE-ID --like OTHER-SAMPLE-ID
+```
+
+- Without options it uses the `grader` that the scenario file has now.
+- `--grader FILE` uses the grader in a JSON file, the same object as `grader` in a scenario. Its paths
+  are relative to the checkout root.
+- `--like OTHER-SAMPLE-ID` repeats the configuration recorded with the newest grading of another
+  sample: its command, or its graph and runtime plan.
+
+Run the command in a checkout of the measured repository that has the sample's start commit. It
+contacts no remote itself.
+
+A sample does not store the input of its run. A review therefore needs the scenario file with an
+unchanged task, that is, with the same [`digest`](#read-a-sample). A check with `--grader` or `--like`
+works without the file.
+
+The command prints one JSON document with the `path` and ID of the `sample` and the new `grading`. With
+`--like` it also has `differences`, because not everything can be repeated exactly. Each entry names a
+`part` with its `recorded` value and the one `used` now:
+
+```json
+{
+  "part": "nodes.reviewer.harnessVersion",
+  "recorded": "0.155.0",
+  "used": "0.156.0"
+}
+```
+
+The version of Zeroshot or of a harness and the lessons of Active Memory can differ. A harness version
+or `lessonsDigest` that is unknown on either side is listed as well, because nobody can tell whether
+it is the same. Differences do not fail the command.
+
 ## Read a sample
 
 Samples are private files in the [Zeroshot state folder](active-memory.md#persistence-and-run-completion),
@@ -276,7 +401,8 @@ benchmarks/SCENARIO/SAMPLE-ID/sample.json
 benchmarks/SCENARIO/SAMPLE-ID/result.patch
 ```
 
-A folder without `sample.json` is not a sample. It is left over from an interrupted command.
+A folder without `sample.json` is not a sample. It is left over from an interrupted command. The file
+`sample.lock` beside it only keeps two commands from changing a sample at the same time.
 
 | Field            | Content                                                                                  |
 | ---------------- | ---------------------------------------------------------------------------------------- |
@@ -304,6 +430,7 @@ A folder without `sample.json` is not a sample. It is left over from an interrup
 | `branch`         | Local branch with the result, or `null` when it could not be collected                   |
 | `headCommit`     | Commit of that branch, or `null`                                                         |
 | `delivery`       | What reached the remote: `remoteBranch`, `pullRequest` and `timeMs`                      |
+| `gradings`       | All [gradings](#gradings) of the result, left out when there are none                    |
 
 Samples from earlier versions of Zeroshot lack fields that were added later, such as `host`. For such a
 sample, a missing field means unknown; without `delivery`, nothing was delivered. If `conditions` holds
@@ -324,7 +451,8 @@ and the counts are only the known part.
 `digest` identifies the task. It is the SHA-256 of the scenario's `schema`, `repository`,
 `startCommit`, `referenceCommit` and `input`, written as compact JSON with sorted keys and `null` for
 missing fields. `graph`, `profile` and `runtimePlan` are left out because they select how the task is
-solved: samples with the same digest solved the same task, even with different workflows.
+solved: samples with the same digest solved the same task, even with different workflows. `grader` is
+left out because it judges the result and is not part of the task.
 
 `delivery` holds only what the remote confirmed. `remoteBranch` is the name of the pushed branch and
 `pullRequest` the link of the pull request, or `null`. `timeMs` is the time for both, 0 without
@@ -517,6 +645,36 @@ agent is unknown instead of too low. An OpenCode agent that used a subagent has 
 incomplete token usage, because OpenCode reports neither the tokens nor the cost of the subagent. A Pi
 compaction without stated usage has the same effect.
 
+### Gradings
+
+Each entry of `gradings` is one grading, in the order in which they were stored. A new one never
+replaces an earlier one.
+
+| Field         | Content                                                                                                                         |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `id`          | ID of the grading                                                                                                               |
+| `startedAt`   | Start of the grader in milliseconds since 1970                                                                                  |
+| `kind`        | `check` or `review`                                                                                                             |
+| `conditions`  | For a review, the [starting conditions](#starting-conditions) of its run; for a check `zeroshotVersion`, `target` and `command` |
+| `fingerprint` | Digest of `conditions`, computed like that of a sample                                                                          |
+| `host`        | The [machine](#host) that graded                                                                                                |
+| `wallTimeMs`  | Time of the command, or of the grader's run                                                                                     |
+| `tokenUsage`  | Tokens of the grader. A check has zero                                                                                          |
+| `cost`        | [Stated cost](#cost) of the grader, left out when there is none                                                                 |
+| `runId`       | The grader's run, only for a review                                                                                             |
+| `result`      | What the grader found                                                                                                           |
+
+`result` has one of these forms:
+
+| `status`     | Other fields            | Meaning                                                             |
+| ------------ | ----------------------- | ------------------------------------------------------------------- |
+| `passed`     | `exitCode`              | The check command ended with exit code 0                            |
+| `failed`     | `exitCode`              | It ended with this exit code, or with `null` when a signal ended it |
+| `reviewed`   | `high`, `medium`, `low` | Number of findings per severity                                     |
+| `not_graded` | `reason`                | The grader started but gave no result, for example after Ctrl-C     |
+
+`not_graded` says nothing about the quality of the result. Its time and tokens are recorded all the same.
+
 ### Inspect the result
 
 All final files that Git does not ignore become one commit on the start commit, also when the agent
@@ -547,22 +705,28 @@ branches. The command asks you to rename it before it starts anything.
 
 ## Exit code and interruption
 
-The exit code is 0 when the complete sample is stored and everything you asked for was delivered. That
-includes a sample whose run failed, because the failure is a result: read `outcome.status`. Any other
-exit code means that there is no complete sample or that its delivery is incomplete.
+The exit code is 0 when the complete sample is stored, everything you asked for was delivered and the
+scenario's grader, if it has one, gave a result. That includes a sample whose run or check failed, or
+whose review has findings, because these are results: read `outcome.status` and `gradings`. Any other
+exit code means that there is no complete sample or that its delivery or grading is incomplete.
+`bench grade` follows the same rule for its grading.
 
 In two cases the exit code is 0 without the delivery you asked for: you pressed Ctrl-C during the
 measured run, or the run changed nothing, which gives no pull request. Scripts should read
 `delivery.remoteBranch` and `delivery.pullRequest`.
 
 - **Ctrl-C during the measured run** force-stops the run and stores its sample as `failed`, with the
-  exit code 0. Press it once and wait for the output. The result is not pushed; stderr names the
-  command to push it yourself.
+  exit code 0. Press it once and wait for the output. The result is neither pushed nor graded; stderr
+  names the commands to do that yourself.
 - **Ctrl-C before that**, for example during the warm-up, stops and cleans up without a sample.
 - **The delivery fails or you press Ctrl-C during it**: the sample is stored and printed with what was
   confirmed until then, and the exit code is not 0. The result is on the local branch. The message
-  names the cause and the `git push` command to deliver it yourself.
-- **The result cannot be collected**: nothing is delivered. The sample is stored with `branch`
+  names the cause and the `git push` command to deliver it yourself. A failed delivery does not prevent
+  the grading; Ctrl-C does.
+- **The grader fails or you press Ctrl-C during it**: the sample is stored and printed, and the exit
+  code is not 0. If the grader had started, its grading is `not_graded` with the reason. The message
+  names the `zeroshot bench grade` command to grade the sample again.
+- **The result cannot be collected**: nothing is delivered or graded. The sample is stored with `branch`
   and `headCommit` set to `null`, the exit code is not 0, and the temporary checkout stays. See
   [the reasons and what to do](#when-the-result-cannot-be-collected).
 - **The command itself is killed during a run**: the run continues without anyone to store its sample.
@@ -572,6 +736,9 @@ measured run, or the run changed nothing, which gives no pull request. Scripts s
   The sample is stored, but without a confirmed delivery: `remoteBranch` and `pullRequest` are `null`
   and `timeMs` is 0. The remote may have received the branch or the pull request all the same, so look
   there before you push the local branch yourself.
+- **The command itself is killed during the grading**: the sample is stored without this grading. A
+  review continues like any other run, so stop it as described above. Delete the checkout, then grade the
+  sample again.
 
 ### When the result cannot be collected
 

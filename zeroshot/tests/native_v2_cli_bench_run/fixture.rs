@@ -219,10 +219,13 @@ impl Fixture {
 
     /// Starts a benchmark and waits until the agent has recorded `marker`.
     pub(super) fn started(&self, arguments: &[&str], marker: &str) -> Started {
-        let mut command = vec!["bench", "run", "fix"];
-        command.extend(arguments);
+        self.waiting(&[&["bench", "run", "fix"], arguments].concat(), marker)
+    }
+
+    /// The same for any command.
+    pub(super) fn waiting(&self, arguments: &[&str], marker: &str) -> Started {
         let child = self
-            .command(&command)
+            .command(arguments)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()

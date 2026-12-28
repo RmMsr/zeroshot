@@ -18,7 +18,7 @@ use crate::native_v2_hosting::host_run_sizes;
 use crate::native_v2_portable_controller::ControllerConditions;
 
 /// The only place where benchmarks run.
-const TARGET: &str = "local";
+pub(super) const TARGET: &str = "local";
 
 /// Nothing in here may differ between two runs under equal conditions, because all of it is part of
 /// the fingerprint. Null means unknown.
@@ -131,6 +131,11 @@ impl Conditions {
             node.harness_version = facts.harness_versions.get(&node.harness).cloned();
         }
         self
+    }
+
+    /// The definitions as they ran, to run them again.
+    pub(super) fn definitions(&self) -> (&GraphSpec, &RuntimePlan) {
+        (&self.graph.spec, &self.runtime_plan.plan)
     }
 
     /// Two runs under equal conditions have the same fingerprint. Unknown values take part as null.

@@ -4,14 +4,14 @@ use serde_json::{Value, json};
 
 use super::fixture::{Fixture, runtime};
 
-fn assert_contains(text: &str, parts: &[&str]) {
+pub(super) fn assert_contains(text: &str, parts: &[&str]) {
     for part in parts {
         assert!(text.contains(part), "missing {part:?} in: {text}");
     }
 }
 
 /// The fixture's graph with a push of the run's branch instead of its worker.
-fn delivering_graph(fixture: &Fixture) -> Value {
+pub(super) fn delivering_graph(fixture: &Fixture) -> Value {
     let one_of = |values: &[&str]| json!({"kind": "enum", "values": values});
     let mut fields = serde_json::Map::new();
     for (name, kind) in [
