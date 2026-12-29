@@ -1,5 +1,5 @@
-//! Benchmark scenarios of the invoking checkout: repeatable tasks taken from historic commits, and
-//! their measured runs.
+//! Benchmark scenarios of the invoking checkout: repeatable tasks taken from historic commits,
+//! their measured runs and the grading of the results.
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -21,15 +21,30 @@ mod delivery;
 mod digest;
 #[path = "bench/git.rs"]
 mod git;
+#[path = "bench/grade.rs"]
+mod grade;
+#[path = "bench/grader.rs"]
+mod grader;
+#[path = "bench/grading.rs"]
+mod grading;
 #[path = "bench/host.rs"]
 mod host;
+#[path = "bench/local_run.rs"]
+mod local_run;
+#[path = "bench/place.rs"]
+mod place;
 #[path = "bench/run.rs"]
 mod run;
 #[path = "bench/sample.rs"]
 mod sample;
 #[path = "bench/scenario.rs"]
 mod scenario;
+#[cfg(test)]
+#[path = "bench/test_support.rs"]
+mod test_support;
 
+pub use grade::BenchGradeArgs;
+pub(super) use grade::grade;
 pub use run::BenchRunArgs;
 pub(super) use run::run;
 use scenario::{LoadError, Scenario};
@@ -80,7 +95,13 @@ pub enum BenchCommand {
     /// zeroshot-bench/SCENARIO/SAMPLE-ID. The sample and a patch of the same change are stored in
     /// benchmarks/SCENARIO/SAMPLE-ID of the Zeroshot state folder. Prints one JSON document with
     /// this path and the sample: starting conditions, host, outcome, wall time, token usage, loop
-    /// retries and delivery. Progress is written to stderr.
+    /// retries, delivery and gradings. Progress is written to stderr.
+    ///
+    /// If the scenario names a `grader`, it grades the result after the delivery in a clean checkout
+    /// of its own: a command that passes or fails, or a review that counts findings. A command runs
+    /// code that the agents wrote, on this machine and without a time limit. The grader is checked
+    /// before anything starts, and its time and tokens are not part of the measurements. The result of
+    /// a failed run is graded as well, that of a warm-up never.
     ///
     /// Without --push or --allow-pr no remote is contacted and the result stays on this machine.
     /// Both use the remote and push URL that `git push` uses for the current branch, and stop if that
@@ -90,14 +111,37 @@ pub enum BenchCommand {
     /// of a failed run is delivered as well, that of a warm-up never. A pushed branch may start the CI
     /// of the remote repository.
     ///
-    /// The exit code is 0 once the complete sample is stored and its result delivered as requested,
-    /// also when the run itself failed: its outcome is part of the result. Any other exit code
-    /// means that there is no complete sample, or that the delivery failed; then the sample and the
-    /// local branch are stored. Ctrl-C stops the measured run and stores its sample without
-    /// delivering it, with exit code 0; before that run it stores nothing. A run that changed nothing
-    /// gets no pull request, also with exit code 0. Read `delivery` in the sample for what was
-    /// delivered.
+    /// The exit code is 0 once the complete sample is stored, its result delivered as requested and
+    /// graded, also when the run itself or the check failed or findings exist: these are results. Any
+    /// other exit code means that there is no complete sample, or that the delivery or the grading
+    /// failed; then the sample and the local branch are stored. Ctrl-C stops the measured run and
+    /// stores its sample without delivering or grading it, with exit code 0; before that run it stores
+    /// nothing, and during the grading it stops the grader and the exit code is not 0. A run that
+    /// changed nothing gets no pull request, also with exit code 0. Read `delivery` in the sample for
+    /// what was delivered.
     Run(BenchRunArgs),
+    /// Grade the result of a stored benchmark sample.
+    ///
+    /// Applies the stored patch of SAMPLE to its start commit in a clean temporary checkout, runs a
+    /// grader there and adds the grading to the sample. Earlier gradings stay, and so do all
+    /// measurements of the sample. Run it inside a checkout of the measured repository, which stays
+    /// unchanged. No remote is contacted, except by the grader itself.
+    ///
+    /// A grader is a check command, which passes with exit code 0, or a review with its own graph and
+    /// runtime plan, whose findings are counted as high, medium and low. A command runs code that the
+    /// agents wrote, on this machine and without a time limit. By default the grader is the one that
+    /// the sample's scenario file names now. A review needs that file in any case, with an unchanged
+    /// task, because a sample does not store the input of its run.
+    ///
+    /// Prints one JSON document with the path and ID of the sample and the new grading. With --like it
+    /// also holds `differences`: every part of the recorded configuration, such as the version of a
+    /// harness, that differs now or whose equality cannot be confirmed. Progress and the output of a
+    /// check command are written to stderr.
+    ///
+    /// The exit code is 0 for a completed grading, also when the check failed, findings exist or parts
+    /// differ. Any other exit code means that the grader gave no result. If it had started, for example
+    /// before Ctrl-C, the grading is stored as `not_graded` with the reason.
+    Grade(BenchGradeArgs),
 }
 
 async fn invoking_checkout() -> Result<PathBuf, NativeV2CliError> {
@@ -112,7 +156,8 @@ fn current_directory() -> Result<PathBuf, NativeV2CliError> {
     })
 }
 
-/// Executes the commands that need no backend. `None` leaves the command to [`run`].
+/// Executes the commands that need no backend. `None` leaves the command to [`run`] or
+/// [`grade`].
 pub(super) async fn execute(command: &BenchCommand) -> Result<Option<Value>, NativeV2CliError> {
     match command {
         BenchCommand::Add {
@@ -128,7 +173,7 @@ pub(super) async fn execute(command: &BenchCommand) -> Result<Option<Value>, Nat
             add(&invoking_checkout().await?, request).await.map(Some)
         }
         BenchCommand::List => list(&invoking_checkout().await?).await.map(Some),
-        BenchCommand::Run(_) => Ok(None),
+        BenchCommand::Run(_) | BenchCommand::Grade(_) => Ok(None),
     }
 }
 

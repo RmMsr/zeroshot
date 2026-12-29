@@ -47,6 +47,28 @@ async fn finished(session: &mut ProcessSession) -> super::super::ProcessSessionO
     .await
     .assert_value()
 }
+
+#[tokio::test]
+async fn a_supervised_command_has_a_session_without_the_terminal_of_its_owner() {
+    let root = tempfile::tempdir().assert_value();
+    let (mut session, cancel) = session(root.path(), "echo $$; exec sleep 30").await;
+    let line = timeout(Duration::from_secs(5), session.recv_stdout())
+        .await
+        .assert_value()
+        .assert_value();
+    let pid: i32 = std::str::from_utf8(line.as_slice())
+        .assert_value()
+        .trim()
+        .parse()
+        .assert_value();
+    // SAFETY: getsid and getpgid only inspect the live command.
+    assert_eq!(unsafe { libc::getsid(pid) }, pid);
+    assert_eq!(unsafe { libc::getpgid(pid) }, pid);
+    cancel.send_replace(true);
+    let output = finished(&mut session).await;
+    assert!(output.cancelled && output.cleanup.proves_tree_empty());
+}
+
 fn fixture_child(name: &str, root: &Path) -> Command {
     let mut command = Command::new(std::env::current_exe().assert_value());
     command

@@ -184,3 +184,55 @@ fn bench_run_rejects_malformed_names_and_labels() {
         assert!(error.contains(option), "{arguments:?}: {error}");
     }
 }
+
+fn bench_grade(values: &[&str]) -> Result<BenchGradeArgs, String> {
+    let mut arguments = vec!["bench", "grade"];
+    arguments.extend(values);
+    match parse_native_v2_args(args(&arguments)) {
+        Ok(NativeV2CliCommand::Bench(BenchCommand::Grade(grade))) => Ok(grade),
+        Ok(command) => panic!("{command:?}"),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+const SAMPLE: &str = "01a2af6c-1dae-7c02-8e10-d83cbcd72ebc";
+const OTHER: &str = "01a2af6c-1956-7d03-9e83-2ed49698a8c6";
+
+#[test]
+fn bench_grade_takes_a_sample_and_at_most_one_other_grader() {
+    let expected = |grader: Option<&str>, like: Option<&str>| BenchGradeArgs {
+        sample: SAMPLE.to_owned(),
+        grader: grader.map(PathBuf::from),
+        like: like.map(str::to_owned),
+    };
+    for (options, arguments) in [
+        (&[][..], expected(None, None)),
+        (
+            &["--grader", "grader.json"],
+            expected(Some("grader.json"), None),
+        ),
+        (&["--like", OTHER], expected(None, Some(OTHER))),
+    ] {
+        assert_eq!(
+            bench_grade(&[&[SAMPLE], options].concat()).assert_value(),
+            arguments
+        );
+    }
+}
+
+#[test]
+fn bench_grade_rejects_anything_but_sample_ids() {
+    for (arguments, option) in [
+        (&[][..], "<SAMPLE>"),
+        (&["fix"], "<SAMPLE>"),
+        (&["../../fix"], "<SAMPLE>"),
+        (&[SAMPLE, "--like", "fix"], "--like"),
+        (
+            &[SAMPLE, "--like", OTHER, "--grader", "grader.json"],
+            "--grader",
+        ),
+    ] {
+        let error = bench_grade(arguments).assert_error();
+        assert!(error.contains(option), "{arguments:?}: {error}");
+    }
+}

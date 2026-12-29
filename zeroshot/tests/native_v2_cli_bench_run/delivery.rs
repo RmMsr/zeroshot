@@ -46,7 +46,7 @@ pub(super) struct Published {
 }
 
 impl Published {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::at(URL)
     }
 
@@ -82,7 +82,7 @@ impl Published {
     }
 
     /// The remote runs these shell commands before it accepts a push.
-    fn before_receiving(&self, commands: &str) {
+    pub(super) fn before_receiving(&self, commands: &str) {
         let hook = format!("#!/bin/sh\n{commands}\n");
         let path = self.remote.join("hooks/pre-receive");
         fs::create_dir_all(self.remote.join("hooks")).assert_value();

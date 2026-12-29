@@ -18,7 +18,7 @@ use crate::native_v2_hosting::host_run_sizes;
 use crate::native_v2_portable_controller::ControllerConditions;
 
 /// The only place where benchmarks run.
-const TARGET: &str = "local";
+pub(super) const TARGET: &str = "local";
 
 /// Nothing in here may differ between two runs under equal conditions, because all of it is part of
 /// the fingerprint. Null means unknown.
@@ -131,6 +131,21 @@ impl Conditions {
             node.harness_version = facts.harness_versions.get(&node.harness).cloned();
         }
         self
+    }
+
+    /// Whether null in the part with this path of fields means that Zeroshot does not know the
+    /// value. That holds for all that [`Self::observed`] adds, when the controller did not report it,
+    /// and for an effort that the plan leaves to the harness, see [`NodeConditions::effort`].
+    pub(super) fn null_is_unknown(part: &str) -> bool {
+        part == "activeMemory.lessonsDigest"
+            || part
+                .strip_prefix("nodes.")
+                .is_some_and(|node| node.ends_with(".harnessVersion") || node.ends_with(".effort"))
+    }
+
+    /// The definitions as they ran, to run them again.
+    pub(super) fn definitions(&self) -> (&GraphSpec, &RuntimePlan) {
+        (&self.graph.spec, &self.runtime_plan.plan)
     }
 
     /// Two runs under equal conditions have the same fingerprint. Unknown values take part as null.

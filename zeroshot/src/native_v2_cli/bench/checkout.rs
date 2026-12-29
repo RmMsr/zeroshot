@@ -1,6 +1,7 @@
-//! The isolated checkout of one benchmark run, and the collection of its result.
+//! The isolated checkout of one run, and the collection of its result.
 //!
-//! The checkout holds the start commit and its history and nothing else of the user's repository.
+//! The checkout of a benchmark run holds the start commit and its history and nothing else of the
+//! user's repository. That of a grader also holds the stored result as one commit on top.
 //! In that repository only [`Checkout::collect`] writes: new objects and one new branch.
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -24,6 +25,7 @@ mod repositories;
 const DEADLINE: Duration = Duration::from_secs(30 * 60);
 /// Says nothing about the benchmark or the commit it replays.
 const NEUTRAL_BRANCH: &str = "main";
+const RESULT_MESSAGE: &str = "Change the project as requested.";
 const COLLECTED_INDEX: &str = "zeroshot-collected-index";
 
 pub(super) struct Checkout {
@@ -37,6 +39,15 @@ pub(super) struct ResultRequest<'a> {
     pub(super) branch: &'a str,
     pub(super) message: &'a str,
     pub(super) patch: &'a Path,
+}
+
+/// The result of an earlier run, as it is stored.
+pub(super) struct StoredResult<'a> {
+    pub(super) repository: &'a Path,
+    pub(super) start: &'a SourceRevisionId,
+    pub(super) patch: &'a Path,
+    /// The commit on the result branch. The user may have deleted it.
+    pub(super) head: Option<&'a SourceRevisionId>,
 }
 
 impl Checkout {
@@ -71,6 +82,88 @@ impl Checkout {
         root: &Path,
         start: &SourceRevisionId,
     ) -> Result<(), NativeV2CliError> {
+        self.copy_history(root, start).await?;
+        self.check_out(start).await
+    }
+
+    /// Checks out what the patch makes of the start commit, as one commit on it. Without a change
+    /// that is the start commit itself. Answers with the commit. The caller removes the folder, also
+    /// after an error.
+    pub(super) async fn fill_result(
+        &self,
+        result: &StoredResult<'_>,
+    ) -> Result<SourceRevisionId, NativeV2CliError> {
+        self.copy_history(result.repository, result.start).await?;
+        let replayed = self.commit_patch(result.start, result.patch).await?;
+        self.require_same_files(result, &replayed).await?;
+        self.check_out(&replayed).await?;
+        Ok(replayed)
+    }
+
+    /// Git applies a damaged patch without an error when it still finds a place for every part. The
+    /// commits themselves differ in their dates and messages.
+    async fn require_same_files(
+        &self,
+        result: &StoredResult<'_>,
+        replayed: &SourceRevisionId,
+    ) -> Result<(), NativeV2CliError> {
+        let Some(head) = result.head else {
+            return Ok(());
+        };
+        let repository = result.repository;
+        if git::resolve_commit(repository, head.as_str())
+            .await?
+            .is_none()
+        {
+            return Ok(());
+        }
+        if tree(repository, head).await? == tree(&self.path, replayed).await? {
+            return Ok(());
+        }
+        Err(invalid(&format!(
+            "the stored result {} does not give the files of commit {head}, which holds the result \
+             of the run; restore the original `result.patch`, or run the scenario again",
+            result.patch.display()
+        )))
+    }
+
+    /// Applies the patch only to an index of its own, so neither line ending rules nor filters can
+    /// change what was recorded.
+    async fn commit_patch(
+        &self,
+        start: &SourceRevisionId,
+        patch: &Path,
+    ) -> Result<SourceRevisionId, NativeV2CliError> {
+        let changes = std::fs::metadata(patch).map_err(|error| {
+            invalid(&format!(
+                "could not read the stored result {}: {error}",
+                patch.display()
+            ))
+        })?;
+        // Git refuses to apply a patch without content.
+        if changes.len() == 0 {
+            return Ok(start.clone());
+        }
+        let mut read = self.collecting();
+        read.args(["read-tree", start.as_str()]);
+        run(read, "read the start commit").await?;
+        let mut apply = self.collecting();
+        apply
+            .args(["-c", "apply.ignoreWhitespace=no"])
+            .args(["apply", "--cached", "--binary", "--whitespace=nowarn"])
+            .arg(patch);
+        run(apply, "apply the stored result to the start commit").await?;
+        let tree = self.write_tree().await?;
+        // Only a leftover from here on, and nothing that a grader should see.
+        let _ = std::fs::remove_file(self.collected_index());
+        self.commit_tree(&tree, start, RESULT_MESSAGE).await
+    }
+
+    async fn copy_history(
+        &self,
+        root: &Path,
+        start: &SourceRevisionId,
+    ) -> Result<(), NativeV2CliError> {
         let format = line(root, &["rev-parse", "--show-object-format"]).await?;
         let mut init = git::command(&self.path);
         init.args(["init", "--quiet", "--template="])
@@ -89,8 +182,11 @@ impl Checkout {
                     "{error}. If this repository is a partial clone, objects of the start commit \
                      may be missing; fetch them with `git fetch --refetch --no-filter` and retry"
                 ))
-            })?;
+            })
+    }
 
+    /// The first checkout of an empty folder.
+    async fn check_out(&self, commit: &SourceRevisionId) -> Result<(), NativeV2CliError> {
         let mut checkout = git::command(&self.path);
         checkout
             // The objects of Git LFS are not here, so its filter would fail instead of leaving
@@ -98,8 +194,8 @@ impl Checkout {
             .env("GIT_LFS_SKIP_SMUDGE", "1")
             .args(["-c", "core.fsmonitor=false"])
             .args(["checkout", "--quiet", "--no-recurse-submodules"])
-            .args(["-B", NEUTRAL_BRANCH, start.as_str(), "--"]);
-        run(checkout, "check out the start commit").await
+            .args(["-B", NEUTRAL_BRANCH, commit.as_str(), "--"]);
+        run(checkout, "check out the files").await
     }
 
     /// Patterns of `info/exclude` belong to the repository's setup but are not versioned. Without
@@ -184,14 +280,29 @@ impl Checkout {
             .args(["add", "--all"]);
         run(add, "record the final files").await?;
 
+        let tree = self.write_tree().await?;
+        self.refuse_unrecorded_submodules(submodules, &tree).await?;
+        self.commit_tree(&tree, request.start, request.message)
+            .await
+    }
+
+    async fn write_tree(&self) -> Result<String, NativeV2CliError> {
         let mut write = self.collecting();
         write.arg("write-tree");
-        let tree = answer(write, "write the final tree").await?;
-        self.refuse_unrecorded_submodules(submodules, &tree).await?;
+        answer(write, "write the final tree").await
+    }
+
+    /// One commit on `start`, or `start` itself when it has the same files.
+    async fn commit_tree(
+        &self,
+        tree: &str,
+        start: &SourceRevisionId,
+        message: &str,
+    ) -> Result<SourceRevisionId, NativeV2CliError> {
         let mut unchanged = self.collecting();
         unchanged.args(["rev-parse", "--verify", &format!("{start}^{{tree}}")]);
         if answer(unchanged, "read the start tree").await? == tree {
-            return Ok(request.start.clone());
+            return Ok(start.clone());
         }
         let (name, email) = delivery_identity(None);
         let mut commit = self.collecting();
@@ -202,15 +313,8 @@ impl Checkout {
             .env("GIT_COMMITTER_EMAIL", email)
             .env_remove("GIT_AUTHOR_DATE")
             .env_remove("GIT_COMMITTER_DATE")
-            .args([
-                "commit-tree",
-                &tree,
-                "-p",
-                start,
-                "-m",
-                request.message,
-                "--no-gpg-sign",
-            ]);
+            .args(["commit-tree", tree, "-p", start.as_str()])
+            .args(["-m", message, "--no-gpg-sign"]);
         let head = answer(commit, "commit the final files").await?;
         SourceRevisionId::new(&head)
             .map_err(|_| invalid(&format!("Git answered with the invalid commit {head:?}")))
@@ -303,6 +407,14 @@ fn copy_index(from: &Path, to: &Path) -> Result<bool, NativeV2CliError> {
             from.display()
         ))),
     }
+}
+
+async fn tree(root: &Path, commit: &SourceRevisionId) -> Result<String, NativeV2CliError> {
+    line(
+        root,
+        &["rev-parse", "--verify", &format!("{commit}^{{tree}}")],
+    )
+    .await
 }
 
 async fn line(root: &Path, arguments: &[&str]) -> Result<String, NativeV2CliError> {

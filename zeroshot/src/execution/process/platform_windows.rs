@@ -13,7 +13,7 @@ use windows_sys::Win32::System::JobObjects::{
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+    CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
 };
 
 trait WindowsContainmentCalls {
@@ -116,7 +116,8 @@ pub(super) fn assign_process_tree(
 }
 
 pub(super) fn configure_process_group(command: &mut Command) {
-    command.creation_flags(CREATE_SUSPENDED);
+    // Ctrl-C of the user reaches only Zeroshot, which then stops the job, as with groups on Unix.
+    command.creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP);
 }
 
 pub(super) fn kill_process_tree(job: usize, child: &mut tokio::process::Child) -> Vec<String> {

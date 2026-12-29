@@ -1,0 +1,17 @@
+{
+  "harness": "codex",
+  "provider": "openai",
+  "workspaceCheckpoints": false,
+  "activeMemory": {
+    "repository": false,
+    "graph": false
+  },
+  "nodes": {
+    "reviewer": {
+      "kind": "agent",
+      "model": "gpt-6.1-sol",
+      "effort": "high",
+      "sessionScope": "execution"
+    }
+  }
+}

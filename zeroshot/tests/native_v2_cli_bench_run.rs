@@ -16,6 +16,8 @@ mod delivery;
 mod fixture;
 #[path = "native_v2_cli_bench_run/forgejo.rs"]
 mod forgejo;
+#[path = "native_v2_cli_bench_run/grading.rs"]
+mod grading;
 #[path = "native_v2_cli_bench_run/isolation.rs"]
 mod isolation;
 #[path = "native_v2_cli_bench_run/lfs.rs"]
@@ -24,6 +26,8 @@ mod lfs;
 mod memory;
 #[path = "native_v2_cli_bench_run/refusals.rs"]
 mod refusals;
+#[path = "native_v2_cli_bench_run/regrading.rs"]
+mod regrading;
 #[path = "native_v2_cli_bench_run/repositories.rs"]
 mod repositories;
 #[path = "native_v2_cli_bench_run/stopping.rs"]

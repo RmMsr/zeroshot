@@ -271,6 +271,50 @@ fn native_values(
         .map_err(|error| local_message(error.to_string()))
 }
 
+pub(super) struct ConnectionRequest<'a> {
+    /// Receives the access that its delivery nodes need.
+    pub(super) submission: &'a mut RunSubmission,
+    /// Values that take precedence over saved ones.
+    pub(super) supplied: RunConnectionValues,
+    pub(super) trusted_github_token: bool,
+}
+
+/// The connections that a local run starts with: the supplied ones, then the saved ones, then the
+/// native forge logins.
+pub(super) async fn resolve_connections(
+    request: ConnectionRequest<'_>,
+    logins: LocalLogins<'_>,
+) -> Result<RunConnectionValues, NativeV2CliError> {
+    let ConnectionRequest {
+        submission,
+        supplied: mut connections,
+        trusted_github_token,
+    } = request;
+    let context = NativeContext {
+        environment: logins.environment,
+        directory: logins.workspace,
+    };
+    materialize_local_access(submission, context, trusted_github_token)?;
+    let store = LocalConnectionStore::new(logins.state_root.to_owned());
+    fill_missing(submission, &mut connections, &store, context).await?;
+    let resolved = store.resolve_submission(submission, &connections)?;
+    Ok(resolved.bootstrap_values())
+}
+
+/// Refuses a run whose submission would fail for lack of a connection. Starts nothing.
+pub(crate) async fn check_connections(
+    run: &crate::native_v2_cli::PreparedRunRequest,
+    logins: LocalLogins<'_>,
+) -> Result<(), NativeV2CliError> {
+    let source = run.source.as_ref().map(|source| source.resolved.clone());
+    let request = ConnectionRequest {
+        submission: &mut crate::native_v2_local::local_submission(&run.intent, source),
+        supplied: run.connections.clone(),
+        trusted_github_token: run.github_token.is_some(),
+    };
+    resolve_connections(request, logins).await.map(drop)
+}
+
 /// Everything that a local run of the user reads its forge logins from.
 #[derive(Clone, Copy)]
 pub(crate) struct LocalLogins<'a> {

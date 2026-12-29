@@ -165,6 +165,9 @@ pub(super) fn command(directory: &Path) -> Command {
     ignore_local_history_overrides(command.as_std_mut());
     command
         .current_dir(directory)
+        // It wins over every option for the context lines of a patch. Without them Git applies the
+        // patch in the wrong place and reports no problem.
+        .env_remove("GIT_DIFF_OPTS")
         .args(["-c", "core.hooksPath=/dev/null"])
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null());

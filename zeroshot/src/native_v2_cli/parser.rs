@@ -55,10 +55,11 @@ enum CliCommand {
         #[command(subcommand)]
         command: FileCliCommand,
     },
-    /// Create, list and run the benchmark scenarios of this checkout.
+    /// Create, list and run the benchmark scenarios of this checkout, and grade their results.
     ///
-    /// A scenario is a repeatable task: a start commit and a run input, stored as one JSON file in
-    /// .zeroshot/benchmarks. Each measured run of a scenario is stored as a sample.
+    /// A scenario is a repeatable task: a start commit, a run input and an optional grader, stored as
+    /// one JSON file in .zeroshot/benchmarks. Each measured run of a scenario is stored as a sample,
+    /// and each grading of its result is added to that sample.
     Bench {
         #[command(subcommand)]
         command: super::BenchCommand,

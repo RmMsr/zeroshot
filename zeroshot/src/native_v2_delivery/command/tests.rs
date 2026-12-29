@@ -429,6 +429,23 @@ async fn cleanup_accepts_a_process_group_whose_only_member_has_exited() {
     );
 }
 
+/// Hosted Git commands carry the hook of their identity before they are spawned contained.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_with_a_configured_process_still_starts_contained() {
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", "exit 0"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    platform::configure_process(&mut command, ProcessContainment::ProcessGroup);
+    let (mut child, group) = spawn_contained(&mut command).expect("contained command starts");
+    let status = child.wait().await.expect("contained command ends");
+    assert!(status.success(), "{status}");
+    let cleanup = terminate_process_tree(&group.tree, &mut child).await;
+    assert_eq!(cleanup.error, None);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn sensitive_capture_keeps_protocol_streams_private_and_errors_sanitized() {

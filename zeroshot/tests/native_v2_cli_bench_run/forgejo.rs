@@ -1,7 +1,6 @@
 //! `--allow-pr` with a self-hosted Forgejo, which is known only through an explicit selection.
 use std::path::{Path, PathBuf};
-use std::io::Write as _;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 
 use openengine_cluster_testkit::assertions::AssertValue;
@@ -177,20 +176,7 @@ impl Hosted {
 
     /// Saves the connection that a local run uses for Forgejo by default.
     fn save_connection(&self, fields: &Value) {
-        let mut saving = self
-            .published
-            .fixture
-            .command(&["connection", "set", "forgejo", "--json-stdin"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
-            .assert_value();
-        let mut input = saving.stdin.take().assert_value();
-        input
-            .write_all(fields.to_string().as_bytes())
-            .assert_value();
-        drop(input);
-        assert!(saving.wait().assert_value().success());
+        self.published.fixture.save_connection("forgejo", fields);
     }
 
     fn assert_pull_request(&self, stored: &Stored) {

@@ -142,7 +142,8 @@ fn enter(owner: i32, channel: i32, keep: &[i32]) -> io::Result<()> {
         }
         if root == 0 {
             libc::close(channel);
-            if libc::setpgid(0, 0) != 0 {
+            // A session of its own for the same reason as in `platform_unix::configure_process`.
+            if libc::setsid() == -1 {
                 return Err(io::Error::last_os_error());
             }
             return Ok(());

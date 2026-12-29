@@ -356,29 +356,21 @@ impl LocalCliBackend {
             .map_err(|error| NativeV2CliError::Usage(error.to_string()))?;
         let mut submission =
             crate::native_v2_local::local_submission(&request.intent, source.clone());
-        native_forge::materialize_local_access(
-            &mut submission,
-            native_forge::NativeContext {
-                environment: &native_environment,
-                directory: &workspace,
+        request.connections = native_forge::resolve_connections(
+            native_forge::ConnectionRequest {
+                submission: &mut submission,
+                supplied: request.connections,
+                trusted_github_token: request.github_token.is_some(),
             },
-            request.github_token.is_some(),
-        )?;
-        request.intent.runtime = submission.runtime.clone();
-        let store = LocalConnectionStore::new(self.state_root.clone());
-        native_forge::fill_missing(
-            &submission,
-            &mut request.connections,
-            &store,
-            native_forge::NativeContext {
+            native_forge::LocalLogins {
                 environment: &native_environment,
-                directory: &workspace,
+                invoking_directory: &self.current_directory,
+                workspace: &workspace,
+                state_root: &self.state_root,
             },
         )
         .await?;
-        request.connections = store
-            .resolve_submission(&submission, &request.connections)?
-            .bootstrap_values();
+        request.intent.runtime = submission.runtime.clone();
         request.git_credentials =
             RunEnvironment::exact_for_submission(&submission, request.connections.clone())?
                 .resolve_git_source()

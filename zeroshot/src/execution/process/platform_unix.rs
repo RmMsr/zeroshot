@@ -22,7 +22,11 @@ pub(super) fn register_process_tree(containment: ProcessContainment) -> Result<(
 pub(super) fn configure_process(command: &mut Command, containment: ProcessContainment) {
     unsafe {
         command.pre_exec(move || {
-            if libc::setpgid(0, 0) != 0 {
+            // The new session is also a new process group. It has no terminal: a background group
+            // that asks something on the user's terminal would be stopped and never end.
+            // A hosted Git command is configured with its identity first and again when it is
+            // spawned contained, and a session leader cannot start another session.
+            if libc::getsid(0) != libc::getpid() && libc::setsid() == -1 {
                 return Err(io::Error::last_os_error());
             }
             #[cfg(target_os = "linux")]
