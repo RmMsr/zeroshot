@@ -9,7 +9,7 @@ use serde::Serialize;
 use super::Answer;
 use super::grading::{GraderKind, GradingResult};
 use super::measurements::{Amount, MEASUREMENTS};
-use super::parts::{self, PartValue, Parts, names};
+use super::parts::{self, Agreement, PartValue, Parts, agreement, names};
 use super::place::Place;
 use super::sample::{Outcome, Role, Sample, StoredSample, StoredSamples, Unreadable};
 use super::scenario;
@@ -99,6 +99,8 @@ struct ConditionsChange {
     /// ID of the closest earlier sample with known conditions.
     since: String,
     differences: Vec<ChangedPart>,
+    /// Parts that may be equal or not, because one of the two values is unknown.
+    unconfirmed: Vec<ChangedPart>,
 }
 
 #[derive(Debug, Serialize)]
@@ -186,19 +188,30 @@ fn known_conditions(sample: &Sample) -> Result<Option<Reference>, NativeV2CliErr
 
 impl ConditionsChange {
     fn between(earlier: &Reference, later: &Reference) -> Self {
-        let differences = names([&earlier.parts, &later.parts])
-            .into_iter()
-            .map(|part| ChangedPart {
-                part: part.to_owned(),
-                earlier: PartValue::of(Some(&earlier.parts), part),
-                later: PartValue::of(Some(&later.parts), part),
-            })
-            .filter(|changed| changed.earlier != changed.later)
-            .collect();
-        Self {
+        let mut change = Self {
             since: earlier.id.clone(),
-            differences,
+            differences: Vec::new(),
+            unconfirmed: Vec::new(),
+        };
+        for part in names([&earlier.parts, &later.parts]) {
+            let values = [earlier, later].map(|side| PartValue::of(Some(&side.parts), part));
+            // A part that is unknown on both sides did not cause the other fingerprint.
+            if values[0] == values[1] {
+                continue;
+            }
+            let list = match agreement(&values) {
+                Agreement::Equal => continue,
+                Agreement::Differs => &mut change.differences,
+                Agreement::Unconfirmed => &mut change.unconfirmed,
+            };
+            let [earlier, later] = values;
+            list.push(ChangedPart {
+                part: part.to_owned(),
+                earlier,
+                later,
+            });
         }
+        change
     }
 }
 

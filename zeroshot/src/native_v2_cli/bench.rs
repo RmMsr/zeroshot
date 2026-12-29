@@ -162,8 +162,9 @@ pub enum BenchCommand {
     ///
     /// Marks each point where the starting conditions differ from those of the closest earlier sample
     /// whose conditions are known, with the parts that changed, and each point where the scenario
-    /// itself became another task. A sample from an earlier version of Zeroshot can have unknown
-    /// conditions, which is no change.
+    /// itself became another task. A part whose value is unknown on one side is listed apart, because
+    /// it may be equal; if there are only such parts, the conditions may have changed. A sample from
+    /// an earlier version of Zeroshot can have unknown conditions, which is no change.
     ///
     /// Prints text, or with --json one JSON document with the exact values. The scenario file is needed
     /// only when there is no sample. A record that this version cannot read is skipped: it is named on
@@ -185,8 +186,9 @@ pub enum BenchCommand {
     /// confirmed as equal, and compares gradings of the same grader configuration.
     ///
     /// When the window holds no baseline sample, the baseline is stale. The command then compares
-    /// nothing and names the ways out: a new `zeroshot bench run`, or a longer window if there is an
-    /// older sample. Nothing is run, changed or created, and no remote is contacted.
+    /// nothing and names the ways out: a new `zeroshot bench run`, or a longer window if it would hold
+    /// enough samples, which is one for an experiment and two for drift. Nothing is run, changed or
+    /// created, and no remote is contacted.
     ///
     /// Prints text, or with --json one JSON document with the exact values. The exit code is 0 for every
     /// comparison, whatever it shows. Any other exit code means that there was nothing to compare; then

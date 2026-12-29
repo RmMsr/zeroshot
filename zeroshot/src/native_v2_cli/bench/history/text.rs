@@ -1,7 +1,7 @@
 //! The history for the terminal.
 use unicode_width::UnicodeWidthStr as _;
 
-use super::{ConditionsChange, Entry, GradingEntry, History, TaskChange};
+use super::{ChangedPart, ConditionsChange, Entry, GradingEntry, History, TaskChange};
 use crate::native_v2_cli::bench::grading::GraderKind;
 use crate::native_v2_cli::bench::measurements::MEASUREMENTS;
 use crate::native_v2_cli::bench::sample::Role;
@@ -56,19 +56,40 @@ fn task_change(change: &TaskChange) -> String {
 }
 
 fn conditions_change(change: &ConditionsChange) -> String {
-    let rows: Vec<_> = change
-        .differences
+    let ConditionsChange {
+        since,
+        differences,
+        unconfirmed,
+    } = change;
+    let since = escape(since);
+    if differences.is_empty() && !unconfirmed.is_empty() {
+        return format!(
+            "~ The starting conditions may have changed since {since}: a value is unknown\n{}",
+            changed_parts(unconfirmed)
+        );
+    }
+    let mut text = format!(
+        "~ The starting conditions changed since {since}\n{}",
+        changed_parts(differences)
+    );
+    if !unconfirmed.is_empty() {
+        text.push_str(&format!(
+            "  these may be equal or not, because a value is unknown\n{}",
+            changed_parts(unconfirmed)
+        ));
+    }
+    text
+}
+
+fn changed_parts(parts: &[ChangedPart]) -> String {
+    let rows: Vec<_> = parts
         .iter()
         .map(|changed| {
             let values = [&changed.earlier, &changed.later].map(part_value);
             vec![escape(&changed.part), values.join(" -> ")]
         })
         .collect();
-    format!(
-        "~ The starting conditions changed since {}\n{}",
-        escape(&change.since),
-        table(4, &rows)
-    )
+    table(4, &rows)
 }
 
 fn heading(entry: &Entry) -> String {

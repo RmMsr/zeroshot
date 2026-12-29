@@ -135,7 +135,7 @@ fn measured_samples_are_listed_and_compared() {
             "part": "nodes.worker.harnessVersion",
             "earlier": {"state": "known", "value": "0.155.0"},
             "later": {"state": "known", "value": "0.156.0"},
-        }]})
+        }], "unconfirmed": []})
     );
     assert_eq!(last["fingerprint"], experiment.sample["fingerprint"]);
     assert_eq!(last["path"], json!(experiment.folder));

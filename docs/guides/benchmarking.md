@@ -745,7 +745,9 @@ UTC, the ID, role, experiment, tags, outcome, measurements and gradings. Two kin
 with `~` above the first sample that has them:
 
 - **The starting conditions changed.** The [fingerprint](#equal-conditions) differs from that of the
-  closest earlier sample with known conditions. The parts that differ are listed with both values.
+  closest earlier sample with known conditions. The parts that differ are listed with both values. A
+  part whose value is unknown on one side is listed apart, because it may in fact be equal. If there are
+  only such parts, the mark says that the conditions _may have_ changed.
 - **The task changed.** The scenario's `digest` differs from that of the sample before, so the two
   solved different tasks. Do not compare their measurements.
 
@@ -768,7 +770,8 @@ of the experiment with everything else that changed since then, so the command s
 out:
 
 - `zeroshot bench run SCENARIO` measures a new baseline sample.
-- `--window DAYS` includes older samples, if there are any.
+- `--window DAYS` includes older samples. It is named only when a longer window would hold enough of
+  them: one for an experiment, two for drift.
 
 Drift needs two baseline samples in the window. With only one, the command stops in the same way.
 
@@ -870,11 +873,18 @@ to keep their histories apart.
 ### Use the result in scripts
 
 With `--json`, both commands print one document with the same content as the text, but with exact values
-in the units of the sample and with complete digests. Unknown values are `null`. In `bench compare`, the
-`values` of each measurement have the same order as the `samples` of that side, and `warnings` holds the
-warnings. A part of the starting conditions has a `state`: `known` with its `value`, `unknown`, or
-`absent` when the part does not exist there. In `bench history`, the `fingerprint` of a sample with
-unknown conditions is `null`.
+in the units of the sample and with complete digests. Unknown values are `null`. A value marked with
+[`*`](#read-the-comparison) in the text has `incomplete: true`; for single values of `bench compare`, see
+`incompleteValues`.
+
+In `bench compare`, the `values` of each measurement have the same order as the `samples` of that side.
+`warnings` holds the warnings about the two sides, and `gradings.groups[].warnings` those about a grader.
+A part of the starting conditions has a `state`: `known` with its `value`, `unknown`, or `absent` when
+the part does not exist there.
+
+In `bench history`, the `fingerprint` of a sample with unknown conditions is `null`. The parts of a
+`conditionsChange` are in `conditionsChange.differences`, or in `conditionsChange.unconfirmed` when the
+value is unknown on one side, so that they have only possibly changed.
 
 The exit code is 0 for every history and every comparison, whatever it shows. It is not 0 when there is
 nothing to compare: a stale baseline, no earlier baseline sample, an unknown experiment, or a scenario

@@ -194,6 +194,23 @@ mod selecting {
             };
             assert!(compare(&request, with_experiment.clone()).is_ok());
         }
+
+        // A longer window is offered only when it holds enough samples.
+        let only = started(2, NOW - 20 * DAY);
+        let problem = refused(&request(None), vec![only.clone()]);
+        assert_contains(
+            &problem,
+            &[
+                "stale",
+                "2026-12-08 10:00:00 UTC",
+                "only older one",
+                "drift needs two baseline samples",
+                "`zeroshot bench run fix`",
+            ],
+        );
+        assert!(!problem.contains("--window"), "{problem}");
+        let problem = refused(&request(EXPERIMENT), vec![only, experiment(3, json!({}))]);
+        assert_contains(&problem, &["stale", "`--window 21`"]);
     }
 
     #[test]

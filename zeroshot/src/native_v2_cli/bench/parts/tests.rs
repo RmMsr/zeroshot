@@ -45,3 +45,22 @@ fn known_unknown_and_absent_are_different() {
         assert_eq!(PartValue::of(None, name), PartValue::Unknown, "{name}");
     }
 }
+
+#[test]
+fn an_unknown_value_confirms_nothing_and_a_missing_part_differs() {
+    use PartValue::{Absent, Unknown};
+    let known = |value: &str| PartValue::Known(json!(value));
+    for (values, expected) in [
+        (vec![known("a"), known("a")], Agreement::Equal),
+        (vec![Absent, Absent], Agreement::Equal),
+        (vec![known("a"), known("b")], Agreement::Differs),
+        (vec![known("a"), Absent], Agreement::Differs),
+        (vec![Unknown, Absent], Agreement::Differs),
+        (vec![known("a"), Unknown, known("b")], Agreement::Differs),
+        (vec![known("a"), Unknown], Agreement::Unconfirmed),
+        (vec![Unknown, known("a")], Agreement::Unconfirmed),
+        (vec![Unknown, Unknown], Agreement::Unconfirmed),
+    ] {
+        assert_eq!(agreement(&values), expected, "{values:?}");
+    }
+}

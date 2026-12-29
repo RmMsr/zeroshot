@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::native_v2_cli::NativeV2CliError;
 use crate::native_v2_cli::bench::host::Host;
 use crate::native_v2_cli::bench::measurements::Sides;
-use crate::native_v2_cli::bench::parts::{HOST, PartValue, Parts, names, parts};
+use crate::native_v2_cli::bench::parts::{Agreement, HOST, PartValue, Parts, agreement, names, parts};
 use crate::native_v2_cli::bench::sample::{Sample, StoredSample};
 
 #[derive(Debug, Serialize)]
@@ -41,13 +41,6 @@ pub(super) struct CountedValue {
 struct Family {
     in_fingerprint: bool,
     samples: Sides<Vec<Option<Parts>>>,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Agreement {
-    Equal,
-    Differs,
-    Unconfirmed,
 }
 
 impl ConditionsContrast {
@@ -125,24 +118,6 @@ impl Family {
                 values: self.samples.map(|side| counted(side, part)),
             });
         }
-    }
-}
-
-/// A part that exists for one sample and not for another differs, even if its value is unknown.
-fn agreement(values: &[PartValue]) -> Agreement {
-    let mut known = values
-        .iter()
-        .filter(|value| matches!(value, PartValue::Known(_)));
-    let first = known.next();
-    let several = known.any(|value| Some(value) != first);
-    let missing = values.contains(&PartValue::Absent);
-    let exists = values.iter().any(|value| *value != PartValue::Absent);
-    if several || (missing && exists) {
-        Agreement::Differs
-    } else if values.contains(&PartValue::Unknown) {
-        Agreement::Unconfirmed
-    } else {
-        Agreement::Equal
     }
 }
 

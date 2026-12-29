@@ -87,6 +87,33 @@ impl PartValue {
     }
 }
 
+/// Whether samples have the same value of one part.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Agreement {
+    Equal,
+    Differs,
+    /// Equal or not, because a value is unknown.
+    Unconfirmed,
+}
+
+/// A part that exists for one sample and not for another differs, even if its value is unknown.
+pub(super) fn agreement(values: &[PartValue]) -> Agreement {
+    let mut known = values
+        .iter()
+        .filter(|value| matches!(value, PartValue::Known(_)));
+    let first = known.next();
+    let several = known.any(|value| Some(value) != first);
+    let missing = values.contains(&PartValue::Absent);
+    let exists = values.iter().any(|value| *value != PartValue::Absent);
+    if several || (missing && exists) {
+        Agreement::Differs
+    } else if values.contains(&PartValue::Unknown) {
+        Agreement::Unconfirmed
+    } else {
+        Agreement::Equal
+    }
+}
+
 #[cfg(test)]
 #[path = "parts/tests.rs"]
 mod tests;

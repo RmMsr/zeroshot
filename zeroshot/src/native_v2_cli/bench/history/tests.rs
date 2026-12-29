@@ -38,7 +38,7 @@ fn a_change_of_the_conditions_is_marked_once_and_across_unknown_ones() {
         "part": "nodes.worker.harnessVersion",
         "earlier": {"state": "known", "value": "0.155.0"},
         "later": {"state": "known", "value": "0.156.0"},
-    }]});
+    }], "unconfirmed": []});
     assert_eq!(changes, expected);
     for (index, known) in [false, true, true, false, true, true]
         .into_iter()
@@ -50,12 +50,11 @@ fn a_change_of_the_conditions_is_marked_once_and_across_unknown_ones() {
 
     let text = history.text();
     assert_eq!(text.matches("conditions unknown").count(), 2, "{text}");
-    assert_eq!(
-        text.matches("conditions changed since").count(),
-        1,
-        "{text}"
-    );
-    assert!(text.contains(&id(3)), "{text}");
+    let marks = text.matches("conditions changed since").count();
+    assert_eq!(marks, 1, "{text}");
+    let mark = format!("conditions changed since {}\n", id(3));
+    assert!(text.contains(&mark), "{text}");
+    assert!(!text.contains("may "), "{text}");
     assert!(
         text.contains("nodes.worker.harnessVersion  0.155.0 -> 0.156.0"),
         "{text}"
@@ -74,18 +73,90 @@ fn an_unknown_value_and_a_missing_node_are_told_apart() {
                 "/conditions/nodes/second": node}),
         ),
     ]);
-    let change = &document(&history)["samples"][1]["conditionsChange"]["differences"];
-    let find = |part: &str| {
-        let parts = change.as_array().assert_value();
+    let change = &document(&history)["samples"][1]["conditionsChange"];
+    let find = |list: &str, part: &str| {
+        let parts = change[list].as_array().assert_value();
         parts.iter().find(|changed| changed["part"] == part)
     };
     // It is unknown on both sides, so nobody can tell.
-    assert_eq!(find("nodes.worker.effort"), None);
-    let version = find("nodes.worker.harnessVersion").assert_value();
+    for list in ["differences", "unconfirmed"] {
+        assert_eq!(find(list, "nodes.worker.effort"), None, "{list}");
+    }
+    let version = find("unconfirmed", "nodes.worker.harnessVersion").assert_value();
     assert_eq!(version["later"], json!({"state": "unknown"}));
-    let second = find("nodes.second.harnessVersion").assert_value();
+    assert_eq!(find("differences", "nodes.worker.harnessVersion"), None);
+    let second = find("differences", "nodes.second.harnessVersion").assert_value();
     assert_eq!(second["earlier"], json!({"state": "absent"}));
     assert_eq!(second["later"], json!({"state": "unknown"}));
+}
+
+#[test]
+fn a_value_that_is_only_unknown_is_no_certain_change() {
+    let history = history(vec![
+        sample(1, json!({})),
+        sample(2, json!({VERSION: null})),
+        sample(3, json!({})),
+    ]);
+    let entries = document(&history);
+    let known = json!({"state": "known", "value": "0.155.0"});
+    let unknown = json!({"state": "unknown"});
+    for (index, earlier, later) in [(1, &known, &unknown), (2, &unknown, &known)] {
+        assert_eq!(
+            entries["samples"][index]["conditionsChange"],
+            json!({"since": id(index as u64), "differences": [], "unconfirmed": [{
+                "part": "nodes.worker.harnessVersion",
+                "earlier": earlier,
+                "later": later,
+            }]})
+        );
+    }
+
+    let text = history.text();
+    assert_eq!(text.matches("may have changed since").count(), 2, "{text}");
+    assert!(!text.contains("conditions changed since"), "{text}");
+    for expected in [
+        format!("may have changed since {}: a value is unknown\n", id(1)),
+        "nodes.worker.harnessVersion  0.155.0 -> unknown".to_owned(),
+        format!("may have changed since {}: a value is unknown\n", id(2)),
+        "nodes.worker.harnessVersion  unknown -> 0.155.0".to_owned(),
+    ] {
+        assert!(text.contains(&expected), "{expected:?} in {text}");
+    }
+}
+
+#[test]
+fn certain_and_possible_changes_are_listed_apart() {
+    let history = history(vec![
+        sample(1, json!({})),
+        sample(
+            2,
+            json!({VERSION: null, "/conditions/nodes/worker/model": "other"}),
+        ),
+    ]);
+    let change = &document(&history)["samples"][1]["conditionsChange"];
+    let parts = |list: &str| -> Vec<_> {
+        let parts = change[list].as_array().assert_value();
+        parts
+            .iter()
+            .map(|changed| changed["part"].clone())
+            .collect()
+    };
+    assert_eq!(parts("differences"), ["nodes.worker.model"]);
+    assert_eq!(parts("unconfirmed"), ["nodes.worker.harnessVersion"]);
+
+    let text = history.text();
+    let positions = [
+        &format!("~ The starting conditions changed since {}\n", id(1)),
+        "    nodes.worker.model  ",
+        "  these may be equal or not, because a value is unknown\n",
+        "    nodes.worker.harnessVersion  0.155.0 -> unknown\n",
+    ]
+    .map(|expected| text.find(expected));
+    assert!(
+        positions.iter().all(Option::is_some),
+        "{positions:?} in {text}"
+    );
+    assert!(positions.is_sorted(), "{positions:?} in {text}");
 }
 
 #[test]
@@ -105,6 +176,8 @@ fn a_change_of_the_task_is_marked() {
     assert_eq!(entries["samples"][2]["taskChange"], Json::Null);
     let text = history.text();
     assert_eq!(text.matches("task changed since").count(), 1, "{text}");
+    let mark = format!("task changed since {}:", id(1));
+    assert!(text.contains(&mark), "{text}");
 }
 
 #[test]

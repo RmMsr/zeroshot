@@ -60,20 +60,20 @@ pub(super) fn select(
     let (mut baseline, older): (Vec<_>, Vec<_>) = task
         .into_iter()
         .partition(|stored| request.in_window(stored));
-    if baseline.is_empty() {
+    let Some(newest) = baseline.pop() else {
         return Err(stale(request, (&older, others.len())));
-    }
+    };
     if let Some(compared) = experiment {
+        baseline.push(newest);
         return Ok(Sides { baseline, compared });
     }
-    let newest = baseline.pop();
-    match newest {
-        Some(newest) if !baseline.is_empty() => Ok(Sides {
-            baseline,
-            compared: vec![newest],
-        }),
-        newest => Err(no_earlier_baseline(request, (newest.as_ref(), &older))),
+    if baseline.is_empty() {
+        return Err(no_earlier_baseline(request, (&newest, &older)));
     }
+    Ok(Sides {
+        baseline,
+        compared: vec![newest],
+    })
 }
 
 /// All samples of an experiment, whatever their age.
@@ -151,42 +151,46 @@ fn stale(request: &Request<'_>, (older, others): (&[StoredSample], usize)) -> St
             request.renewal()
         );
     };
+    let problem = format!(
+        "{problem}. The newest one is from {}",
+        time(newest.sample.started_at)
+    );
     // Drift needs two samples.
     let wanted = if request.experiment.is_some() { 1 } else { 2 };
-    format!(
-        "{problem}. The newest one is from {}. Renew the baseline with {}, or include older samples \
-         with `--window {}`",
-        time(newest.sample.started_at),
-        request.renewal(),
-        wider_window(request, (older, wanted))
-    )
+    match wider_window(request, (older, wanted)) {
+        Some(days) => format!(
+            "{problem}. Renew the baseline with {}, or include older samples with `--window {days}`",
+            request.renewal()
+        ),
+        None => format!(
+            "{problem}. It is the only older one, and drift needs two baseline samples. Measure new \
+             ones with {}",
+            request.renewal()
+        ),
+    }
 }
 
 fn no_earlier_baseline(
     request: &Request<'_>,
-    (newest, older): (Option<&StoredSample>, &[StoredSample]),
+    (newest, older): (&StoredSample, &[StoredSample]),
 ) -> String {
-    let from = newest.map_or_else(String::new, |newest| {
-        format!(", of {}", time(newest.sample.started_at))
-    });
     let problem = format!(
-        "scenario {} has only one baseline sample from {}{from}, so there is no earlier baseline to \
+        "scenario {} has only one baseline sample from {}, of {}, so there is no earlier baseline to \
          compare it with. Measure another one with {}",
         request.scenario,
         request.days(),
+        time(newest.sample.started_at),
         request.renewal()
     );
-    if older.is_empty() {
-        return format!("{problem}; there is no older sample of this task");
+    match wider_window(request, (older, 1)) {
+        Some(days) => format!("{problem}, or include older samples with `--window {days}`"),
+        None => format!("{problem}; there is no older sample of this task"),
     }
-    format!(
-        "{problem}, or include older samples with `--window {}`",
-        wider_window(request, (older, 1))
-    )
 }
 
-/// The window that holds the newest `wanted` of the older samples, or all when there are fewer.
-fn wider_window(request: &Request<'_>, (older, wanted): (&[StoredSample], usize)) -> u64 {
-    let oldest = older.iter().rev().take(wanted).next_back();
-    oldest.map_or(request.window_days, |stored| request.window_for(stored))
+/// The window that holds the newest `wanted` (at least one) of the older samples. `None` when there
+/// are fewer, because a longer window would then be refused as well.
+fn wider_window(request: &Request<'_>, (older, wanted): (&[StoredSample], usize)) -> Option<u64> {
+    let oldest = older.iter().rev().nth(wanted.checked_sub(1)?)?;
+    Some(request.window_for(oldest))
 }
