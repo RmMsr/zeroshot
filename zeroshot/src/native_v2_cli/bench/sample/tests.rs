@@ -1,63 +1,8 @@
 use openengine_cluster_testkit::assertions::{AssertError as _, AssertValue as _};
 use serde_json::{Value, json};
 
+use super::super::test_support::samples::document;
 use super::*;
-use crate::native_v2_candidate::test_support::{full_graph, success_node};
-
-fn document() -> Value {
-    json!({
-        "schema": SCHEMA,
-        "id": "01a2af6c-1dae-7c02-8e10-d83cbcd72ebc",
-        "scenario": {
-            "name": "fix",
-            "digest": "a".repeat(64),
-            "startCommit": "8d1f0c7be2a94356f1d20c9b7a4e6835d0c1f2ab",
-        },
-        "startedAt": 1_798_239_426_902_u64,
-        "role": "baseline",
-        "tags": {},
-        "conditions": {
-            "zeroshotVersion": "1.2.3",
-            "target": "local",
-            "delivery": "pull_request",
-            "size": "host",
-            "graph": {
-                "digest": "b".repeat(64),
-                "spec": full_graph(vec![success_node()]),
-            },
-            "runtimePlan": {
-                "digest": "c".repeat(64),
-                "plan": {"harness": "codex", "provider": "openai", "size": "host", "nodes": {}},
-            },
-            "activeMemory": {"repository": true, "graph": false, "lessonsDigest": null},
-            "nodes": {"worker": {
-                "harness": "codex", "harnessVersion": null, "provider": "openai",
-                "model": "gpt-5.6", "effort": null,
-            }},
-        },
-        "fingerprint": "d".repeat(64),
-        "host": {
-            "id": null,
-            "operatingSystem": {"name": "Linux", "version": null},
-            "cpuModel": null,
-            "cores": null,
-            "memoryBytes": null,
-        },
-        "outcome": {"status": "succeeded"},
-        "wallTimeMs": 1078,
-        "tokenUsage": null,
-        "retries": null,
-        "loopIterations": null,
-        "executions": null,
-        "attemptRetries": null,
-        "time": null,
-        "nodes": null,
-        "runId": "01a2af6c-1956-7d03-9e83-2ed49698a8c6",
-        "branch": null,
-        "headCommit": null,
-        "delivery": {"remoteBranch": null, "pullRequest": null, "timeMs": 0},
-    })
-}
 
 /// The same with a value in every field that a breakdown fills.
 fn broken_down() -> Value {
@@ -497,5 +442,55 @@ mod totals {
         assert_eq!(total(known.clone(), lost.clone()), usage(5, false));
         assert!(!total(None, lost).assert_value().complete);
         assert_eq!(total_usage(known.clone(), None), known);
+    }
+}
+
+mod listed {
+    use super::*;
+    use crate::native_v2_cli::bench::test_support::samples::id;
+
+    fn store(state: &Path, number: u64, started_at: u64) {
+        let mut record = document();
+        record["id"] = json!(id(number));
+        record["startedAt"] = json!(started_at);
+        folder_with(state, &record);
+    }
+
+    #[test]
+    fn samples_are_sorted_and_everything_else_is_ignored_or_named() {
+        let state = openengine_cluster_testkit::TemporaryDirectory::for_test("bench-sample");
+        let state = state.as_path();
+        let none = StoredSamples::read(state, "fix").assert_value();
+        assert!(none.samples.is_empty() && none.unreadable.is_empty());
+        assert!(!state.join(FOLDER).exists());
+
+        for (number, started_at) in [(4, 2), (2, 3), (3, 2), (1, 9)] {
+            store(state, number, started_at);
+        }
+        let folder = state.join(FOLDER).join("fix");
+        std::fs::create_dir(folder.join("interrupted")).assert_value();
+        std::fs::write(folder.join("notes.txt"), "no sample").assert_value();
+        let mut newer = document();
+        newer["surprise"] = json!(1);
+        folder_with(state, &newer);
+        std::fs::create_dir(folder.join("a")).assert_value();
+        std::fs::write(folder.join("a").join(RECORD), "{").assert_value();
+
+        let stored = StoredSamples::read(state, "fix").assert_value();
+        let ids: Vec<_> = stored
+            .samples
+            .iter()
+            .map(|stored| stored.sample.id.clone())
+            .collect();
+        assert_eq!(ids, [id(3), id(4), id(2), id(1)]);
+        assert_eq!(stored.samples[0].path, folder.join(id(3)));
+        let unreadable = json!(stored.unreadable);
+        let newer_path = folder.join(newer["id"].as_str().assert_value());
+        assert_eq!(unreadable[0]["path"], json!(newer_path));
+        assert_eq!(unreadable[1]["path"], json!(folder.join("a")));
+        for (index, problem) in [(0, "zeroshot update"), (1, "not valid JSON")] {
+            let text = unreadable[index]["problem"].as_str().assert_value();
+            assert!(text.contains(problem), "{text}");
+        }
     }
 }

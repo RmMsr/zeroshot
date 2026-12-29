@@ -1272,7 +1272,7 @@ impl NativeV2CliError {
 }
 
 mod bench;
-pub use bench::{BenchCommand, BenchGradeArgs, BenchRunArgs};
+pub use bench::{BenchCommand, BenchCompareArgs, BenchGradeArgs, BenchHistoryArgs, BenchRunArgs};
 mod memory;
 pub use memory::MemoryCommand;
 

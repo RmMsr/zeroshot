@@ -1,0 +1,6 @@
+{
+  "serve": {
+    "command": "env PYTHONDONTWRITEBYTECODE=1 uvx --with-requirements docs/requirements.lock mkdocs serve --dev-addr 127.0.0.1:{port}",
+    "port": "auto"
+  }
+}

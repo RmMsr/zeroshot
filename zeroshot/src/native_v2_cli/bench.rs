@@ -1,5 +1,5 @@
 //! Benchmark scenarios of the invoking checkout: repeatable tasks taken from historic commits,
-//! their measured runs and the grading of the results.
+//! their measured runs, the grading of the results and the comparison of the samples.
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -13,6 +13,8 @@ use super::support::{cleanup_temporary, invalid};
 
 #[path = "bench/checkout.rs"]
 mod checkout;
+#[path = "bench/compare.rs"]
+mod compare;
 #[path = "bench/conditions.rs"]
 mod conditions;
 #[path = "bench/delivery.rs"]
@@ -27,10 +29,16 @@ mod grade;
 mod grader;
 #[path = "bench/grading.rs"]
 mod grading;
+#[path = "bench/history.rs"]
+mod history;
 #[path = "bench/host.rs"]
 mod host;
 #[path = "bench/local_run.rs"]
 mod local_run;
+#[path = "bench/measurements.rs"]
+mod measurements;
+#[path = "bench/parts.rs"]
+mod parts;
 #[path = "bench/place.rs"]
 mod place;
 #[path = "bench/run.rs"]
@@ -42,9 +50,13 @@ mod scenario;
 #[cfg(test)]
 #[path = "bench/test_support.rs"]
 mod test_support;
+#[path = "bench/text.rs"]
+mod text;
 
+pub use compare::BenchCompareArgs;
 pub use grade::BenchGradeArgs;
 pub(super) use grade::grade;
+pub use history::BenchHistoryArgs;
 pub use run::BenchRunArgs;
 pub(super) use run::run;
 use scenario::{LoadError, Scenario};
@@ -142,6 +154,67 @@ pub enum BenchCommand {
     /// differ. Any other exit code means that the grader gave no result. If it had started, for example
     /// before Ctrl-C, the grading is stored as `not_graded` with the reason.
     Grade(BenchGradeArgs),
+    /// List all stored samples of a scenario over time.
+    ///
+    /// Shows every sample of the scenario in the Zeroshot state folder, oldest first: start time, ID,
+    /// role, experiment, tags, outcome, measurements and gradings. An unknown value is shown as
+    /// `unknown`, never as zero. Nothing is run, changed or created, and no remote is contacted.
+    ///
+    /// Marks each point where the starting conditions differ from those of the closest earlier sample
+    /// whose conditions are known, with the parts that changed, and each point where the scenario
+    /// itself became another task. A part whose value is unknown on one side is listed apart, because
+    /// it may be equal; if there are only such parts, the conditions may have changed. A sample from
+    /// an earlier version of Zeroshot can have unknown conditions, which is no change.
+    ///
+    /// Prints text, or with --json one JSON document with the exact values. The scenario file is needed
+    /// only when there is no sample. A record that this version cannot read is skipped: it is named on
+    /// stderr, or in `unreadable` of the JSON document.
+    ///
+    /// The exit code is 0, also when there is no sample yet.
+    History(BenchHistoryArgs),
+    /// Compare the samples of an experiment, or the newest baseline sample, with the recent baseline.
+    ///
+    /// The baseline is all baseline samples of the last 7 days that solved the task which the scenario
+    /// file has now; --window changes the days. Experiments are never part of it. With --experiment, all
+    /// samples of that experiment with the same task are compared with it, however old they are. Without
+    /// it, the newest baseline sample is compared with the baseline samples before it, which shows drift.
+    ///
+    /// Shows for each measurement the single values, the range and the median of both sides. Differences
+    /// are those between the medians, absolute and relative to the baseline. Unknown values are left out
+    /// and never count as zero. Fewer than three samples on a side give a warning, not an error. The
+    /// comparison also names the starting conditions, tags and host values that differ or cannot be
+    /// confirmed as equal, and compares gradings of the same grader configuration.
+    ///
+    /// When the window holds no baseline sample, the baseline is stale. The command then compares
+    /// nothing and names the ways out: a new `zeroshot bench run`, or a longer window if it would hold
+    /// enough samples, which is one for an experiment and two for drift. Nothing is run, changed or
+    /// created, and no remote is contacted.
+    ///
+    /// Prints text, or with --json one JSON document with the exact values. The exit code is 0 for every
+    /// comparison, whatever it shows. Any other exit code means that there was nothing to compare; then
+    /// stdout is empty and stderr has the reason.
+    Compare(BenchCompareArgs),
+}
+
+/// What a command that needs no backend prints.
+pub(super) enum Answer {
+    Json(Value),
+    Text(String),
+}
+
+impl Answer {
+    /// Both forms come from the same `result`.
+    fn new<T: Serialize>(
+        json: bool,
+        result: &T,
+        text: impl FnOnce(&T) -> String,
+    ) -> Result<Self, NativeV2CliError> {
+        if json {
+            Ok(Self::Json(serde_json::to_value(result)?))
+        } else {
+            Ok(Self::Text(text(result)))
+        }
+    }
 }
 
 async fn invoking_checkout() -> Result<PathBuf, NativeV2CliError> {
@@ -158,7 +231,7 @@ fn current_directory() -> Result<PathBuf, NativeV2CliError> {
 
 /// Executes the commands that need no backend. `None` leaves the command to [`run`] or
 /// [`grade`].
-pub(super) async fn execute(command: &BenchCommand) -> Result<Option<Value>, NativeV2CliError> {
+pub(super) async fn execute(command: &BenchCommand) -> Result<Option<Answer>, NativeV2CliError> {
     match command {
         BenchCommand::Add {
             from_commit,
@@ -170,9 +243,15 @@ pub(super) async fn execute(command: &BenchCommand) -> Result<Option<Value>, Nat
                 name: name.as_deref(),
                 input: input.as_deref(),
             };
-            add(&invoking_checkout().await?, request).await.map(Some)
+            let added = add(&invoking_checkout().await?, request).await?;
+            Ok(Some(Answer::Json(added)))
         }
-        BenchCommand::List => list(&invoking_checkout().await?).await.map(Some),
+        BenchCommand::List => {
+            let listed = list(&invoking_checkout().await?).await?;
+            Ok(Some(Answer::Json(listed)))
+        }
+        BenchCommand::History(arguments) => history::execute(arguments).await.map(Some),
+        BenchCommand::Compare(arguments) => compare::execute(arguments).await.map(Some),
         BenchCommand::Run(_) | BenchCommand::Grade(_) => Ok(None),
     }
 }

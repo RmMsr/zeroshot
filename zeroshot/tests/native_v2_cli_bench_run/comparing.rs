@@ -1,0 +1,278 @@
+//! `bench history` and `bench compare` of stored samples.
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use openengine_cluster_testkit::assertions::AssertValue;
+use serde_json::{Value, json};
+
+use super::fixture::{Fixture, Stored, entries};
+use super::grading::shell;
+use super::refusals::assert_contains;
+
+const DAY: u64 = 24 * 60 * 60 * 1_000;
+
+fn days_ago(days: u64) -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).assert_value();
+    u64::try_from(now.as_millis()).assert_value() - days * DAY
+}
+
+/// Stores `record` as another sample that started at `started_at`, and answers with its ID.
+fn copied(fixture: &Fixture, record: &Value, (number, started_at): (u32, u64)) -> String {
+    let id = format!("01a2af6c-1dae-7c02-8e10-{number:012}");
+    let mut record = record.clone();
+    record["id"] = json!(id);
+    record["startedAt"] = json!(started_at);
+    let folder = samples(fixture).join(&id);
+    fs::create_dir_all(&folder).assert_value();
+    fs::write(folder.join("sample.json"), record.to_string()).assert_value();
+    id
+}
+
+fn samples(fixture: &Fixture) -> PathBuf {
+    fixture.path("state/benchmarks/fix")
+}
+
+/// Every file and folder, also those of Git, below `folder` with its content.
+fn contents(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    for path in entries(folder) {
+        if path.is_dir() {
+            found.push((path.clone(), Vec::new()));
+            found.extend(contents(&path));
+        } else {
+            let content = fs::read(&path).unwrap_or_default();
+            found.push((path, content));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Runs a command that must change neither the stored samples nor the repository and starts no agent.
+fn read_only(fixture: &Fixture, arguments: &[&str]) -> Output {
+    let state = |fixture: &Fixture| {
+        let folders = ["state", "state-worktrees", "config", "home", "checkout"];
+        let contents = folders.map(|folder| contents(&fixture.path(folder)));
+        (contents, fixture.turns())
+    };
+    let before = state(fixture);
+    let output = fixture.zeroshot(&[&["bench"], arguments].concat());
+    assert!(before == state(fixture), "{arguments:?} changed something");
+    output
+}
+
+fn text(output: &[u8]) -> String {
+    String::from_utf8(output.to_vec()).assert_value()
+}
+
+fn shown(fixture: &Fixture, arguments: &[&str]) -> (String, String) {
+    let output = read_only(fixture, arguments);
+    assert!(output.status.success(), "{output:?}");
+    (text(&output.stdout), text(&output.stderr))
+}
+
+fn document(fixture: &Fixture, arguments: &[&str]) -> Value {
+    let (stdout, stderr) = shown(fixture, &[arguments, &["--json"]].concat());
+    assert_eq!(stderr, "");
+    serde_json::from_str(&stdout).assert_value()
+}
+
+/// Both formats refuse with the same message on stderr and print nothing.
+fn refused(fixture: &Fixture, arguments: &[&str]) -> String {
+    let [plain, json] = [&[][..], &["--json"]].map(|format| {
+        let output = read_only(fixture, &[arguments, format].concat());
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        text(&output.stderr)
+    });
+    assert_eq!(plain, json);
+    plain
+}
+
+fn ids(samples: &Value) -> Vec<&str> {
+    let samples = samples.as_array().assert_value();
+    samples
+        .iter()
+        .map(|sample| sample["id"].as_str().assert_value())
+        .collect()
+}
+
+/// Two measured samples under different conditions: a graded baseline sample and one of the
+/// experiment `terse prompt`.
+fn measured(fixture: &Fixture) -> [Stored; 2] {
+    fixture.scenario("fix", json!({"grader": shell("test -e added.txt")}));
+    let baseline = fixture.sampled(&["--tag", "build=1"]);
+    fixture.codex_version("0.156.0");
+    fixture.agent("true");
+    let experiment = fixture.sampled(&["--experiment", "terse prompt"]);
+    [baseline, experiment]
+}
+
+#[test]
+fn measured_samples_are_listed_and_compared() {
+    let fixture = Fixture::new();
+    let [baseline, experiment] = measured(&fixture);
+    let older = copied(&fixture, &baseline.sample, (1, days_ago(2)));
+    let oldest = copied(&fixture, &baseline.sample, (2, days_ago(20)));
+    let (newest, changed) = (baseline.text("id"), experiment.text("id"));
+    let unreadable = samples(&fixture).join("from-the-future");
+    fs::create_dir(&unreadable).assert_value();
+    fs::write(unreadable.join("sample.json"), "{\"schema\": 2}").assert_value();
+    fs::create_dir(samples(&fixture).join("interrupted")).assert_value();
+    let skipped = unreadable.to_str().assert_value();
+
+    let history = document(&fixture, &["history", "fix"]);
+    assert_eq!(
+        ids(&history["samples"]),
+        [oldest.as_str(), &older, newest, changed]
+    );
+    let last = &history["samples"][3];
+    assert_eq!(
+        last["conditionsChange"],
+        json!({"since": newest, "differences": [{
+            "part": "nodes.worker.harnessVersion",
+            "earlier": {"state": "known", "value": "0.155.0"},
+            "later": {"state": "known", "value": "0.156.0"},
+        }], "unconfirmed": []})
+    );
+    assert_eq!(last["fingerprint"], experiment.sample["fingerprint"]);
+    assert_eq!(last["path"], json!(experiment.folder));
+    assert_eq!(
+        last["measurements"]["wallTimeMs"]["value"],
+        experiment.sample["wallTimeMs"]
+    );
+    let failed = json!({"status": "failed", "exitCode": 1});
+    assert_eq!(last["gradings"][0]["result"], failed);
+    assert_eq!(history["unreadable"][0]["path"], skipped);
+    let (plain, errors) = shown(&fixture, &["history", "fix"]);
+    assert_contains(
+        &plain,
+        &[
+            newest,
+            "experiment \"terse prompt\"",
+            "conditions changed since",
+            "0.155.0 -> 0.156.0",
+            "tags: build=1",
+        ],
+    );
+    assert_contains(&errors, &["skipped", skipped]);
+
+    let arguments = ["compare", "fix", "--experiment", "terse prompt"];
+    let comparison = document(&fixture, &arguments);
+    assert_eq!(ids(&comparison["samples"]["baseline"]), [&older, newest]);
+    assert_eq!(ids(&comparison["samples"]["compared"]), [changed]);
+    let wall_time = &comparison["measurements"][0];
+    assert_eq!(wall_time["measurement"], "wallTimeMs");
+    assert_eq!(
+        wall_time["compared"]["median"],
+        experiment.sample["wallTimeMs"]
+    );
+    let differing = comparison["conditions"]["differences"].as_array();
+    let differing: Vec<_> = differing
+        .assert_value()
+        .iter()
+        .map(|difference| difference["part"].as_str().assert_value())
+        .collect();
+    assert_eq!(differing, ["nodes.worker.harnessVersion", "tags.build"]);
+    let passed = &comparison["gradings"]["groups"][0]["passed"];
+    assert_eq!(passed["differencePercentagePoints"], -100, "{comparison}");
+    assert_eq!(comparison["unreadable"][0]["path"], skipped);
+    let (plain, errors) = shown(&fixture, &arguments);
+    assert_contains(
+        &plain,
+        &[
+            "Warning: the baseline has only 2 samples",
+            "wallTimeMs",
+            "nodes.worker.harnessVersion  0.155.0   0.156.0",
+            "-100.0 percentage points",
+        ],
+    );
+    assert_contains(&errors, &["skipped", skipped]);
+
+    // Without an experiment the newest baseline sample stands beside those before it.
+    let drift = document(&fixture, &["compare", "fix", "--window", "30"]);
+    let sides = &drift["samples"];
+    assert_eq!(ids(&sides["baseline"]), [oldest.as_str(), &older]);
+    assert_eq!(ids(&sides["compared"]), [newest]);
+    let (plain, _) = shown(&fixture, &["compare", "fix"]);
+    assert_contains(&plain, &["drift", "nothing differs"]);
+}
+
+#[test]
+fn a_comparison_without_a_baseline_or_experiment_names_the_way_out() {
+    let fixture = Fixture::new();
+    let renew = "`zeroshot bench run fix`";
+    let problem = refused(&fixture, &["compare", "fix"]);
+    assert_contains(&problem, &["stale", "no older one", renew]);
+
+    let stored = fixture.sampled(&[]);
+    assert_contains(
+        &refused(&fixture, &["compare", "fix"]),
+        &["no earlier baseline", renew],
+    );
+    let mut old = stored.sample.clone();
+    fs::remove_dir_all(&stored.folder).assert_value();
+    copied(&fixture, &old, (1, days_ago(30)));
+    copied(&fixture, &old, (2, days_ago(20)));
+    old["role"] = json!("experiment");
+    old["experiment"] = json!("terse prompt");
+    copied(&fixture, &old, (3, days_ago(1)));
+
+    let compare = ["compare", "fix", "--experiment", "terse prompt"];
+    let problem = refused(&fixture, &compare);
+    assert_contains(&problem, &["stale", "last 7 days", renew, "`--window 21`"]);
+    shown(&fixture, &[&compare[..], &["--window", "21"]].concat());
+    assert_contains(
+        &refused(&fixture, &["compare", "fix"]),
+        &["stale", "`--window 31`"],
+    );
+    shown(&fixture, &["compare", "fix", "--window", "31"]);
+
+    let problem = refused(&fixture, &["compare", "fix", "--experiment", "it's new"]);
+    assert_contains(
+        &problem,
+        &[
+            "\"it's new\"",
+            "\"terse prompt\"",
+            r"`zeroshot bench run fix --experiment 'it'\''s new'`",
+        ],
+    );
+    // The same samples solved another task than the one that the file has now.
+    fixture.scenario("fix", json!({"input": "another task"}));
+    let problem = refused(&fixture, &compare);
+    assert_contains(&problem, &["earlier version of the task"]);
+    let problem = refused(&fixture, &["compare", "fix"]);
+    assert_contains(&problem, &["stale", "solved another task"]);
+}
+
+#[test]
+fn the_scenario_file_defines_the_task_but_not_the_history() {
+    let fixture = Fixture::new();
+    let missing = text(&fixture.bench_run(&["absent"]).stderr);
+    for command in ["history", "compare"] {
+        assert_eq!(refused(&fixture, &[command, "absent"]), missing);
+    }
+    let (empty, _) = shown(&fixture, &["history", "fix"]);
+    assert_contains(&empty, &["0 samples", "`zeroshot bench run fix`"]);
+    let empty = document(&fixture, &["history", "fix"]);
+    assert_eq!(empty["samples"], json!([]));
+
+    let record = fixture.sampled(&[]).sample;
+    copied(&fixture, &record, (1, days_ago(1)));
+    // Only a run needs its graph.
+    fs::rename(
+        fixture.repository.join("graph.json"),
+        fixture.path("moved.json"),
+    )
+    .assert_value();
+    shown(&fixture, &["compare", "fix"]);
+    let file = fixture.repository.join(".zeroshot/benchmarks/fix.json");
+    fs::write(&file, "{").assert_value();
+    let problem = refused(&fixture, &["compare", "fix"]);
+    assert_contains(&problem, &["scenario fix", "correct the file"]);
+    fs::remove_file(&file).assert_value();
+    let history = document(&fixture, &["history", "fix"]);
+    assert_eq!(history["samples"].as_array().map(Vec::len), Some(2));
+}

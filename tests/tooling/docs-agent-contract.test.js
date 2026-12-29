@@ -314,6 +314,34 @@ it('documented run flags exist in the generated CLI reference', () => {
   assert.deepEqual(unknown, [], 'documented flags the CLI does not accept');
 });
 
+// Code blocks wrap, which suits commands but breaks the columns of wide tables. A desktop page fits
+// about 78 characters.
+function wrappedTables(file) {
+  const wrapped = [];
+  let fence = null;
+  read(file)
+    .split('\n')
+    .forEach((line, index) => {
+      const marker = line.match(/^\s*(?:```|~~~)(.*)$/);
+      if (marker) {
+        fence = fence === null ? marker[1] : null;
+      } else if (fence !== null && !fence.includes('.docs-wide') && line.length > 78) {
+        const gaps = line.trim().match(/\S {2,}(?=\S)/g) ?? [];
+        if (gaps.length >= 3) wrapped.push(`${file}:${index + 1}`);
+      }
+    });
+  return wrapped;
+}
+
+it('wide tables in code blocks scroll instead of wrapping', () => {
+  const files = documentationFiles().filter((file) => !GENERATED.has(file));
+  assert.deepEqual(files.flatMap(wrappedTables), [], 'use the fence ```{ .text .docs-wide }');
+  const rule = read('docs/stylesheets/extra.css').match(/\.docs-wide pre > code \{([^}]*)\}/);
+  assert.ok(rule, 'extra.css styles .docs-wide');
+  assert.match(rule[1], /white-space: pre;/);
+  assert.match(rule[1], /overflow-x: auto;/);
+});
+
 it('the llms.txt quick start matches the first-run guide', () => {
   const llms = read(LLMS);
   const echoed = (file) => {

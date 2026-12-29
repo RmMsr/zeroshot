@@ -1,5 +1,5 @@
 //! The stored record of one grading, and the comparison of two grader configurations.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use openengine_cluster_protocol::{RunId, ScriptCommand, Sha256Digest, TokenUsage, UnixTimestampMillis};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -9,6 +9,7 @@ use super::super::NativeV2CliError;
 use super::conditions::{Conditions, TARGET};
 use super::digest::sorted_digest;
 use super::host::Host;
+use super::parts::parts;
 use super::sample::Cost;
 
 /// Everything about the grader is in here and never in the measurements of the sample.
@@ -138,7 +139,7 @@ impl GradingConditions {
     /// What differs in `used`, sorted by part. A value that Zeroshot does not know counts as
     /// different, also when it is unknown on both sides.
     pub(super) fn differences(&self, used: &Self) -> Result<Vec<Difference>, NativeV2CliError> {
-        let (mut recorded, mut used) = (self.parts()?, used.parts()?);
+        let (mut recorded, mut used) = (parts(self)?, parts(used)?);
         let names: BTreeSet<String> = recorded.keys().chain(used.keys()).cloned().collect();
         let mut differences = Vec::new();
         for part in names {
@@ -155,35 +156,6 @@ impl GradingConditions {
             }
         }
         Ok(differences)
-    }
-
-    /// Every single value under the path of its fields. The graph and the plan are known by their
-    /// digests.
-    fn parts(&self) -> Result<BTreeMap<String, Value>, NativeV2CliError> {
-        let mut conditions = serde_json::to_value(self)?;
-        for document in ["graph", "runtimePlan"] {
-            if let Some(value) = conditions.get_mut(document) {
-                *value = value["digest"].take();
-            }
-        }
-        let mut parts = BTreeMap::new();
-        collect_parts(String::new(), conditions, &mut parts);
-        Ok(parts)
-    }
-}
-
-fn collect_parts(name: String, value: Value, parts: &mut BTreeMap<String, Value>) {
-    let Value::Object(fields) = value else {
-        parts.insert(name, value);
-        return;
-    };
-    for (field, value) in fields {
-        let name = if name.is_empty() {
-            field
-        } else {
-            format!("{name}.{field}")
-        };
-        collect_parts(name, value, parts);
     }
 }
 

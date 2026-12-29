@@ -236,3 +236,75 @@ fn bench_grade_rejects_anything_but_sample_ids() {
         assert!(error.contains(option), "{arguments:?}: {error}");
     }
 }
+
+fn bench_history(values: &[&str]) -> Result<BenchHistoryArgs, String> {
+    match parse_native_v2_args(args(&[&["bench", "history"], values].concat())) {
+        Ok(NativeV2CliCommand::Bench(BenchCommand::History(history))) => Ok(history),
+        Ok(command) => panic!("{command:?}"),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn bench_compare(values: &[&str]) -> Result<BenchCompareArgs, String> {
+    match parse_native_v2_args(args(&[&["bench", "compare"], values].concat())) {
+        Ok(NativeV2CliCommand::Bench(BenchCommand::Compare(compare))) => Ok(compare),
+        Ok(command) => panic!("{command:?}"),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[test]
+fn bench_history_takes_a_scenario() {
+    for (arguments, json) in [(&["fix"][..], false), (&["fix", "--json"], true)] {
+        let expected = BenchHistoryArgs {
+            scenario: "fix".to_owned(),
+            json,
+        };
+        assert_eq!(bench_history(arguments).assert_value(), expected);
+    }
+    for arguments in [&[][..], &["../fix"]] {
+        let error = bench_history(arguments).assert_error();
+        assert!(error.contains("<SCENARIO>"), "{arguments:?}: {error}");
+    }
+}
+
+#[test]
+fn bench_compare_looks_back_seven_days_unless_told_otherwise() {
+    let expected = |experiment: Option<&str>, window, json| BenchCompareArgs {
+        scenario: "fix".to_owned(),
+        experiment: experiment.map(str::to_owned),
+        window,
+        json,
+    };
+    for (options, arguments) in [
+        (&[][..], expected(None, 7, false)),
+        (&["--window", "1"], expected(None, 1, false)),
+        (
+            &["--window", "18446744073709551615"],
+            expected(None, u64::MAX, false),
+        ),
+        (
+            &["--experiment", "terser prompt", "--json"],
+            expected(Some("terser prompt"), 7, true),
+        ),
+    ] {
+        let parsed = bench_compare(&[&["fix"], options].concat());
+        assert_eq!(parsed.assert_value(), arguments);
+    }
+}
+
+#[test]
+fn bench_compare_rejects_malformed_names_and_windows() {
+    for (arguments, option) in [
+        (&[][..], "<SCENARIO>"),
+        (&["a/b"], "<SCENARIO>"),
+        (&["fix", "--experiment="], "--experiment"),
+        (&["fix", "--experiment", "two\nlines"], "--experiment"),
+        (&["fix", "--window", "0"], "--window"),
+        (&["fix", "--window=-1"], "--window"),
+        (&["fix", "--window", "week"], "--window"),
+    ] {
+        let error = bench_compare(arguments).assert_error();
+        assert!(error.contains(option), "{arguments:?}: {error}");
+    }
+}

@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 
 #[path = "native_v2_cli_bench_run/breakdown.rs"]
 mod breakdown;
+#[path = "native_v2_cli_bench_run/comparing.rs"]
+mod comparing;
 #[path = "native_v2_cli_bench_run/conditions.rs"]
 mod conditions;
 #[path = "native_v2_cli_bench_run/delivery.rs"]

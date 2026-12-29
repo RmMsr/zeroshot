@@ -1,5 +1,5 @@
 ---
-description: 'Create benchmark scenarios from historic commits, run them locally, store each measured run as a sample and grade its result.'
+description: 'Create benchmark scenarios from historic commits, run them locally, store each measured run as a sample, grade its result and compare samples with the recent baseline.'
 ---
 
 # Benchmark a workflow
@@ -13,7 +13,8 @@ Scenarios are JSON files in `.zeroshot/benchmarks/` at the root of the checkout.
 them needs Git, but no account, target or network access. Running one is a normal
 [local run](../concepts/targets.md) with the connections and costs of its workflow. The result stays
 on your machine unless you ask for a [push or a pull request](#push-the-result-or-open-a-pull-request).
-A [grader](#grade-the-result) can judge the resulting change.
+A [grader](#grade-the-result) can judge the resulting change. The stored samples show how a scenario
+developed over time and [what an experiment changed](#compare-samples).
 
 ## Create a scenario from a commit
 
@@ -123,8 +124,10 @@ the run ID, so you can follow the run with `zeroshot watch RUN_ID` in another te
 | `--source-provider` | With `--allow-pr`: selects the [forge of the remote](#remote-and-login)                  |
 | `--source-base-url` | With `--source-provider`: the base URL of that forge                                     |
 
-To compare a baseline with a change to your workflow, run the scenario several times for each. One
-sample says little, because agents solve the same task differently every time.
+To measure a change to your workflow, run the scenario once without `--experiment` and once with it,
+then [compare the samples](#compare-samples). One sample on each side is already useful. Agents solve
+the same task differently every time, so more samples make the result firmer, but you never have to
+repeat a run.
 
 The warm-up is a complete run with its own token costs. It leaves no sample, branch or patch. If it
 fails, the command reports that and still performs the measured run.
@@ -352,7 +355,8 @@ This example is complete and fits scenarios whose input is `{"task": "MESSAGE"}`
 | [`review.runtime.json`](../assets/benchmark-review/review.runtime.json) | Its harness, provider and model; change them to what you use |
 
 Use the same grader for all samples that you want to compare. Agents also review differently every
-time, so grade a sample more than once if a small difference matters.
+time, so grade a sample more than once if a small difference matters. A
+[comparison](#compared-gradings) still counts that sample once.
 
 ### Grade a stored sample
 
@@ -445,7 +449,8 @@ A folder without `sample.json` is not a sample. It is left over from an interrup
 Samples from earlier versions of Zeroshot lack fields that were added later, such as `host`. For such a
 sample, a missing field means unknown; without `delivery`, nothing was delivered. If `conditions` holds
 only `delivery`, the other conditions are unknown and `fingerprint` does not cover them. Do not compare
-the fingerprints of such samples.
+the fingerprints of such samples. The commands that [compare samples](#compare-samples) show their
+conditions as unknown.
 
 `retries` counts every round of a loop after its first, over all loops of the graph and each time a
 loop is entered. A review loop that passes in its third round has 3 `loopIterations` and 2 `retries`.
@@ -713,7 +718,182 @@ git for-each-ref --format='%(refname:short)' refs/heads/zeroshot-bench/status-js
 A branch named `zeroshot-bench` or `zeroshot-bench/SCENARIO` would be in the way of the result
 branches. The command asks you to rename it before it starts anything.
 
+## Compare samples
+
+Two commands read the stored samples. They start nothing, change nothing and contact no remote:
+
+```console
+zeroshot bench history status-json
+zeroshot bench compare status-json --experiment "terse prompt"
+```
+
+| Command         | Shows                                                                         |
+| --------------- | ----------------------------------------------------------------------------- |
+| `bench history` | All samples of a scenario over time, and where conditions or the task changed |
+| `bench compare` | An experiment, or the newest baseline sample, beside the recent baseline      |
+
+| Option              | Command         | Effect                                                             |
+| ------------------- | --------------- | ------------------------------------------------------------------ |
+| `--experiment NAME` | `bench compare` | Compares the samples of this experiment. Without it, shows drift   |
+| `--window DAYS`     | `bench compare` | How many days back the baseline reaches, 7 by default              |
+| `--json`            | both            | Prints one JSON document with exact values instead of rounded text |
+
+### History
+
+`bench history` lists every sample, baseline and experiment, oldest first. It shows the start time in
+UTC, the ID, role, experiment, tags, outcome, measurements and gradings. Two kinds of change are marked
+with `~` above the first sample that has them:
+
+- **The starting conditions changed.** The [fingerprint](#equal-conditions) differs from that of the
+  closest earlier sample with known conditions. The parts that differ are listed with both values. A
+  part whose value is unknown on one side is listed apart, because it may in fact be equal. If there are
+  only such parts, the mark says that the conditions _may have_ changed.
+- **The task changed.** The scenario's `digest` differs from that of the sample before, so the two
+  solved different tasks. Do not compare their measurements.
+
+A sample whose conditions are unknown is shown as such. It is no change, and later samples are not
+measured against it. Once there are samples, the scenario file is no longer needed.
+
+### Baseline and experiments
+
+The baseline is what your main workflow did recently: all baseline samples of the last 7 days that
+solved the task which the scenario file has now. Samples of a changed scenario have another `digest` and
+are left out. Experiments never become part of the baseline, whatever their result.
+
+With `--experiment NAME`, all samples of that experiment with the same task are compared, however old
+they are. Without it, the newest baseline sample is compared with the baseline samples before it. This
+shows drift: whether something changed that you did not mean to change. That side always has one sample,
+so the [warning about few samples](#read-the-comparison) always appears.
+
+When the window holds no baseline sample, the baseline is stale. Comparing with it would mix the effect
+of the experiment with everything else that changed since then, so the command stops and names two ways
+out:
+
+- `zeroshot bench run SCENARIO` measures a new baseline sample.
+- `--window DAYS` includes older samples. It is named only when a longer window would hold enough of
+  them: one for an experiment, two for drift.
+
+Drift needs two baseline samples in the window. With only one, the command stops in the same way.
+
+### Read the comparison
+
+This is a part of the output for three baseline samples and one of an experiment:
+
+```{ .text .docs-wide }
+Scenario status-json: experiment "terse prompt"
+
+Baseline: 3 samples within 7 days
+  2026-12-24 01:53:54 UTC  01a2b16c-1dae-7c02-8e10-d83cbcd72eb1  succeeded
+  2026-12-26 01:53:54 UTC  01a2b26c-1dae-7c02-8e10-d83cbcd72eb2  succeeded
+  2026-12-28 01:53:54 UTC  01a2b36c-1dae-7c02-8e10-d83cbcd72eb3  succeeded
+
+Compared: 1 sample
+  2026-12-28 21:05:54 UTC  01a2b46c-1dae-7c02-8e10-d83cbcd72eb4  succeeded
+
+Warning: the compared side has only 1 sample; with fewer than 3, a difference can be chance
+Note: differences are the median of the compared side minus the median of the baseline
+
+Measurements
+                                      MEDIAN             RANGE               KNOWN   SINGLE VALUES
+  wallTimeMs              baseline    15m 05s            14m 30s - 18m 32s   3 of 3  15m 05s, 18m 32s, 14m 30s
+                          compared    10m 40s            10m 40s - 10m 40s   1 of 1  10m 40s
+                          difference  -4m 25s (-29.3%)
+  tokenUsage.inputTokens  baseline    330,000*           318,000 - 402,000*  3 of 3  330,000, 402,000, 318,000*
+                          compared    251,000            251,000 - 251,000   1 of 1  251,000
+                          difference  -79,000* (-23.9%)
+  * incomplete: a part of the work reported no value, so this is only the known part
+
+Starting conditions
+  different
+    PART                            BASELINE                        COMPARED
+    graph                           3b9d3b9d3b9d                    77e077e077e0
+    nodes.implement.harnessVersion  2.0.1 (1 of 3), 2.0.2 (2 of 3)  2.0.2
+  different (tags and host, not part of the fingerprint)
+    PART        BASELINE     COMPARED
+    tags.build  not present  3f9c2ab
+```
+
+The harness was updated during the baseline, so a part of the difference may come from that and not from
+the experiment.
+
+- **Medians are compared.** The difference is the median of the compared side minus the median of the
+  baseline, absolute and in percent of the baseline. It is `n/a` in percent when the baseline is 0. A
+  median is not distorted by one unusual run.
+- **Single values and range show how firm that is.** If the values of both sides overlap, the difference
+  can be chance. Fewer than three samples on a side give a warning, but the comparison is complete.
+- **`unknown` is not zero.** Unknown values are left out of range, median and difference.
+- **`*` marks incomplete values.** Token usage or cost with `complete: false` is only the known part. The
+  mark is also on every range, median and difference that uses such a value.
+- **Failed runs count.** They are results and stay in all measurements. Their time and tokens cover only
+  the work done until the failure, so a side with failed runs can look cheaper than it is.
+
+Measurements have the names of their [fields in the sample](#read-a-sample). The time, tokens and cost
+of graders are not part of them. Values of single nodes are not compared; read
+[`nodes`](#nodes) in `sample.json` for them.
+
+### Differing conditions
+
+The comparison lists every starting condition for which not all samples agree, also when the baseline
+itself is mixed. Each value has the number of samples that share it. `not present` means that the part
+does not exist there, for example a node that only the other graph has.
+
+Tags and the [host](#host) are listed too, although they are not part of the fingerprint. Tags stand for
+conditions that Zeroshot cannot detect, and another machine explains other times.
+
+Parts whose value is unknown for some samples are listed separately, because nobody can tell whether
+they are equal. Samples whose conditions are unknown as a whole are named.
+
+### Compared gradings
+
+Gradings are compared only when their `fingerprint` is equal, that is, when the same grader
+configuration judged both sides. Several graders are compared one by one.
+
+- For a **review**, the numbers of `high`, `medium` and `low` findings are compared by their medians.
+- For a **check**, the share of passed samples is compared by its mean, in percentage points.
+- Every sample counts once. If it was graded several times with one configuration, it counts with the
+  median of its findings or the share of its passed gradings. All single results are listed.
+- `not_graded` is no result. It is neither a failed check nor a review without findings.
+- Parts such as a `harnessVersion` or an `effort` that are unknown are named, because an equal
+  fingerprint cannot confirm them as equal.
+
+Configurations with results on one side only and samples without a result are named, but not compared. To
+include such a sample, repeat the recorded configuration with
+[`zeroshot bench grade SAMPLE --like OTHER-SAMPLE`](#grade-a-stored-sample).
+
+### Skipped samples
+
+A record that this version cannot read, for example one that a newer version stored, does not hide the
+others. It is skipped and named on stderr, or in `unreadable` with `--json`.
+
+All your repositories share the state folder. If two of them have a scenario with the same name, their
+samples are in the same folder. `bench compare` uses only those with the task of your scenario file.
+`bench history` lists all of them and marks each change of the task, so give scenarios different names
+to keep their histories apart.
+
+### Use the result in scripts
+
+With `--json`, both commands print one document with the same content as the text, but with exact values
+in the units of the sample and with complete digests. Unknown values are `null`. A value marked with
+[`*`](#read-the-comparison) in the text has `incomplete: true`; for single values of `bench compare`, see
+`incompleteValues`.
+
+In `bench compare`, the `values` of each measurement have the same order as the `samples` of that side.
+`warnings` holds the warnings about the two sides, and `gradings.groups[].warnings` those about a grader.
+A part of the starting conditions has a `state`: `known` with its `value`, `unknown`, or `absent` when
+the part does not exist there.
+
+In `bench history`, the `fingerprint` of a sample with unknown conditions is `null`. The parts of a
+`conditionsChange` are in `conditionsChange.differences`, or in `conditionsChange.unconfirmed` when the
+value is unknown on one side, so that they have only possibly changed.
+
+The exit code is 0 for every history and every comparison, whatever it shows. It is not 0 when there is
+nothing to compare: a stale baseline, no earlier baseline sample, an unknown experiment, or a scenario
+file that is missing or invalid. Then stdout is empty and stderr has the reason, also with `--json`.
+
 ## Exit code and interruption
+
+This section is about the commands that measure and grade; those that
+[compare samples](#use-the-result-in-scripts) have their own rules.
 
 The exit code is 0 when the complete sample is stored, everything you asked for was delivered and the
 scenario's grader, if it has one, gave a result. That includes a sample whose run or check failed, or

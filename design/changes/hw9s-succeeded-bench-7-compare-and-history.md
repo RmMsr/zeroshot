@@ -1,15 +1,22 @@
 ---
-started_at:        # ISO UTC timestamp of started work
-updated_at:        # ISO UTC timestamp of last action
-issue_url:         # Optional link to a source issue
-requested_reviews: # full, code-quality, end-to-end or none; empty takes the configured default
-merge_url:         # Optional link to the delivery's merge request / pull request
-runner_type:       # Runner type (e.g. zeroshot)
-runner_instance:   # Optional runner-internal identifier (never a plain host name)
-runner_reference:  # Unique identifier inside the runner
-runner_attempts:   # How often the change was handed to a runner
-runner_seconds:    # Sum of duration the runners worked from start to finish
-runner_stats:      # Runner and version, token usage in total and per attempt
+started_at: 2026-12-28T15:41:06Z
+updated_at: 2026-12-29T05:57:56Z
+issue_url:
+requested_reviews:
+merge_url: https://github.com/RmMsr/zeroshot/pull/7
+runner_type: zeroshot
+runner_instance:
+runner_reference: zeroshot:01a2c000-235b-7591-bf53-0388efa23509
+runner_attempts: 4
+runner_seconds: 16085
+runner_stats:
+  runner: zeroshot 17.7.0
+  tokens: {input: 990, output: 688977, cache_read: 51373081, cache_creation: 8148203}
+  attempts:
+    - {seconds: 238, tokens: {input: 19, output: 13738, cache_read: 979751, cache_creation: 206381}}
+    - {seconds: 6795, after: stopped by user, tokens: {input: 289, output: 220589, cache_read: 20824774, cache_creation: 2074143}}
+    - {seconds: 2736, tokens: {input: 450, output: 317074, cache_read: 17018700, cache_creation: 3825402}}
+    - {seconds: 6316, after: "review findings: 0 high, 2 medium", tokens: {input: 232, output: 137576, cache_read: 12549856, cache_creation: 2042277}}
 ---
 `zeroshot bench compare` and `bench history` show samples against the recent baseline (7/7)
 
