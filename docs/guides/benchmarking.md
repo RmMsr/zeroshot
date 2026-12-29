@@ -776,7 +776,7 @@ Drift needs two baseline samples in the window. With only one, the command stops
 
 This is a part of the output for three baseline samples and one of an experiment:
 
-```text
+```{ .text .docs-wide }
 Scenario status-json: experiment "terse prompt"
 
 Baseline: 3 samples within 7 days

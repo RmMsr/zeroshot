@@ -485,6 +485,14 @@ input {
   white-space: nowrap;
 }
 
+/* Wide output with aligned columns scrolls instead, because wrapped rows lose their columns. Write
+   the fence as ```{ .text .docs-wide }. */
+.md-content .md-typeset .docs-wide pre > code {
+  overflow-wrap: normal;
+  overflow-x: auto;
+  white-space: pre;
+}
+
 .md-typeset pre .md-clipboard {
   color: var(--oe-muted);
 }
