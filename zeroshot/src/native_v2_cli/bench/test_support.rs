@@ -20,6 +20,9 @@ use crate::native_v2_observability::history::breakdown::RunBreakdown;
 use crate::native_v2_portable_controller::ControllerConditions;
 use crate::v2_run_ledger::RunLedgerError;
 
+#[path = "test_support/samples.rs"]
+pub(in crate::native_v2_cli::bench) mod samples;
+
 pub(in crate::native_v2_cli::bench) const RUN: &str = "0199f33f-3b44-7d21-9000-000000000001";
 
 #[derive(Clone)]

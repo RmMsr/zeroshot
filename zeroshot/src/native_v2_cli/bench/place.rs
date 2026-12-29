@@ -37,4 +37,16 @@ impl Place {
     pub(super) fn scenario_file(&self, name: &str) -> PathBuf {
         self.root.join(SCENARIO_FOLDER).join(format!("{name}.json"))
     }
+    /// The file of a scenario that a command cannot do without.
+    pub(super) fn existing_scenario_file(&self, name: &str) -> Result<PathBuf, NativeV2CliError> {
+        let path = self.scenario_file(name);
+        if path.exists() {
+            return Ok(path);
+        }
+        Err(invalid(&format!(
+            "scenario {name} does not exist: there is no {}; `zeroshot bench list` shows the \
+             scenarios of this checkout",
+            path.display()
+        )))
+    }
 }

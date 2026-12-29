@@ -82,6 +82,20 @@ impl Host {
             memory_bytes: machine.memory_bytes,
         }
     }
+
+    /// The fields of a host about which nothing is known, for samples from before it was recorded.
+    pub(super) fn unrecorded() -> Self {
+        Self {
+            id: None,
+            operating_system: OperatingSystem {
+                name: String::new(),
+                version: None,
+            },
+            cpu_model: None,
+            cores: None,
+            memory_bytes: None,
+        }
+    }
 }
 
 /// The ID in `folder`, which the first call creates.

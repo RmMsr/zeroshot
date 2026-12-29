@@ -25,12 +25,12 @@ pub(in super::super) struct Measured {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(in super::super) struct RunTime {
-    total_ms: Option<u64>,
-    agent_ms: Option<u64>,
-    tool_ms: Option<u64>,
-    waiting_ms: Option<u64>,
+    pub(in super::super) total_ms: Option<u64>,
+    pub(in super::super) agent_ms: Option<u64>,
+    pub(in super::super) tool_ms: Option<u64>,
+    pub(in super::super) waiting_ms: Option<u64>,
     /// Time of the run in which no node was executing. The delivery comes after the run.
-    outside_nodes_ms: Option<u64>,
+    pub(in super::super) outside_nodes_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -46,9 +46,9 @@ pub(in super::super) struct NodeTime {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(in super::super) struct Cost {
-    usd: f64,
+    pub(in super::super) usd: f64,
     /// False when a part of the model work stated no cost.
-    complete: bool,
+    pub(in super::super) complete: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

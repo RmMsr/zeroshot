@@ -25,6 +25,8 @@ const HELP_PATHS: &[&[&str]] = &[
     &["bench", "list"],
     &["bench", "run"],
     &["bench", "grade"],
+    &["bench", "history"],
+    &["bench", "compare"],
     &["target"],
     &["target", "add"],
     &["target", "login"],

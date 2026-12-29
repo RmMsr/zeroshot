@@ -87,7 +87,7 @@ fn parse_base_url(value: &str) -> Result<SourceForgeBaseUrl, String> {
     SourceForgeBaseUrl::new(value).map_err(|error| error.to_string())
 }
 
-fn parse_experiment(value: &str) -> Result<String, String> {
+pub(super) fn parse_experiment(value: &str) -> Result<String, String> {
     if value.trim().is_empty() || value.chars().any(char::is_control) {
         return Err("an experiment name is not empty and has no control characters".to_owned());
     }
@@ -223,14 +223,7 @@ async fn prepare<B: NativeV2CliBackend>(
 ) -> Result<Benchmark, NativeV2CliError> {
     let name = &arguments.scenario;
     let place = Place::find().await?;
-    let path = place.scenario_file(name);
-    if !path.exists() {
-        return Err(invalid(&format!(
-            "scenario {name} does not exist: there is no {}; `zeroshot bench list` shows the \
-             scenarios of this checkout",
-            path.display()
-        )));
-    }
+    let path = place.existing_scenario_file(name)?;
     let scenario = scenario::load(&place.root, &path)
         .await
         .map_err(|error| scenario_error(name, error))?;

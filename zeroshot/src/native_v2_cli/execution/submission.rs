@@ -19,6 +19,7 @@ use super::super::{
     SchemaCommand, TemplateDelivery,
 };
 use super::{CliExecutionContext, write_json};
+use crate::native_v2_cli::bench::Answer;
 use crate::native_v2_admission::{DeliveryPolicy, NativeV2Admission};
 use crate::native_v2_candidate::{ProviderAccessPlacement, materialize_provider_access};
 
@@ -77,9 +78,15 @@ where
         return super::super::update::execute(output).await.map(Some);
     }
     if let NativeV2CliCommand::Bench(command) = command
-        && let Some(result) = super::super::bench::execute(command).await?
+        && let Some(answer) = super::super::bench::execute(command).await?
     {
-        write_json(output, &result)?;
+        match answer {
+            Answer::Json(result) => write_json(output, &result)?,
+            Answer::Text(text) => {
+                output.write_all(text.as_bytes())?;
+                output.flush()?;
+            }
+        }
         return Ok(Some(CliOutcome::Completed));
     }
     if let NativeV2CliCommand::Memory(command) = command {

@@ -40,6 +40,8 @@ section { margin-block: 2.5rem; }
 <li><a href="#zeroshot-bench-list"><code>zeroshot bench list</code></a></li>
 <li><a href="#zeroshot-bench-run"><code>zeroshot bench run</code></a></li>
 <li><a href="#zeroshot-bench-grade"><code>zeroshot bench grade</code></a></li>
+<li><a href="#zeroshot-bench-history"><code>zeroshot bench history</code></a></li>
+<li><a href="#zeroshot-bench-compare"><code>zeroshot bench compare</code></a></li>
 <li><a href="#zeroshot-bench-help"><code>zeroshot bench help</code></a></li>
 <li><a href="#zeroshot-memory"><code>zeroshot memory</code></a></li>
 <li><a href="#zeroshot-memory-init"><code>zeroshot memory init</code></a></li>
@@ -129,7 +131,7 @@ Commands:
   cleanup            Explicitly remove managed publications and discardable checkpoint lineages retained for at least 60 days. Logs, ledgers, library files and live local outputs are kept
   effect             Inspect and reconcile durable local script effects
   file               Manage files and named directory trees on the selected target. Bytes stream outside graph JSON
-  bench              Create, list and run the benchmark scenarios of this checkout, and grade their results
+  bench              Create, list and run the benchmark scenarios of this checkout, grade and compare the results
   memory             Initialize local Active Memory through the canonical skill
   acp                Serve one local Zeroshot profile as an experimental ACP agent over stdio
   ui                 Serve the local profile editor and live or recorded run history
@@ -418,18 +420,20 @@ Commands:
   remove    Remove one whole reusable path. Run publications are read-only
   help      Print this message or the help of the given subcommand(s)</code></pre></section>
 <section id="zeroshot-bench"><h3><code>zeroshot bench</code></h3>
-<pre><code>Create, list and run the benchmark scenarios of this checkout, and grade their results.
+<pre><code>Create, list and run the benchmark scenarios of this checkout, grade and compare the results.
 
-A scenario is a repeatable task: a start commit, a run input and an optional grader, stored as one JSON file in .zeroshot/benchmarks. Each measured run of a scenario is stored as a sample, and each grading of its result is added to that sample.
+A scenario is a repeatable task: a start commit, a run input and an optional grader, stored as one JSON file in .zeroshot/benchmarks. Each measured run of a scenario is stored as a sample, and each grading of its result is added to that sample. The samples of a scenario can be listed over time and compared with its recent baseline.
 
 Usage: zeroshot bench &lt;COMMAND&gt;
 
 Commands:
-  add    Create a benchmark scenario from a commit of this checkout
-  list   List the benchmark scenarios of this checkout with name, start commit and validity
-  run    Run a benchmark scenario locally, measure it and store the sample
-  grade  Grade the result of a stored benchmark sample
-  help   Print this message or the help of the given subcommand(s)
+  add      Create a benchmark scenario from a commit of this checkout
+  list     List the benchmark scenarios of this checkout with name, start commit and validity
+  run      Run a benchmark scenario locally, measure it and store the sample
+  grade    Grade the result of a stored benchmark sample
+  history  List all stored samples of a scenario over time
+  compare  Compare the samples of an experiment, or the newest baseline sample, with the recent baseline
+  help     Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help
@@ -532,17 +536,73 @@ Options:
 
   -h, --help
           Print help (see a summary with &#39;-h&#39;)</code></pre></section>
+<section id="zeroshot-bench-history"><h4><code>zeroshot bench history</code></h4>
+<pre><code>List all stored samples of a scenario over time.
+
+Shows every sample of the scenario in the Zeroshot state folder, oldest first: start time, ID, role, experiment, tags, outcome, measurements and gradings. An unknown value is shown as `unknown`, never as zero. Nothing is run, changed or created, and no remote is contacted.
+
+Marks each point where the starting conditions differ from those of the closest earlier sample whose conditions are known, with the parts that changed, and each point where the scenario itself became another task. A sample from an earlier version of Zeroshot can have unknown conditions, which is no change.
+
+Prints text, or with --json one JSON document with the exact values. The scenario file is needed only when there is no sample. A record that this version cannot read is skipped: it is named on stderr, or in `unreadable` of the JSON document.
+
+The exit code is 0, also when there is no sample yet.
+
+Usage: zeroshot bench history [OPTIONS] &lt;SCENARIO&gt;
+
+Arguments:
+  &lt;SCENARIO&gt;
+          Name of the scenario, as `bench list` shows it
+
+Options:
+      --json
+          Print one JSON document with exact values instead of text
+
+  -h, --help
+          Print help (see a summary with &#39;-h&#39;)</code></pre></section>
+<section id="zeroshot-bench-compare"><h4><code>zeroshot bench compare</code></h4>
+<pre><code>Compare the samples of an experiment, or the newest baseline sample, with the recent baseline.
+
+The baseline is all baseline samples of the last 7 days that solved the task which the scenario file has now; --window changes the days. Experiments are never part of it. With --experiment, all samples of that experiment with the same task are compared with it, however old they are. Without it, the newest baseline sample is compared with the baseline samples before it, which shows drift.
+
+Shows for each measurement the single values, the range and the median of both sides. Differences are those between the medians, absolute and relative to the baseline. Unknown values are left out and never count as zero. Fewer than three samples on a side give a warning, not an error. The comparison also names the starting conditions, tags and host values that differ or cannot be confirmed as equal, and compares gradings of the same grader configuration.
+
+When the window holds no baseline sample, the baseline is stale. The command then compares nothing and names the ways out: a new `zeroshot bench run`, or a longer window if there is an older sample. Nothing is run, changed or created, and no remote is contacted.
+
+Prints text, or with --json one JSON document with the exact values. The exit code is 0 for every comparison, whatever it shows. Any other exit code means that there was nothing to compare; then stdout is empty and stderr has the reason.
+
+Usage: zeroshot bench compare [OPTIONS] &lt;SCENARIO&gt;
+
+Arguments:
+  &lt;SCENARIO&gt;
+          Name of the scenario in .zeroshot/benchmarks, as `bench list` shows it
+
+Options:
+      --experiment &lt;NAME&gt;
+          Compare the samples of this experiment with the baseline. Without it, the newest baseline sample is compared with the baseline samples before it
+
+      --window &lt;DAYS&gt;
+          How many days back the baseline reaches
+
+          [default: 7]
+
+      --json
+          Print one JSON document with exact values instead of text
+
+  -h, --help
+          Print help (see a summary with &#39;-h&#39;)</code></pre></section>
 <section id="zeroshot-bench-help"><h4><code>zeroshot bench help</code></h4>
 <pre><code>Print this message or the help of the given subcommand(s)
 
 Usage: zeroshot bench help [COMMAND]
 
 Commands:
-  add    Create a benchmark scenario from a commit of this checkout
-  list   List the benchmark scenarios of this checkout with name, start commit and validity
-  run    Run a benchmark scenario locally, measure it and store the sample
-  grade  Grade the result of a stored benchmark sample
-  help   Print this message or the help of the given subcommand(s)</code></pre></section>
+  add      Create a benchmark scenario from a commit of this checkout
+  list     List the benchmark scenarios of this checkout with name, start commit and validity
+  run      Run a benchmark scenario locally, measure it and store the sample
+  grade    Grade the result of a stored benchmark sample
+  history  List all stored samples of a scenario over time
+  compare  Compare the samples of an experiment, or the newest baseline sample, with the recent baseline
+  help     Print this message or the help of the given subcommand(s)</code></pre></section>
 <section id="zeroshot-memory"><h3><code>zeroshot memory</code></h3>
 <pre><code>Initialize local Active Memory through the canonical skill
 
@@ -2205,7 +2265,7 @@ Commands:
   cleanup            Explicitly remove managed publications and discardable checkpoint lineages retained for at least 60 days. Logs, ledgers, library files and live local outputs are kept
   effect             Inspect and reconcile durable local script effects
   file               Manage files and named directory trees on the selected target. Bytes stream outside graph JSON
-  bench              Create, list and run the benchmark scenarios of this checkout, and grade their results
+  bench              Create, list and run the benchmark scenarios of this checkout, grade and compare the results
   memory             Initialize local Active Memory through the canonical skill
   acp                Serve one local Zeroshot profile as an experimental ACP agent over stdio
   ui                 Serve the local profile editor and live or recorded run history
