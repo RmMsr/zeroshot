@@ -201,6 +201,29 @@ class Costs:
             return self.usd if priced and self.usd > 0 else None
 
 
+class ResponseModels:
+    """Forwards the model that the provider named in each response to the agent itself, or None.
+
+    Agents that it delegates to and the background review run turns of their own. The review also
+    shares the session of the agent, so only the turn tells it apart. In the other API modes Hermes
+    fills in the model that it requested. NousResearch/hermes-agent at v0.22.5:
+    agent/turn_response_intake.py (_fire_post_api_request_hook), agent/turn_context.py
+    (_bind_turn_identity), agent/background_review.py (build_cache_parity_fork),
+    agent/codex_runtime.py (_CodexResponseAssembler.result) and agent/bedrock_adapter.py."""
+
+    STATED = ("chat_completions", "anthropic_messages")
+
+    def __init__(self, manager, emit):
+        self.emit, self.agent = emit, None
+        manager._hooks.setdefault("post_api_request", []).append(self.answered)
+
+    def answered(self, *, turn_id=None, api_mode=None, response_model=None, **_):
+        turn = getattr(self.agent, "_current_turn_id", None)
+        if turn and turn_id == turn:
+            stated = api_mode in self.STATED and isinstance(response_model, str)
+            self.emit("response_model", model=response_model if stated else None)
+
+
 class ToolCalls:
     """Forwards the start and end of the agent's own tool calls. A call that Hermes blocks
     never starts, and tools of a delegated agent run within the call that delegated to it."""
@@ -452,6 +475,7 @@ class Runtime:
         self.usage = Usage(get_plugin_manager(), self.emit)
         sibling("native_memory").install(frame.get("memoryCapability"), self.tool, frame["memoryContextBytes"])
         self.costs = Costs(get_plugin_manager(), SessionDB)
+        models = ResponseModels(get_plugin_manager(), self.emit)
         self.db = SessionDB(db_path=Path(frame["dbPath"]))
         session_id = self.db.resolve_resume_session_id(frame["sessionId"])
         from gateway.session_policy import policy_scope
@@ -478,6 +502,7 @@ class Runtime:
             from tools.approval_yolo import apply_launch_yolo
             apply_launch_yolo(self.agent.session_id)
         self.usage.agent, self.usage.initialized = self.agent, True
+        models.agent = self.agent
         self.emit("initialized", sessionId=frame["sessionId"])
 
     def tool(self, name):

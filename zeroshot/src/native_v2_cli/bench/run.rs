@@ -178,7 +178,9 @@ where
     }
     eprintln!("zeroshot: measured run");
     let run = benchmark.perform(&mut session).await?;
-    let conditions = session.conditions(&benchmark.planned, &run.run_id).await;
+    let conditions = session
+        .conditions(&benchmark.planned, &run.run_id, run.end.breakdown.as_ref())
+        .await;
     let id = uuid::Uuid::now_v7().to_string();
     let run_time_ms = u64::try_from(run.wall_time.as_millis()).unwrap_or(u64::MAX);
     let measured = Measured::new(run.end.breakdown.clone(), run_time_ms);

@@ -376,9 +376,10 @@ fn measurements_of_a_cancelled_node_are_kept_one_by_one() {
         duration_ms: 40,
         tool_ms: None,
         cost_nano_usd: Some(3),
+        models: None,
     };
     let mut metadata = TerminalMetadata::default();
-    for measurement in [Some(known), None] {
+    for measurement in [Some(known.clone()), None] {
         metadata.retain(CapsuleNodeEvent::InvocationMeasured { measurement });
     }
     let events = metadata.into_events(Err(NodeRunnerError::Cancelled));
@@ -401,11 +402,12 @@ fn a_measurement_too_many_leaves_one_lost_marker_and_keeps_the_result() {
         duration_ms: 1,
         tool_ms: Some(0),
         cost_nano_usd: None,
+        models: None,
     };
     let mut metadata = TerminalMetadata::default();
     for _ in 0..capacity + 2 {
         metadata.retain(CapsuleNodeEvent::InvocationMeasured {
-            measurement: Some(known),
+            measurement: Some(known.clone()),
         });
     }
     let events = metadata.into_events(Err(NodeRunnerError::Cancelled));

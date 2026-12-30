@@ -1,7 +1,7 @@
 use openengine_cluster_testkit::assertions::{AssertError as _, AssertValue as _};
 use serde_json::{Value, json};
 
-use super::super::test_support::samples::document;
+use super::super::test_support::samples::{document, review};
 use super::*;
 
 /// The same with a value in every field that a breakdown fills.
@@ -72,6 +72,22 @@ fn a_sample_from_an_earlier_version_has_unknown_values() {
         let sample: Sample = serde_json::from_value(old).assert_value();
         assert_eq!(serde_json::to_value(&sample).assert_value(), expected);
     }
+
+    // The third version did not record the resolved models, neither of the run nor of a review.
+    let mut grading = review('f', [0, 0, 1]);
+    grading["tokenUsage"] = Value::Null;
+    grading["conditions"]["nodes"]["worker"]["resolvedModels"] = Value::Null;
+    let mut expected = document();
+    expected["gradings"] = json!([grading]);
+    let mut old = expected.clone();
+    for place in ["/conditions", "/gradings/0/conditions"] {
+        let nodes = old.pointer_mut(&format!("{place}/nodes/worker"));
+        let node = nodes.assert_value().as_object_mut().assert_value();
+        node.remove("resolvedModels").assert_value();
+    }
+    let sample: Sample = serde_json::from_value(old).assert_value();
+    // Both fingerprints stay as they were stored.
+    assert_eq!(serde_json::to_value(&sample).assert_value(), expected);
 }
 
 #[test]
@@ -331,6 +347,7 @@ mod totals {
             },
             token_usage: None,
             cost,
+            resolved_models: None,
         })
     }
 

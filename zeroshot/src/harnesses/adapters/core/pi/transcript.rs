@@ -11,15 +11,16 @@ use crate::native_v2_capsule::{
     provider_json_lines::{ProviderJsonLine, ProviderJsonLines, parse_provider_json},
     provider_process::{
         text::ProviderText, turn::ProviderTranscript, ProviderProcessFailure,
-        ProviderProcessFailureKind, StatedCost, stated_cost,
+        ProviderProcessFailureKind, StatedCost, StatedModels, stated_cost,
     },
 };
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use serde_json::Value;
 use tokio::time::Instant;
 
-use openengine_cluster_protocol::TokenCount;
+use openengine_cluster_protocol::{ModelId, TokenCount};
 
 use crate::native_v2_contract::TokenUsageDelta;
 use crate::native_v2_runner::{LiveOutputStream, NodeRunnerError};
@@ -50,6 +51,9 @@ pub(crate) struct PiTranscript {
     usage_invalid: bool,
     /// Sum of the costs Pi states on the assistant messages and compactions that have ended.
     cost: StatedCost,
+    /// The model that Zeroshot passed. Without it a repeated request cannot be told from a report.
+    requested_model: Option<String>,
+    models: StatedModels,
     /// An assistant message has started and not ended, so its cost is not stated yet.
     message_open: bool,
     /// The same for the model calls of a compaction, whose usage is not stated earlier either.
@@ -71,12 +75,19 @@ impl PiTranscript {
             current_usage: None,
             usage_invalid: false,
             cost: StatedCost::default(),
+            requested_model: None,
+            models: StatedModels::default(),
             message_open: false,
             compaction_open: false,
             output: ProviderText::new(&redactions),
             tools: ToolActivity::default(),
             user_messages: None,
         }
+    }
+
+    pub(super) fn requesting(mut self, model: &str) -> Self {
+        self.requested_model = Some(model.to_owned());
+        self
     }
 
     pub(super) fn reporting_user_messages(
@@ -122,6 +133,10 @@ impl ProviderTranscript for PiTranscript {
         self.cost
             .total()
             .filter(|_| !self.message_open && !self.compaction_open)
+    }
+
+    fn models(&self) -> Option<BTreeSet<ModelId>> {
+        self.models.all()
     }
 
     /// True only when the provider reported a usable answer. A failed or aborted model response is
@@ -352,6 +367,7 @@ impl PiTranscript {
         self.commit_usage();
         self.cost.add(message.get("usage").and_then(message_cost));
         self.message_open = false;
+        self.record_model(message);
         match message.get("stopReason").and_then(Value::as_str) {
             // An error or aborted stop reason means the turn produced no usable answer, even
             // though Pi exits successfully and reports it only in the event stream.
@@ -370,6 +386,37 @@ impl PiTranscript {
             // earlier message's text.
             _ => self.terminal = Some(Terminal::Complete(text.unwrap_or_default())),
         }
+    }
+
+    /// Pi writes the model it asked for in `model`. Two of its APIs set `responseModel` whenever the
+    /// provider names another one, so without it these two confirm `model`. The others read no model
+    /// from the response, and there `model` tells something only when Pi resolved the requested name
+    /// to another one. See earendil-works/pi at v1.4.0 and v1.12.0: packages/ai/src/types.ts
+    /// (`AssistantMessage`), packages/ai/src/api/anthropic-messages.ts and openai-completions.ts.
+    fn record_model(&mut self, message: &Value) {
+        let text = |field| message.get(field).and_then(Value::as_str);
+        let answered = !matches!(text("stopReason"), Some("error" | "aborted"));
+        let model = text("responseModel").or_else(|| {
+            let confirmed = matches!(
+                text("api"),
+                Some("anthropic-messages" | "openai-completions")
+            );
+            text("model").filter(|model| confirmed || self.resolves_request(model))
+        });
+        if answered || text("responseModel").is_some() {
+            self.models.add(model);
+        }
+    }
+
+    /// Whether Pi chose `model` for another requested name. Pi takes `provider/model` as well, which
+    /// names the same model.
+    fn resolves_request(&self, model: &str) -> bool {
+        self.requested_model.as_deref().is_some_and(|requested| {
+            let repeated = requested
+                .strip_suffix(model)
+                .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('/'));
+            !repeated
+        })
     }
 
     fn record_delta(&self, value: &Value) -> Option<String> {

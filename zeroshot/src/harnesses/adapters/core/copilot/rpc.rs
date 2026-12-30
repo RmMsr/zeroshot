@@ -12,7 +12,7 @@ use crate::execution::process::{
     ProcessFrame, ProcessRunnerError, ProcessStdout, MAX_PROCESS_MESSAGE_BYTES,
 };
 use crate::native_v2_capsule::provider_process::{
-    ProviderProcess, ProviderExecutionFiles, provider_error_output, redaction_values,
+    ProviderProcess, ProviderExecutionFiles, StatedModels, provider_error_output, redaction_values,
     redact_provider_error, report_provider_error, safe_provider_text,
 };
 use crate::native_v2_runner::{
@@ -126,6 +126,7 @@ pub(super) struct CopilotRpc<'a> {
     pub(super) initialized: bool,
     pub(super) redactions: Vec<String>,
     pub(super) tools: ToolActivity,
+    pub(super) models: StatedModels,
     authentication: auth::CopilotAuthentication<'a>,
     provider: Option<&'a provider::LocalProvider>,
     active_memory: Option<Arc<crate::active_memory::hooks::ActiveMemoryHooks>>,
@@ -173,11 +174,20 @@ impl<'a> CopilotRpc<'a> {
             initialized: false,
             redactions,
             tools: ToolActivity::default(),
+            models: StatedModels::default(),
             authentication: native.authentication,
             provider: native.provider,
             active_memory: None,
             workspace: PathBuf::new(),
         }
+    }
+
+    /// The model of a session that uses the user's own provider and key instead of GitHub's models.
+    pub(super) fn own_provider_model(&self) -> Option<&str> {
+        let provider = self.provider?;
+        command::agent_model(self.invocation)
+            .ok()
+            .map(|model| provider.session_model(model))
     }
 
     pub(super) fn with_active_memory(

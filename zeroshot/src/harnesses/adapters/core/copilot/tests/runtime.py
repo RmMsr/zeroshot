@@ -256,7 +256,12 @@ while (message := read()) is not None:
         usage = {"inputTokens": 7, "outputTokens": 3}
         if mode == "permission":
             usage.update({"cacheReadTokens": 2, "cacheWriteTokens": 1})
-        event("assistant.usage", usage)
+        if "USAGE_EVENTS" in os.environ:
+            for call in json.loads(os.environ["USAGE_EVENTS"]):
+                send({"method": "session.event", "params": {"sessionId": session, "event": {
+                    "type": "assistant.usage", **call, "data": {**usage, **call["data"]}}}})
+        else:
+            event("assistant.usage", usage)
         if mode.startswith("memory_handoff"):
             import fcntl
             fcntl.fcntl(0, fcntl.F_SETPIPE_SZ, 4096)

@@ -22,9 +22,9 @@ use std::path::PathBuf;
 use openengine_cluster_protocol::WorkerOutcome;
 use crate::execution::process::HostedProcessPool;
 use crate::native_v2_capsule::provider_process::{
-    ClosedSessionFailure, ProviderExecution, ProviderFilesystemConfig, ProviderProcessRunners,
-    ProviderProcess, open_provider_process, require_process_cleanup, provider_failure_diagnostic,
-    redact_provider_error, report_cleanup_failure,
+    ClosedSessionFailure, HarnessReport, ProviderExecution, ProviderFilesystemConfig,
+    ProviderProcessRunners, ProviderProcess, open_provider_process, require_process_cleanup,
+    provider_failure_diagnostic, redact_provider_error, report_cleanup_failure,
 };
 use crate::native_v2_runner::{
     AgentResponseState, DriverControl, DriverInvocation, LiveOutput, LiveOutputStream,
@@ -388,9 +388,12 @@ async fn finish_rpc(
     }
     // Usage is recorded for each model call, the measurement once for the process. Copilot's `cost`
     // is a premium request multiplier and no amount of money.
-    let measurement = process
-        .clock()
-        .measure(ended, connection.tools.time(ended), None);
+    let report = HarnessReport {
+        tool_time: connection.tools.time(ended),
+        cost_nano_usd: None,
+        models: connection.models.all(),
+    };
+    let measurement = process.clock().measure(ended, report);
     control.record_invocation(Some(measurement)).await;
     let retryable_grammar_rate_limit = (connection.initialized
         || connection

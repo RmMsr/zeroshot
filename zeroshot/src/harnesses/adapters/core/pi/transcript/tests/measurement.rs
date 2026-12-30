@@ -1,4 +1,4 @@
-//! What a Pi invocation states about its cost and shows of its tool time.
+//! What a Pi invocation states about its cost and its models and shows of its tool time.
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -136,4 +136,64 @@ async fn tool_time_is_kept_when_a_message_starts_tool_ids_over() {
     push(&mut transcript, &message_start());
     let time = transcript.tool_time(Instant::now());
     assert_eq!(time, Some(Duration::from_millis(42)));
+}
+
+/// The settled message of a response, as one of Pi's APIs reports its model.
+fn answered(api: &str, model: &str, response_model: Option<&str>) -> Value {
+    let mut message = message_end(&json!(0.25));
+    message["message"]["api"] = json!(api);
+    message["message"]["model"] = json!(model);
+    if let Some(response_model) = response_model {
+        message["message"]["responseModel"] = json!(response_model);
+    }
+    message
+}
+
+fn models(requested: &str, events: &[Value]) -> Option<Vec<String>> {
+    let mut transcript = PiTranscript::new(Vec::new()).requesting(requested);
+    for event in events {
+        push(&mut transcript, event);
+    }
+    let models = transcript.models()?;
+    let names = models.iter().map(|model| model.as_str().to_owned());
+    Some(names.collect())
+}
+
+#[test]
+fn a_model_counts_only_where_the_response_was_asked_for_it() {
+    let known = |name: &str| Some(vec![name.to_owned()]);
+    let reads = ["anthropic-messages", "openai-completions"];
+    let echoes = ["openai-responses", "azure-openai-responses", "a-later-api"];
+    for api in reads {
+        let other = answered(api, "opus", Some("opus-5-6"));
+        assert_eq!(models("opus", &[other]), known("opus-5-6"), "{api}");
+        // Without `responseModel` the response named the same model.
+        let equal = answered(api, "opus-5-6", None);
+        assert_eq!(models("opus-5-6", &[equal]), known("opus-5-6"), "{api}");
+    }
+    for api in echoes {
+        let equal = answered(api, "gpt-5.6", None);
+        for requested in ["gpt-5.6", "openai/gpt-5.6"] {
+            let found = models(requested, std::slice::from_ref(&equal));
+            assert_eq!(found, None, "{api} {requested}");
+        }
+        // Pi itself resolved the requested name.
+        let resolved = models("gpt", &[equal]);
+        assert_eq!(resolved, known("gpt-5.6"), "{api}");
+    }
+}
+
+#[test]
+fn the_models_of_a_turn_are_complete_or_unknown() {
+    let first = answered("anthropic-messages", "opus", Some("opus-a"));
+    let second = answered("anthropic-messages", "opus", Some("opus-b"));
+    let both = Some(vec!["opus-a".to_owned(), "opus-b".to_owned()]);
+    let mut failed = answered("anthropic-messages", "opus", None);
+    failed["message"]["stopReason"] = json!("error");
+    // A request that failed before a response names no model, and that is no gap.
+    let events = [failed.clone(), second.clone(), first.clone()];
+    assert_eq!(models("opus", &events), both);
+    assert_eq!(models("opus", &[failed]), Some(Vec::new()));
+    let unnamed = message_end(&json!(0.25));
+    assert_eq!(models("opus", &[first, unnamed, second]), None);
 }

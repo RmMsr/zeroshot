@@ -245,6 +245,9 @@ class NativeKernelTests(unittest.TestCase):
     def test_costs_of_every_native_session_store_are_observed(self):
         self.assertIn("native store costs observed", native_case("--native-costs"))
 
+    def test_the_native_hook_names_the_model_of_an_own_response(self):
+        self.assertIn("native response models observed", native_case("--native-models"))
+
     @unittest.skipUnless(os.name == "posix", "Native remote kernels use a POSIX command transport.")
     def test_native_remote_settlement_tracks_retired_and_unregistered_candidates(self):
         scenarios = ["success", "retired-live", "dropped", "malformed", "nonzero", "unregistered"]
@@ -305,6 +308,39 @@ def native_costs_proof():
             hermes_state_registry.release(child)
             parent.close()
     print("native store costs observed")
+
+
+def native_models_proof():
+    sys.path.insert(0, os.environ["HERMES_SOURCE"])
+    from agent.turn_context import _bind_turn_identity
+    from agent.turn_response_intake import _fire_post_api_request_hook
+    from hermes_cli.plugins import get_plugin_manager
+    events = []
+    models = runtime.ResponseModels(get_plugin_manager(), lambda kind, **fields: events.append((kind, fields)))
+
+    def agent(mode):
+        return SimpleNamespace(
+            session_id="worker", platform="cli", model="requested", provider="custom",
+            base_url="https://example.invalid", api_mode=mode,
+            _api_response_payload_for_hook=lambda *_, **__: {},
+            _usage_summary_for_api_request_hook=lambda _response: {})
+
+    def respond(who, model):
+        task, turn = _bind_turn_identity(who, None, None, None, None, None)
+        _fire_post_api_request_hook(
+            who, SimpleNamespace(model=model), SimpleNamespace(content="text", tool_calls=None),
+            "stop", api_messages=[], api_call_count=1, api_duration=0.1, api_start_time=1.0,
+            api_request_id="request", effective_task_id=task, turn_id=turn)
+
+    own = models.agent = agent("chat_completions")
+    respond(own, "model-a")
+    # A delegated agent and the background review are agents of their own, here even with its session.
+    respond(agent("chat_completions"), "model-b")
+    own.api_mode = "codex_responses"
+    respond(own, "requested")
+    expected = [("response_model", {"model": "model-a"}), ("response_model", {"model": None})]
+    assert events == expected, events
+    print("native response models observed")
 
 
 def native_profile_proof():
@@ -616,6 +652,43 @@ class CostTests(unittest.TestCase):
         self.assertIsNone(costs.total())
 
 
+class ResponseModelTests(unittest.TestCase):
+    def setUp(self):
+        self.manager, self.events = SimpleNamespace(_hooks={}), []
+        models = runtime.ResponseModels(
+            self.manager, lambda kind, **fields: self.events.append((kind, fields)))
+        self.agent = models.agent = SimpleNamespace(_current_turn_id="worker:task:1")
+
+    def respond(self, model, turn="worker:task:1", mode="chat_completions"):
+        for callback in self.manager._hooks["post_api_request"]:
+            callback(session_id="worker", turn_id=turn, api_mode=mode, model="requested",
+                     response_model=model)
+
+    def models(self):
+        self.assertEqual({kind for kind, _ in self.events}, {"response_model"})
+        return [fields["model"] for _, fields in self.events]
+
+    def test_each_response_to_the_agent_itself_is_forwarded(self):
+        self.respond("model-a")
+        self.agent._current_turn_id = "worker:task:2"
+        self.respond("model-b", turn="worker:task:2", mode="anthropic_messages")
+        self.assertEqual(self.models(), ["model-a", "model-b"])
+
+    def test_a_delegated_agent_and_the_background_review_are_left_out(self):
+        # The review has the session of the agent, but a turn of its own.
+        self.respond("model-b", turn="worker:task:other")
+        self.respond("model-b", turn=None)
+        del self.agent._current_turn_id
+        self.respond("model-b", turn=None)
+        self.assertEqual(self.events, [])
+
+    def test_a_name_that_hermes_filled_in_itself_is_unknown(self):
+        for mode in ("codex_responses", "bedrock_converse", "a_later_mode", None):
+            self.respond("requested", mode=mode)
+        self.respond(None)
+        self.assertEqual(self.models(), [None] * 5)
+
+
 class ToolCallTests(unittest.TestCase):
     def setUp(self):
         self.events = []
@@ -652,6 +725,8 @@ if __name__ == "__main__":
         native_kernel_proof()
     elif sys.argv[1:] == ["--native-costs"]:
         native_costs_proof()
+    elif sys.argv[1:] == ["--native-models"]:
+        native_models_proof()
     elif len(sys.argv) == 3 and sys.argv[1] == "--native-remote-kernel":
         native_remote_kernel_proof(sys.argv[2])
     else:

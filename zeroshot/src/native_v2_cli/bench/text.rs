@@ -100,6 +100,14 @@ pub(super) fn part_value(value: &PartValue) -> String {
         PartValue::Absent => "not present".to_owned(),
         PartValue::Known(Value::String(text)) if is_digest(text) => short_digest(text),
         PartValue::Known(Value::String(text)) if !text.is_empty() => escape(text),
+        // The models of a node. A comma would look like the next sample's value.
+        PartValue::Known(Value::Array(models)) => {
+            let models = models.iter().map(|model| match model {
+                Value::String(model) => escape(model),
+                other => escape(&other.to_string()),
+            });
+            models.collect::<Vec<_>>().join(" + ")
+        }
         PartValue::Known(value) => escape(&value.to_string()),
     }
 }

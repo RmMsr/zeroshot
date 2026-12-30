@@ -8,6 +8,7 @@ use super::*;
 
 const VERSION: &str = "/conditions/nodes/worker/harnessVersion";
 const EFFORT: &str = "/conditions/nodes/worker/effort";
+const RESOLVED: &str = "/conditions/nodes/worker/resolvedModels";
 const EXPERIMENT: Option<&str> = Some("terse prompt");
 
 fn request(experiment: Option<&str>) -> Request<'_> {
@@ -454,6 +455,38 @@ mod starting_conditions {
             }])
         );
         assert_contains(&text, &["0.155.0 (2 of 3), 0.156.0 (1 of 3)  0.156.0\n"]);
+    }
+
+    #[test]
+    fn another_model_behind_the_same_name_is_a_difference() {
+        let one = sample(1, json!({RESOLVED: ["opus-a"]}));
+        let changed = experiment(2, json!({RESOLVED: ["opus-a", "opus-b"]}));
+        assert_ne!(one.sample.fingerprint, changed.sample.fingerprint);
+        let (document, text) = compared(EXPERIMENT, vec![one.clone(), changed]);
+        assert_eq!(
+            document["conditions"]["differences"],
+            json!([{
+                "part": "nodes.worker.resolvedModels",
+                "inFingerprint": true,
+                "baseline": [known(json!(["opus-a"]), 1)],
+                "compared": [known(json!(["opus-a", "opus-b"]), 1)],
+            }])
+        );
+        assert_contains(&text, &["resolvedModels  opus-a    opus-a + opus-b\n"]);
+
+        // Unknown may be the same model, and so may two samples of which neither knows it.
+        for baseline in [one, sample(1, json!({RESOLVED: null}))] {
+            let unknown = experiment(2, json!({RESOLVED: null}));
+            let (document, text) = compared(EXPERIMENT, vec![baseline, unknown]);
+            let conditions = &document["conditions"];
+            assert_eq!(conditions["differences"], json!([]));
+            let part = part(&conditions["unconfirmed"], "nodes.worker.resolvedModels");
+            assert_eq!(
+                part.assert_value()["compared"],
+                json!([state("unknown", 1)])
+            );
+            assert!(!text.contains("nothing differs"), "{text}");
+        }
     }
 
     #[test]

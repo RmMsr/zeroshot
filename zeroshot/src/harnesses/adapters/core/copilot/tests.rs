@@ -28,6 +28,7 @@ use runtime::script;
 mod framing;
 mod hosted;
 mod lanes;
+mod models;
 mod protocol;
 // The backpressure peer uses Linux's F_SETPIPE_SZ to force a small pipe.
 #[cfg(target_os = "linux")]
@@ -722,13 +723,17 @@ async fn schema_permissions_usage_and_resume_preserve_the_session() {
     let measurements: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
-            DurableNodeEvent::InvocationMeasured(measurement) => Some(measurement.assert_value()),
+            DurableNodeEvent::InvocationMeasured(measurement) => {
+                Some(measurement.as_ref().assert_value())
+            }
             _ => None,
         })
         .collect();
     // One for the process, although usage is recorded for each model call.
     assert_eq!(measurements.len(), 1);
     assert_eq!(measurements[0].cost_nano_usd, None);
+    // Its model call named no model.
+    assert_eq!(measurements[0].models, None);
     assert!(
         logs.iter()
             .any(|message| message.starts_with("Copilot tool call: contract-check"))

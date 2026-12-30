@@ -1,5 +1,5 @@
 //! The conditions under which a measured run started, for the run and for each agent node.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use openengine_cluster_protocol::{
     ActiveMemoryConfig, GraphSpec, HarnessId, ModelId, NodeName, NodeRuntimeBinding,
@@ -15,13 +15,15 @@ use super::delivery::DeliveryLevel;
 use super::digest::sorted_digest;
 use crate::native_v2_admission::resolve_runtime_size;
 use crate::native_v2_hosting::host_run_sizes;
+use crate::native_v2_observability::history::breakdown::{NodeBreakdown, RunBreakdown};
 use crate::native_v2_portable_controller::ControllerConditions;
 
 /// The only place where benchmarks run.
 pub(super) const TARGET: &str = "local";
 
 /// Nothing in here may differ between two runs under equal conditions, because all of it is part of
-/// the fingerprint. Null means unknown.
+/// the fingerprint. Null means unknown. Most of it is fixed before the run starts, but which model
+/// answers shows only while it runs, see [`NodeConditions::resolved_models`].
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Conditions {
@@ -67,13 +69,20 @@ struct NodeConditions {
     harness: HarnessId,
     harness_version: Option<String>,
     provider: ProviderId,
+    /// As the plan requests it, which can be an alias.
     model: ModelId,
+    /// The models that answered the node's own agent, as its harness reported them. Null when that
+    /// is not known for all of its executions, and in records from before this field. The requested
+    /// model never stands in for it, and it is never empty.
+    #[serde(default)]
+    resolved_models: Option<BTreeSet<ModelId>>,
     /// Null when the plan sets none: the harness then uses a default that Zeroshot does not know.
     effort: Option<ReasoningEffort>,
 }
 
 impl Conditions {
-    /// Everything that is fixed before the run starts. What only its controller knows is unknown.
+    /// Everything that is fixed before the run starts. What only its controller knows, or only its
+    /// history shows, is unknown.
     pub(super) fn planned(
         intent: &TargetRunIntent,
         delivery: DeliveryLevel,
@@ -96,6 +105,7 @@ impl Conditions {
                     harness_version: None,
                     provider: lane.provider,
                     model: model.clone(),
+                    resolved_models: None,
                     effort: *effort,
                 };
                 Some((name.clone(), node))
@@ -133,14 +143,29 @@ impl Conditions {
         self
     }
 
+    /// Adds the models that answered in the run. Without a breakdown they stay unknown.
+    pub(super) fn resolved(mut self, breakdown: Option<&RunBreakdown>) -> Self {
+        for entry in breakdown.into_iter().flat_map(|run| &run.nodes) {
+            if let NodeBreakdown::Executable(executable) = entry
+                && let Some(node) = self.nodes.get_mut(&executable.node)
+            {
+                node.resolved_models.clone_from(&executable.resolved_models);
+            }
+        }
+        self
+    }
+
     /// Whether null in the part with this path of fields means that Zeroshot does not know the
-    /// value. That holds for all that [`Self::observed`] adds, when the controller did not report it,
-    /// and for an effort that the plan leaves to the harness, see [`NodeConditions::effort`].
+    /// value. That holds for all that [`Self::observed`] and [`Self::resolved`] add, when nobody
+    /// reported it, and for an effort that the plan leaves to the harness, see
+    /// [`NodeConditions::effort`].
     pub(super) fn null_is_unknown(part: &str) -> bool {
         part == "activeMemory.lessonsDigest"
-            || part
-                .strip_prefix("nodes.")
-                .is_some_and(|node| node.ends_with(".harnessVersion") || node.ends_with(".effort"))
+            || part.strip_prefix("nodes.").is_some_and(|node| {
+                [".harnessVersion", ".resolvedModels", ".effort"]
+                    .iter()
+                    .any(|field| node.ends_with(field))
+            })
     }
 
     /// The definitions as they ran, to run them again.

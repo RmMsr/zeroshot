@@ -197,7 +197,65 @@ fn measured_samples_are_listed_and_compared() {
     assert_eq!(ids(&sides["baseline"]), [oldest.as_str(), &older]);
     assert_eq!(ids(&sides["compared"]), [newest]);
     let (plain, _) = shown(&fixture, &["compare", "fix"]);
-    assert_contains(&plain, &["drift", "nothing differs"]);
+    // Codex names no model, so whether the alias still means the same one is not known.
+    assert_contains(
+        &plain,
+        &[
+            "drift",
+            "no known difference",
+            "nodes.worker.resolvedModels",
+        ],
+    );
+}
+
+#[test]
+fn another_model_behind_an_alias_is_recorded_and_shown_as_a_difference() {
+    let fixture = Fixture::new();
+    fixture.claude(("runtime.json", "worker"), "claude-opus-5-6");
+    let one = fixture.sampled(&[]);
+    let same = fixture.sampled(&[]);
+    fixture.claude_model("claude-opus-5-7");
+    let other = fixture.sampled(&["--experiment", "later"]);
+
+    let mut resolved = Vec::new();
+    for stored in [&one, &same, &other] {
+        assert_eq!(stored.sample["outcome"]["status"], "succeeded");
+        let worker = &stored.sample["conditions"]["nodes"]["worker"];
+        assert_eq!(worker["model"], "opus");
+        resolved.push(worker["resolvedModels"].clone());
+    }
+    let [earlier, later] = [json!(["claude-opus-5-6"]), json!(["claude-opus-5-7"])];
+    assert_eq!(resolved, [earlier.clone(), earlier.clone(), later.clone()]);
+    assert_eq!(one.text("fingerprint"), same.text("fingerprint"));
+    assert_ne!(one.text("fingerprint"), other.text("fingerprint"));
+    // Nothing else in the conditions changed.
+    let mut conditions = other.sample["conditions"].clone();
+    conditions["nodes"]["worker"]["resolvedModels"] = earlier.clone();
+    assert_eq!(conditions, one.sample["conditions"]);
+
+    let history = document(&fixture, &["history", "fix"]);
+    assert_eq!(
+        history["samples"][2]["conditionsChange"],
+        json!({"since": same.text("id"), "differences": [{
+            "part": "nodes.worker.resolvedModels",
+            "earlier": {"state": "known", "value": earlier},
+            "later": {"state": "known", "value": later},
+        }], "unconfirmed": []})
+    );
+    let arguments = ["compare", "fix", "--experiment", "later"];
+    let comparison = document(&fixture, &arguments);
+    assert_eq!(
+        comparison["conditions"]["differences"],
+        json!([{
+            "part": "nodes.worker.resolvedModels",
+            "inFingerprint": true,
+            "baseline": [{"state": "known", "value": earlier, "samples": 2}],
+            "compared": [{"state": "known", "value": later, "samples": 1}],
+        }])
+    );
+    let (plain, _) = shown(&fixture, &arguments);
+    let line = "nodes.worker.resolvedModels  claude-opus-5-6  claude-opus-5-7";
+    assert_contains(&plain, &[line]);
 }
 
 #[test]

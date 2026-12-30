@@ -216,14 +216,14 @@ async fn conditions_that_the_controller_did_not_leave_are_unknown() {
     let planned = &prepared.benchmark.planned;
     let mut signal = NeverDetach;
     let session = Session::new(&backend, Interrupt::new(&mut signal, NO_SAMPLE));
-    assert_ne!(session.conditions(planned, &run).await, *planned);
+    assert_ne!(session.conditions(planned, &run, None).await, *planned);
 
     let missing = ScriptedBackend::new(&[], &[]);
     let unreadable = ScriptedBackend::new(&[], &[]).with_controller(Controller::StorageRemoved);
     for backend in [missing, unreadable] {
         let mut signal = NeverDetach;
         let session = Session::new(&backend, Interrupt::new(&mut signal, NO_SAMPLE));
-        assert_eq!(session.conditions(planned, &run).await, *planned);
+        assert_eq!(session.conditions(planned, &run, None).await, *planned);
     }
 }
 

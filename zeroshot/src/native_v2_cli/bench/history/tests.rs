@@ -5,6 +5,7 @@ use super::super::test_support::samples::{check, failed_check, id, not_graded, p
 use super::*;
 
 const VERSION: &str = "/conditions/nodes/worker/harnessVersion";
+const RESOLVED: &str = "/conditions/nodes/worker/resolvedModels";
 
 fn history(samples: Vec<StoredSample>) -> History {
     let stored = StoredSamples {
@@ -121,6 +122,39 @@ fn a_value_that_is_only_unknown_is_no_certain_change() {
         "nodes.worker.harnessVersion  unknown -> 0.155.0".to_owned(),
     ] {
         assert!(text.contains(&expected), "{expected:?} in {text}");
+    }
+}
+
+#[test]
+fn another_model_behind_the_same_name_is_a_change_and_an_unrecorded_one_may_be() {
+    // As stored before resolved models were recorded, with the fingerprint of that time.
+    let mut earlier = sample(1, json!({RESOLVED: null}));
+    earlier.sample.fingerprint = Some(serde_json::from_value(json!("f".repeat(64))).assert_value());
+    let history = history(vec![
+        earlier,
+        sample(2, json!({RESOLVED: ["opus-a"]})),
+        sample(3, json!({RESOLVED: ["opus-b"]})),
+    ]);
+    let entries = document(&history);
+    assert_eq!(entries["samples"][0]["fingerprint"], "f".repeat(64));
+    let part = |earlier: Json, later: Json| json!([{"part": "nodes.worker.resolvedModels", "earlier": earlier, "later": later}]);
+    let known = |model: &str| json!({"state": "known", "value": [model]});
+    let unknown = json!({"state": "unknown"});
+    assert_eq!(
+        entries["samples"][1]["conditionsChange"],
+        json!({"since": id(1), "differences": [], "unconfirmed": part(unknown, known("opus-a"))})
+    );
+    assert_eq!(
+        entries["samples"][2]["conditionsChange"],
+        json!({"since": id(2), "differences": part(known("opus-a"), known("opus-b")),
+            "unconfirmed": []})
+    );
+    let text = history.text();
+    for expected in [
+        "nodes.worker.resolvedModels  unknown -> opus-a\n",
+        "nodes.worker.resolvedModels  opus-a -> opus-b\n",
+    ] {
+        assert!(text.contains(expected), "{expected:?} in {text}");
     }
 }
 

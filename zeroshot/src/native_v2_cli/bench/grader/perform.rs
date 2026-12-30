@@ -277,7 +277,9 @@ impl PreparedReview {
                 run.checkout.path().display()
             );
         }
-        let conditions = session.conditions(&self.planned, &run.run_id).await;
+        let conditions = session
+            .conditions(&self.planned, &run.run_id, run.end.breakdown.as_ref())
+            .await;
         let conditions = GradingConditions::Review(Box::new(conditions));
         let result = match run.end.outcome {
             Outcome::Succeeded {} => counted(&run.end.output),

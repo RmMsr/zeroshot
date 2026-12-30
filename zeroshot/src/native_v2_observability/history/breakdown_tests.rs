@@ -221,7 +221,21 @@ fn measured(duration_ms: u64, tool_ms: Option<u64>, cost: Option<u64>) -> Invoca
         duration_ms,
         tool_ms,
         cost_nano_usd: cost,
+        models: None,
     }
+}
+
+/// An invocation whose harness named these models for the responses to the node's own agent.
+fn answered_by(names: &[&str]) -> Option<InvocationMeasurement> {
+    Some(InvocationMeasurement {
+        models: Some(models(names)),
+        ..measured(1, Some(0), Some(1))
+    })
+}
+
+fn models(names: &[&str]) -> BTreeSet<ModelId> {
+    let model = |name: &&str| ModelId::new(*name).assert_value();
+    names.iter().map(model).collect()
 }
 
 fn executable<'a>(breakdown: &'a RunBreakdown, name: &str) -> &'a ExecutableBreakdown {
@@ -468,14 +482,14 @@ async fn a_harness_that_could_not_be_started_is_no_model_work() {
     let not_started = Some(InvocationMeasurement::NOT_STARTED);
     let crash = WorkerOutcome::declared_failure(WorkerErrorCode::Crash);
     run.at(1_000).start(1, "recovered").await;
-    run.measure(1, not_started).await;
+    run.measure(1, not_started.clone()).await;
     run.at(1_010).settle(1, "recovered", crash.clone()).await;
     run.at(1_020).start_as(2, "recovered", (2, &[])).await;
     run.measure(2, Some(measured(90, Some(30), Some(7)))).await;
     run.usage(2, Some(10)).await;
     run.at(1_120).complete(2, "recovered").await;
     run.at(2_000).start(3, "refused").await;
-    run.measure(3, not_started).await;
+    run.measure(3, not_started.clone()).await;
     run.measure(3, not_started).await;
     run.at(2_050).settle(3, "refused", crash).await;
 
@@ -494,6 +508,72 @@ async fn a_harness_that_could_not_be_started_is_no_model_work() {
     assert_eq!(times(refused.time), [Some(50), Some(0), Some(0), Some(50)]);
     assert_eq!(refused.cost, CostSum::default());
     assert_eq!(refused.token_usage, None);
+}
+
+#[tokio::test]
+async fn the_models_of_a_node_are_those_of_all_its_executions() {
+    for order in [["opus-a", "opus-b"], ["opus-b", "opus-a"]] {
+        let run = Recording::new(
+            vec![step("work"), step("never"), step("script"), success_node()],
+            &[("work", agent()), ("never", agent()), ("script", script())],
+        )
+        .await;
+        for (id, model) in (1..).zip(order) {
+            run.start_as(id, "work", (id, &[])).await;
+            run.measure(id, answered_by(&[model])).await;
+            // The first process ended before its model answered, a correction needed another one.
+            run.measure(id, answered_by(&[])).await;
+            let crash = WorkerOutcome::declared_failure(WorkerErrorCode::Crash);
+            run.settle(id, "work", crash).await;
+        }
+        run.start(3, "script").await;
+        run.complete(3, "script").await;
+
+        let breakdown = run.breakdown().await;
+
+        let resolved = |name| executable(&breakdown, name).resolved_models.clone();
+        assert_eq!(resolved("work"), Some(models(&["opus-a", "opus-b"])));
+        assert_eq!(resolved("never"), None);
+        assert_eq!(resolved("script"), None);
+    }
+}
+
+#[tokio::test]
+async fn one_invocation_without_its_models_leaves_those_of_the_node_unknown() {
+    let known = || answered_by(&["opus-a"]);
+    let silent = Some(measured(5, Some(0), None));
+    let not_started = Some(InvocationMeasurement::NOT_STARTED);
+    for (case, first, second, expected) in [
+        ("lost", vec![known()], vec![None], None),
+        ("not reported", vec![known(), silent], vec![known()], None),
+        ("no measurement", vec![known()], vec![], None),
+        ("no response", vec![answered_by(&[])], vec![], None),
+        (
+            "no harness",
+            vec![not_started.clone()],
+            vec![not_started.clone(), known()],
+            Some(models(&["opus-a"])),
+        ),
+        (
+            "never a harness",
+            vec![not_started.clone()],
+            vec![not_started],
+            None,
+        ),
+    ] {
+        let run = Recording::new(vec![step("work"), success_node()], &[("work", agent())]).await;
+        for (id, measurements) in (1..).zip([first, second]) {
+            run.start_as(id, "work", (id, &[])).await;
+            for measurement in measurements {
+                run.measure(id, measurement).await;
+            }
+            let crash = WorkerOutcome::declared_failure(WorkerErrorCode::Crash);
+            run.settle(id, "work", crash).await;
+        }
+        let breakdown = run.breakdown().await;
+        let work = executable(&breakdown, "work");
+        assert_eq!(work.resolved_models, expected, "{case}");
+    }
 }
 
 /// A stop at 1,600 ms to wait and a force-stop of the waiting run at 1,700 ms.

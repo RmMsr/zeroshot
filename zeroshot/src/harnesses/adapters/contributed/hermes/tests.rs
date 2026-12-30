@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use openengine_cluster_protocol::WorkerOutcome;
+use openengine_cluster_protocol::{ModelId, WorkerOutcome};
 use openengine_cluster_testkit::assertions::AssertValue;
 use serde_json::json;
 
@@ -145,11 +145,11 @@ async fn measured(turn: &str, closed: Option<&str>) -> InvocationMeasurement {
         }
         measurements
     };
-    let (outcome, measurements) = tokio::join!(adapter.run(invocation(&[]), control), drain);
+    let (outcome, mut measurements) = tokio::join!(adapter.run(invocation(&[]), control), drain);
     assert_eq!(outcome.is_ok(), closed.is_some());
     assert_eq!(measurements.len(), 1);
     assert!(measurements[0].duration_ms > 0);
-    measurements[0]
+    measurements.remove(0)
 }
 
 #[cfg(unix)]
@@ -170,6 +170,23 @@ async fn cost_is_what_the_closed_bridge_states() {
         assert_eq!(measurement.tool_ms, Some(0));
     }
     assert_eq!(measured("pass", None).await.cost_nano_usd, None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_models_are_those_that_the_bridge_forwards() {
+    const CLOSED: Option<&str> = Some("'type':'closed','clean':True");
+    let answered = |model: &str| format!("emit({{'type':'response_model','model':{model}}})");
+    let [first, second, unnamed] = ["'model-b'", "'model-a'", "None"].map(answered);
+    let model = |name| ModelId::new(name).assert_value();
+    let both = [model("model-a"), model("model-b")].into();
+    for (turn, models) in [
+        ("pass".to_owned(), Some(BTreeSet::new())),
+        ([&*first, &second, &first].join("; "), Some(both)),
+        ([&*first, &unnamed].join("; "), None),
+    ] {
+        assert_eq!(measured(&turn, CLOSED).await.models, models, "{turn}");
+    }
 }
 
 #[cfg(unix)]

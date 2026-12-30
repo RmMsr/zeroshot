@@ -395,11 +395,13 @@ The command prints one JSON document with the `path` and ID of the `sample` and 
 }
 ```
 
-The version of Zeroshot or of a harness and the lessons of Active Memory can differ. A harness version,
-`lessonsDigest` or `effort` that is unknown on either side is listed as well, because nobody can tell
-whether it is the same. The effort is unknown when the runtime plan sets none, because the harness then
-uses its own default. Set `effort` in the grader's runtime plan if you want gradings to be confirmed as
-equal. Differences do not fail the command.
+The version of Zeroshot or of a harness, the lessons of Active Memory and the
+[resolved models](#resolved-models) can differ. A harness version, `lessonsDigest`, `resolvedModels` or
+`effort` that is unknown on either side is listed as well, because nobody can tell whether it is the
+same. The effort is unknown when the runtime plan sets none, because the harness then uses its own
+default. If you want gradings to be confirmed as equal, set `effort` in the grader's runtime plan and
+choose a harness that [reports its model](#what-each-harness-reports). Differences do not fail the
+command.
 
 Zeroshot does not know the versions of the programs that a check command uses, such as `npm` or
 `cargo`, so it neither records nor compares them. An empty `differences` says nothing about them. Pin
@@ -452,6 +454,13 @@ only `delivery`, the other conditions are unknown and `fingerprint` does not cov
 the fingerprints of such samples. The commands that [compare samples](#compare-samples) show their
 conditions as unknown.
 
+If only `resolvedModels` is missing from the nodes in `conditions`, the
+[resolved models](#resolved-models) are unknown and everything else is known. The stored `fingerprint`
+stays as it is, so it differs from that of a new sample under the same conditions. `bench history` then
+says that the conditions may have changed. Review gradings from before and after the update also have
+different fingerprints and are [not compared with each other](#compared-gradings); grade the earlier
+samples again to compare them.
+
 `retries` counts every round of a loop after its first, over all loops of the graph and each time a
 loop is entered. A review loop that passes in its third round has 3 `loopIterations` and 2 `retries`.
 When a verifier crashes and its `attempts` allow another try, that try counts in `attemptRetries` and
@@ -485,7 +494,7 @@ The reason of a failed outcome is the one that the run reports, with three addit
 ### Starting conditions
 
 A difference between two samples only means something when you know what else differed. `conditions`
-records what the measured run started with:
+records what the measured run started with, and which models then answered its agents:
 
 | Field             | Content                                                                                     |
 | ----------------- | ------------------------------------------------------------------------------------------- |
@@ -496,18 +505,47 @@ records what the measured run started with:
 | `graph`           | The complete graph with saved profiles expanded as `spec`, and its `digest`                 |
 | `runtimePlan`     | The runtime plan as `plan` in a [common form](#equal-conditions), and its `digest`          |
 | `activeMemory`    | Whether `repository` and `graph` lessons are enabled, and the `lessonsDigest` of those read |
-| `nodes`           | For each agent node its `harness`, `harnessVersion`, `provider`, `model` and `effort`       |
+| `nodes`           | `harness`, `harnessVersion`, `provider`, `model`, `resolvedModels`, `effort` per agent node |
 
 `null` always means unknown, and an unknown condition never fails the run:
 
 - `harnessVersion` is the version that the run's own check of the harness found. It is `null` when
   Zeroshot has no version check for that harness, or when the run left no record of it.
+- `resolvedModels` is `null` when it is [not known for certain](#resolved-models) which models answered.
 - `effort` is `null` when the runtime plan sets none. The harness then uses its own default, which
   Zeroshot does not know.
 - `lessonsDigest` is `null` when Active Memory was unavailable or the run left no record. A run that
   reads no lessons has the digest of an empty list instead.
 
 Script, decision and request nodes have no entry in `conditions.nodes`; the runtime plan describes them.
+
+#### Resolved models
+
+`model` is the name that the runtime plan requests. It can be an alias such as `opus`, which means
+another model after the provider's next release. `resolvedModels` lists the models that really answered,
+as the harness reported them:
+
+```json
+{
+  "harness": "claude",
+  "harnessVersion": "2.1.318",
+  "provider": "anthropic",
+  "model": "opus",
+  "resolvedModels": ["claude-opus-5-6"],
+  "effort": "high"
+}
+```
+
+The list covers all executions of the node. It has several entries when more than one model answered,
+for example because the harness switched to a fallback. It leaves out the models of subagents and of
+helper calls, such as those for a title or a summary.
+
+`resolvedModels` is `null` when the harness [does not report its model](#what-each-harness-reports), when
+one response came without a model, when a measurement was lost, for example because the run's controller
+died, and when the node was never reached or got no response. The requested model never takes its place.
+
+With a harness that does not report its model, another model behind an alias stays unnoticed. Request
+an exact model instead of an alias there, or record what you know with `--tag`.
 
 #### Equal conditions
 
@@ -643,15 +681,15 @@ refused, did no model work and leaves `complete` as it is.
 
 ### What each harness reports
 
-| Harness     | Agent and tool time | Cost |
-| ----------- | ------------------- | ---- |
-| Antigravity | yes                 | no   |
-| Claude Code | yes                 | yes  |
-| Codex       | yes                 | no   |
-| Copilot     | yes                 | no   |
-| Hermes      | yes                 | yes  |
-| OpenCode    | no                  | yes  |
-| Pi          | yes                 | yes  |
+| Harness     | Agent and tool time | Cost | Resolved model |
+| ----------- | ------------------- | ---- | -------------- |
+| Antigravity | yes                 | no   | no             |
+| Claude Code | yes                 | yes  | yes            |
+| Codex       | yes                 | no   | no             |
+| Copilot     | yes                 | no   | partly         |
+| Hermes      | yes                 | yes  | partly         |
+| OpenCode    | no                  | yes  | no             |
+| Pi          | yes                 | yes  | partly         |
 
 The total and waiting time do not depend on the harness. A value can still be missing, for example the
 cost of an agent that was stopped before it stated one. Hermes states a cost for each model call. When
@@ -659,6 +697,16 @@ one of them has none, for example because it failed or its model has no known pr
 agent is unknown instead of too low. An OpenCode agent that used a subagent has an unknown cost and
 incomplete token usage, because OpenCode reports neither the tokens nor the cost of the subagent. A Pi
 compaction without stated usage has the same effect.
+
+A harness that only repeats the requested name reports no [resolved model](#resolved-models). Three
+harnesses therefore report it only in some cases:
+
+- **Copilot** reports it with GitHub's models. With your own provider and key, it is known only when
+  Copilot passes on the model that the provider returned, or names another one than requested.
+- **Hermes** reports it when it uses the Chat Completions or the Anthropic Messages API. It is unknown
+  with other APIs, such as OpenAI Responses.
+- **Pi** reports it when it uses the Anthropic Messages or the OpenAI Completions API. With other APIs,
+  it is known only when Pi itself turned the requested name into another one.
 
 ### Gradings
 
@@ -837,6 +885,9 @@ The comparison lists every starting condition for which not all samples agree, a
 itself is mixed. Each value has the number of samples that share it. `not present` means that the part
 does not exist there, for example a node that only the other graph has.
 
+Several [resolved models](#resolved-models) of one node are joined with `+`, as in
+`claude-opus-5 + claude-opus-5-6`. They are one value; other values are separated by commas.
+
 Tags and the [host](#host) are listed too, although they are not part of the fingerprint. Tags stand for
 conditions that Zeroshot cannot detect, and another machine explains other times.
 
@@ -853,8 +904,8 @@ configuration judged both sides. Several graders are compared one by one.
 - Every sample counts once. If it was graded several times with one configuration, it counts with the
   median of its findings or the share of its passed gradings. All single results are listed.
 - `not_graded` is no result. It is neither a failed check nor a review without findings.
-- Parts such as a `harnessVersion` or an `effort` that are unknown are named, because an equal
-  fingerprint cannot confirm them as equal.
+- Parts such as a `harnessVersion`, `resolvedModels` or an `effort` that are unknown are named, because
+  an equal fingerprint cannot confirm them as equal.
 
 Configurations with results on one side only and samples without a result are named, but not compared. To
 include such a sample, repeat the recorded configuration with
