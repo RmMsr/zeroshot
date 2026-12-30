@@ -1,5 +1,5 @@
 ---
-intent-docs-version: 0.30.1
+intent-docs-version: 0.32.0
 ---
 
 # Solution Intent Record
@@ -156,6 +156,8 @@ Measurable aspects that the solution needs to contain or avoid.
     request. Samples are stored outside the repository.
   - The baseline is formed from recent baseline samples only. Experiments are
     measured the same way and never influence it.
+  - `zeroshot bench compare` writes one machine-readable JSON document by default.
+    `--as-text` explicitly selects the human-readable comparison.
   - A grader is optional and is configured apart from the benchmarked run. Its
     full configuration is recorded with the sample, so quality results are only
     compared under the same grader and a grading can be reproduced later.
