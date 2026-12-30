@@ -190,9 +190,12 @@ pub enum BenchCommand {
     /// enough samples, which is one for an experiment and two for drift. Nothing is run, changed or
     /// created, and no remote is contacted.
     ///
-    /// Prints text, or with --json one JSON document with the exact values. The exit code is 0 for every
-    /// comparison, whatever it shows. Any other exit code means that there was nothing to compare; then
-    /// stdout is empty and stderr has the reason.
+    /// Prints one JSON document with the exact values, or with --as-text the human-readable comparison
+    /// with rounded values. A record that this version cannot read is skipped: it is listed in
+    /// `unreadable` of the document, or named on stderr with --as-text.
+    ///
+    /// The exit code is 0 for every comparison, whatever it shows. Any other exit code means that there
+    /// was nothing to compare; then stdout is empty and stderr has the reason.
     Compare(BenchCompareArgs),
 }
 

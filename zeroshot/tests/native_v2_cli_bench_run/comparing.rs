@@ -73,22 +73,27 @@ fn shown(fixture: &Fixture, arguments: &[&str]) -> (String, String) {
     (text(&output.stdout), text(&output.stderr))
 }
 
+/// For arguments that make the command print JSON.
 fn document(fixture: &Fixture, arguments: &[&str]) -> Value {
-    let (stdout, stderr) = shown(fixture, &[arguments, &["--json"]].concat());
+    let (stdout, stderr) = shown(fixture, arguments);
     assert_eq!(stderr, "");
     serde_json::from_str(&stdout).assert_value()
 }
 
-/// Both formats refuse with the same message on stderr and print nothing.
+/// The command refuses in every format with the same message on stderr and prints nothing.
 fn refused(fixture: &Fixture, arguments: &[&str]) -> String {
-    let [plain, json] = [&[][..], &["--json"]].map(|format| {
+    let refusal = |format: &[&str]| {
         let output = read_only(fixture, &[arguments, format].concat());
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
         text(&output.stderr)
-    });
-    assert_eq!(plain, json);
-    plain
+    };
+    let problem = refusal(&[]);
+    assert_eq!(refusal(&["--json"]), problem);
+    if arguments[0] == "compare" {
+        assert_eq!(refusal(&["--as-text"]), problem);
+    }
+    problem
 }
 
 fn ids(samples: &Value) -> Vec<&str> {
@@ -123,7 +128,7 @@ fn measured_samples_are_listed_and_compared() {
     fs::create_dir(samples(&fixture).join("interrupted")).assert_value();
     let skipped = unreadable.to_str().assert_value();
 
-    let history = document(&fixture, &["history", "fix"]);
+    let history = document(&fixture, &["history", "fix", "--json"]);
     assert_eq!(
         ids(&history["samples"]),
         [oldest.as_str(), &older, newest, changed]
@@ -161,6 +166,8 @@ fn measured_samples_are_listed_and_compared() {
 
     let arguments = ["compare", "fix", "--experiment", "terse prompt"];
     let comparison = document(&fixture, &arguments);
+    let requested = document(&fixture, &[&arguments[..], &["--json"]].concat());
+    assert_eq!(comparison, requested);
     assert_eq!(ids(&comparison["samples"]["baseline"]), [&older, newest]);
     assert_eq!(ids(&comparison["samples"]["compared"]), [changed]);
     let wall_time = &comparison["measurements"][0];
@@ -179,7 +186,7 @@ fn measured_samples_are_listed_and_compared() {
     let passed = &comparison["gradings"]["groups"][0]["passed"];
     assert_eq!(passed["differencePercentagePoints"], -100, "{comparison}");
     assert_eq!(comparison["unreadable"][0]["path"], skipped);
-    let (plain, errors) = shown(&fixture, &arguments);
+    let (plain, errors) = shown(&fixture, &[&arguments[..], &["--as-text"]].concat());
     assert_contains(
         &plain,
         &[
@@ -196,7 +203,7 @@ fn measured_samples_are_listed_and_compared() {
     let sides = &drift["samples"];
     assert_eq!(ids(&sides["baseline"]), [oldest.as_str(), &older]);
     assert_eq!(ids(&sides["compared"]), [newest]);
-    let (plain, _) = shown(&fixture, &["compare", "fix"]);
+    let (plain, _) = shown(&fixture, &["compare", "fix", "--as-text"]);
     assert_contains(&plain, &["drift", "nothing differs"]);
 }
 
@@ -256,7 +263,7 @@ fn the_scenario_file_defines_the_task_but_not_the_history() {
     }
     let (empty, _) = shown(&fixture, &["history", "fix"]);
     assert_contains(&empty, &["0 samples", "`zeroshot bench run fix`"]);
-    let empty = document(&fixture, &["history", "fix"]);
+    let empty = document(&fixture, &["history", "fix", "--json"]);
     assert_eq!(empty["samples"], json!([]));
 
     let record = fixture.sampled(&[]).sample;
@@ -273,6 +280,6 @@ fn the_scenario_file_defines_the_task_but_not_the_history() {
     let problem = refused(&fixture, &["compare", "fix"]);
     assert_contains(&problem, &["scenario fix", "correct the file"]);
     fs::remove_file(&file).assert_value();
-    let history = document(&fixture, &["history", "fix"]);
+    let history = document(&fixture, &["history", "fix", "--json"]);
     assert_eq!(history["samples"].as_array().map(Vec::len), Some(2));
 }

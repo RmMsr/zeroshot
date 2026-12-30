@@ -47,9 +47,12 @@ pub struct BenchCompareArgs {
         value_parser = clap::value_parser!(u64).range(1..)
     )]
     pub window: u64,
-    /// Print one JSON document with exact values instead of text.
-    #[arg(long)]
+    /// Print one JSON document with exact values. This is the default.
+    #[arg(long, conflicts_with = "as_text")]
     pub json: bool,
+    /// Print the human-readable comparison with rounded values instead of JSON.
+    #[arg(long)]
+    pub as_text: bool,
 }
 
 /// Creates the future in a frame of its own, which costs every other command no native stack.
@@ -63,7 +66,7 @@ pub(super) fn execute(
         // Whether the scenario can still run does not matter here, only which task it is.
         let scenario = scenario::read(&file).map_err(|error| scenario_error(name, error))?;
         let stored = StoredSamples::read(&place.state_root, name)?;
-        if !arguments.json {
+        if arguments.as_text {
             stored.report_unreadable();
         }
         let request = Request {
@@ -74,7 +77,7 @@ pub(super) fn execute(
             now: now()?,
         };
         let comparison = Comparison::new(&request, stored)?;
-        Answer::new(arguments.json, &comparison, Comparison::text)
+        Answer::new(!arguments.as_text, &comparison, Comparison::text)
     })
 }
 
