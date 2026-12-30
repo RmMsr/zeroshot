@@ -170,7 +170,7 @@ pub(super) fn read(path: &Path) -> Result<Scenario, LoadError> {
     let document: Value = execution::read_json(FILE_KIND, path).map_err(|error| {
         rejected(
             error,
-            "correct the file, or recreate the scenario with `zeroshot bench add`",
+            "correct the file, or recreate the scenario with `zeroshot bench add-scenario`",
         )
     })?;
     // Another version may have other fields, so its version is reported before any of them.
@@ -179,7 +179,7 @@ pub(super) fn read(path: &Path) -> Result<Scenario, LoadError> {
         let found = schema.map_or_else(|| "none".to_owned(), Value::to_string);
         return Err(rejected(
             format!("unsupported scenario schema version: expected {SCHEMA:?}, found {found}"),
-            "update with `zeroshot update`, or recreate the scenario with `zeroshot bench add`",
+            "update with `zeroshot update`, or recreate the scenario with `zeroshot bench add-scenario`",
         ));
     }
     definition::read(FILE_KIND, path).map_err(|error| {
@@ -190,7 +190,7 @@ pub(super) fn read(path: &Path) -> Result<Scenario, LoadError> {
         }) {
             GRADER_HINT
         } else {
-            "correct the named field, or recreate the scenario with `zeroshot bench add`"
+            "correct the named field, or recreate the scenario with `zeroshot bench add-scenario`"
         };
         rejected(error, hint)
     })
@@ -323,11 +323,11 @@ async fn check_start_commit(root: &Path, start: &SourceRevisionId) -> Result<(),
         Some(commit) if commit == *start => Ok(()),
         Some(commit) => Err(rejected(
             format!("`startCommit` {start} is not itself a commit hash, it leads to {commit}"),
-            "store the commit hash, or recreate the scenario with `zeroshot bench add`",
+            "store the commit hash, or recreate the scenario with `zeroshot bench add-scenario`",
         )),
         None => Err(rejected(
             format!("`startCommit` {start} is not a commit in this repository"),
-            &format!("{FETCH_HINT}, or recreate the scenario with `zeroshot bench add`"),
+            &format!("{FETCH_HINT}, or recreate the scenario with `zeroshot bench add-scenario`"),
         )),
     }
 }
