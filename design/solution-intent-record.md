@@ -167,9 +167,10 @@ Measurable aspects that the solution needs to contain or avoid.
 
 In doubt, use this values to decide:
 
-- Machine-readable output is the CLI default because agents are primary users.
-  Commands that offer additional human-readable output do so through an explicit
-  `--as-...` parameter.
+- New CLI commands print machine-readable output by default, because agents are
+  primary users, and offer human-readable output only through an explicit
+  `--as-...` parameter. Existing commands keep their output unless a change
+  names them.
 - Open and local-first: the engine is MIT licensed, works without an account,
   sends no telemetry and runs on the user's own tokens.
 - Enforced process over agent judgment: routes, reviews and limits are

@@ -11,10 +11,12 @@ runner_attempts:   # How often the change was handed to a runner
 runner_seconds:    # Sum of duration the runners worked from start to finish
 runner_stats:      # Runner and version, token usage in total and per attempt
 ---
-CLI output is machine-readable by default
+Benchmark history output is JSON by default and readable on request
 
-The Zeroshot CLI has agents as primary users, so machine-readable output is the default. Commands that offer additional human-readable output do so through an explicit `--as-...` parameter, such as `--as-text`, rather than making text the default.
+`zeroshot bench history` prints text by default and needs `--json` for machine-readable output, although agents are its primary users. See the general principles of the Solution Intent Record.
 
-- Commands default to machine-readable output.
-- Commands may offer human-readable formats only through an explicit `--as-...` parameter.
-- CLI help documents the available output formats and the meaning of each `--as-...` option.
+- `zeroshot bench history SCENARIO` prints one JSON document with exact values by default.
+- `zeroshot bench history SCENARIO --as-text` prints the human-readable history.
+- `--json` remains an explicit way to request JSON. `--json` and `--as-text` are mutually exclusive.
+- The output and options of commands outside `zeroshot bench` do not change.
+- CLI help, generated CLI references and the benchmarking guide describe both output modes, and parser and end-to-end tests cover them.
