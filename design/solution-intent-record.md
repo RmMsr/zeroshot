@@ -148,16 +148,15 @@ Measurable aspects that the solution needs to contain or avoid.
     failed run is a result, not a missing sample.
   - Every sample records its starting conditions, so a difference between
     samples can be attributed: the Zeroshot version, target, graph and runtime
-    plan, and per node the harness with its version, the model and the effort.
-    Tags cover what cannot be detected.
+    plan, and per node the harness with its version, the requested model, the
+    model that really ran and the effort. A setting left to the harness is shown
+    as such, not as unknown. Tags cover what cannot be detected.
   - A benchmark run behaves like a normal run but leaves nothing behind in the
     project: Active Memory is read but not updated, the resulting change stays
     on a recognisable branch, and a pull request is opened only on explicit
     request. Samples are stored outside the repository.
   - The baseline is formed from recent baseline samples only. Experiments are
     measured the same way and never influence it.
-  - `zeroshot bench compare` writes one machine-readable JSON document by default.
-    `--as-text` explicitly selects the human-readable comparison.
   - A grader is optional and is configured apart from the benchmarked run. Its
     full configuration is recorded with the sample, so quality results are only
     compared under the same grader and a grading can be reproduced later.
@@ -168,6 +167,10 @@ Measurable aspects that the solution needs to contain or avoid.
 
 In doubt, use this values to decide:
 
+- New CLI commands print machine-readable output by default, because agents are
+  primary users, and offer human-readable output only through an explicit
+  `--as-...` parameter. Existing commands keep their output unless a change
+  names them.
 - Open and local-first: the engine is MIT licensed, works without an account,
   sends no telemetry and runs on the user's own tokens.
 - Enforced process over agent judgment: routes, reviews and limits are
