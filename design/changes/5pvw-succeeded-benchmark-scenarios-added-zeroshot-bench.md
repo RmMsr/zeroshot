@@ -3,13 +3,18 @@ started_at: 2026-12-30T13:52:47Z
 updated_at: 2026-12-30T17:34:36Z
 issue_url:
 requested_reviews:
-merge_url:
+merge_url: https://github.com/RmMsr/zeroshot/pull/8
 runner_type: zeroshot
 runner_instance:
 runner_reference: zeroshot:01a2c7ea-531e-7c40-8636-4f22347e5f60
 runner_attempts: 2
 runner_seconds: 13296
 runner_stats:
+  runner: zeroshot 17.7.0
+  tokens: {input: 231, output: 123413, cache_read: 9917377, cache_creation: 1881777, incomplete: true}
+  attempts:
+    - {seconds: 11569, tokens: unknown}
+    - {seconds: 1727, after: stopped by user, tokens: {input: 231, output: 123413, cache_read: 9917377, cache_creation: 1881777}}
 ---
 Benchmark scenarios are added with `zeroshot bench add-scenario`
 
