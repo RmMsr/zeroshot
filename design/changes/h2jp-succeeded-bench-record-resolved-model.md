@@ -3,13 +3,17 @@ started_at: 2026-12-30T21:21:26Z
 updated_at: 2026-12-30T22:48:20Z
 issue_url:
 requested_reviews:
-merge_url:
+merge_url: https://github.com/RmMsr/zeroshot/pull/10
 runner_type: zeroshot
 runner_instance:
 runner_reference: zeroshot:01a2c8d4-6043-7cd3-8d2d-b82df1acc7cb
 runner_attempts: 1
 runner_seconds: 5214
 runner_stats:
+  runner: zeroshot 17.7.0
+  tokens: {input: 8867, output: 262887, cache_read: 33643414, cache_creation: 3069978}
+  attempts:
+    - {seconds: 5214, tokens: {input: 8867, output: 262887, cache_read: 33643414, cache_creation: 3069978}}
 ---
 Benchmark samples record the model that really ran (1/2)
 
