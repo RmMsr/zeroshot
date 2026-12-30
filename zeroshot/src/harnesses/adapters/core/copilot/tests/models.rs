@@ -1,11 +1,17 @@
 //! The models that Copilot reports for the calls of the node's own agent.
 use super::*;
 
-/// The models of one invocation in which Copilot reported these model calls.
-async fn answered(mut fixture: Fixture, calls: Value) -> Option<Vec<String>> {
-    let name = "USAGE_EVENTS";
-    fixture.values.insert(name.to_owned(), calls.to_string());
-    fixture.binding = binding(fixture.values.keys().cloned());
+/// Lets the fake Copilot report these model calls.
+fn reporting(calls: Value) -> BTreeMap<String, String> {
+    BTreeMap::from([("USAGE_EVENTS".to_owned(), calls.to_string())])
+}
+
+/// The models of one invocation with GitHub's own models.
+async fn answered_by_github(calls: &[Value]) -> Option<Vec<String>> {
+    answered(Fixture::with_values("success", reporting(json!(calls))).await).await
+}
+
+async fn answered(fixture: Fixture) -> Option<Vec<String>> {
     let events = verified_events(&fixture).await;
     let mut measurements = events.iter().filter_map(|event| match event {
         DurableNodeEvent::InvocationMeasured(measurement) => Some(measurement),
@@ -37,23 +43,17 @@ fn other_work() -> Vec<Value> {
 
 #[tokio::test]
 async fn only_the_calls_of_the_main_agent_count() {
-    assert_eq!(
-        answered(Fixture::new("success").await, json!(other_work())).await,
-        known(&[])
-    );
+    assert_eq!(answered_by_github(&other_work()).await, known(&[]));
     let mut calls = other_work();
     calls.push(json!({"data": {"model": "claude-opus-5.6"}}));
     // What the provider returned is more exact than the name that Copilot used for the call.
     calls.push(json!({"data": {"model": "gpt-5.6", "responseModel": "gpt-5.6-2026-11-02"}}));
     assert_eq!(
-        answered(Fixture::new("success").await, json!(calls)).await,
+        answered_by_github(&calls).await,
         known(&["claude-opus-5.6", "gpt-5.6-2026-11-02"])
     );
     calls.push(json!({"data": {}}));
-    assert_eq!(
-        answered(Fixture::new("success").await, json!(calls)).await,
-        None
-    );
+    assert_eq!(answered_by_github(&calls).await, None);
 }
 
 #[tokio::test]
@@ -67,8 +67,10 @@ async fn a_repeated_name_on_the_users_own_provider_is_no_report() {
             known(&["auto"]),
         ),
     ] {
-        let fixture = Fixture::custom_provider().await;
-        let found = answered(fixture, json!([{"data": data}])).await;
+        let calls = reporting(json!([{"data": data}]));
+        let environment = custom_provider_environment();
+        let fixture = Fixture::with_local_provider("provider", calls, environment).await;
+        let found = answered(fixture).await;
         assert_eq!(found, expected, "{data}");
     }
 }
