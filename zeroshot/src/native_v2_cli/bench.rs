@@ -75,7 +75,7 @@ pub enum BenchCommand {
     /// of the only usable remote. If neither exists, the scenario has no repository and the output
     /// shows null. An existing scenario is never overwritten. No credentials, controller or
     /// network access are needed.
-    Add {
+    AddScenario {
         /// Commit to replay. Abbreviated hashes work; the scenario stores the full hash.
         #[arg(long, value_name = "SHA")]
         from_commit: String,
@@ -236,7 +236,7 @@ fn current_directory() -> Result<PathBuf, NativeV2CliError> {
 /// [`grade`].
 pub(super) async fn execute(command: &BenchCommand) -> Result<Option<Answer>, NativeV2CliError> {
     match command {
-        BenchCommand::Add {
+        BenchCommand::AddScenario {
             from_commit,
             name,
             input,

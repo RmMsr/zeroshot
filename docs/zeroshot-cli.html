@@ -36,7 +36,7 @@ section { margin-block: 2.5rem; }
 <li><a href="#zeroshot-file-remove"><code>zeroshot file remove</code></a></li>
 <li><a href="#zeroshot-file-help"><code>zeroshot file help</code></a></li>
 <li><a href="#zeroshot-bench"><code>zeroshot bench</code></a></li>
-<li><a href="#zeroshot-bench-add"><code>zeroshot bench add</code></a></li>
+<li><a href="#zeroshot-bench-add-scenario"><code>zeroshot bench add-scenario</code></a></li>
 <li><a href="#zeroshot-bench-list"><code>zeroshot bench list</code></a></li>
 <li><a href="#zeroshot-bench-run"><code>zeroshot bench run</code></a></li>
 <li><a href="#zeroshot-bench-grade"><code>zeroshot bench grade</code></a></li>
@@ -427,23 +427,23 @@ A scenario is a repeatable task: a start commit, a run input and an optional gra
 Usage: zeroshot bench &lt;COMMAND&gt;
 
 Commands:
-  add      Create a benchmark scenario from a commit of this checkout
-  list     List the benchmark scenarios of this checkout with name, start commit and validity
-  run      Run a benchmark scenario locally, measure it and store the sample
-  grade    Grade the result of a stored benchmark sample
-  history  List all stored samples of a scenario over time
-  compare  Compare the samples of an experiment, or the newest baseline sample, with the recent baseline
-  help     Print this message or the help of the given subcommand(s)
+  add-scenario  Create a benchmark scenario from a commit of this checkout
+  list          List the benchmark scenarios of this checkout with name, start commit and validity
+  run           Run a benchmark scenario locally, measure it and store the sample
+  grade         Grade the result of a stored benchmark sample
+  history       List all stored samples of a scenario over time
+  compare       Compare the samples of an experiment, or the newest baseline sample, with the recent baseline
+  help          Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help
           Print help (see a summary with &#39;-h&#39;)</code></pre></section>
-<section id="zeroshot-bench-add"><h4><code>zeroshot bench add</code></h4>
+<section id="zeroshot-bench-add-scenario"><h4><code>zeroshot bench add-scenario</code></h4>
 <pre><code>Create a benchmark scenario from a commit of this checkout.
 
 Writes .zeroshot/benchmarks/NAME.json below the root of the invoking Git checkout and prints its name, path, repository and commits as JSON. The scenario holds the commit as reference, its parent as start commit and the run input. For a merge commit the first parent is the start commit. The repository is the credential-free URL of the branch&#39;s upstream remote, or of the only usable remote. If neither exists, the scenario has no repository and the output shows null. An existing scenario is never overwritten. No credentials, controller or network access are needed.
 
-Usage: zeroshot bench add [OPTIONS] --from-commit &lt;SHA&gt;
+Usage: zeroshot bench add-scenario [OPTIONS] --from-commit &lt;SHA&gt;
 
 Options:
       --from-commit &lt;SHA&gt;
@@ -601,13 +601,13 @@ Options:
 Usage: zeroshot bench help [COMMAND]
 
 Commands:
-  add      Create a benchmark scenario from a commit of this checkout
-  list     List the benchmark scenarios of this checkout with name, start commit and validity
-  run      Run a benchmark scenario locally, measure it and store the sample
-  grade    Grade the result of a stored benchmark sample
-  history  List all stored samples of a scenario over time
-  compare  Compare the samples of an experiment, or the newest baseline sample, with the recent baseline
-  help     Print this message or the help of the given subcommand(s)</code></pre></section>
+  add-scenario  Create a benchmark scenario from a commit of this checkout
+  list          List the benchmark scenarios of this checkout with name, start commit and validity
+  run           Run a benchmark scenario locally, measure it and store the sample
+  grade         Grade the result of a stored benchmark sample
+  history       List all stored samples of a scenario over time
+  compare       Compare the samples of an experiment, or the newest baseline sample, with the recent baseline
+  help          Print this message or the help of the given subcommand(s)</code></pre></section>
 <section id="zeroshot-memory"><h3><code>zeroshot memory</code></h3>
 <pre><code>Initialize local Active Memory through the canonical skill
 

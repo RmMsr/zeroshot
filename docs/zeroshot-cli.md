@@ -369,27 +369,27 @@ A scenario is a repeatable task: a start commit, a run input and an optional gra
 Usage: zeroshot bench <COMMAND>
 
 Commands:
-  add      Create a benchmark scenario from a commit of this checkout
-  list     List the benchmark scenarios of this checkout with name, start commit and validity
-  run      Run a benchmark scenario locally, measure it and store the sample
-  grade    Grade the result of a stored benchmark sample
-  history  List all stored samples of a scenario over time
-  compare  Compare the samples of an experiment, or the newest baseline sample, with the recent baseline
-  help     Print this message or the help of the given subcommand(s)
+  add-scenario  Create a benchmark scenario from a commit of this checkout
+  list          List the benchmark scenarios of this checkout with name, start commit and validity
+  run           Run a benchmark scenario locally, measure it and store the sample
+  grade         Grade the result of a stored benchmark sample
+  history       List all stored samples of a scenario over time
+  compare       Compare the samples of an experiment, or the newest baseline sample, with the recent baseline
+  help          Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help
           Print help (see a summary with '-h')
 ```
 
-#### `zeroshot bench add`
+#### `zeroshot bench add-scenario`
 
 ```text
 Create a benchmark scenario from a commit of this checkout.
 
 Writes .zeroshot/benchmarks/NAME.json below the root of the invoking Git checkout and prints its name, path, repository and commits as JSON. The scenario holds the commit as reference, its parent as start commit and the run input. For a merge commit the first parent is the start commit. The repository is the credential-free URL of the branch's upstream remote, or of the only usable remote. If neither exists, the scenario has no repository and the output shows null. An existing scenario is never overwritten. No credentials, controller or network access are needed.
 
-Usage: zeroshot bench add [OPTIONS] --from-commit <SHA>
+Usage: zeroshot bench add-scenario [OPTIONS] --from-commit <SHA>
 
 Options:
       --from-commit <SHA>
@@ -571,13 +571,13 @@ Print this message or the help of the given subcommand(s)
 Usage: zeroshot bench help [COMMAND]
 
 Commands:
-  add      Create a benchmark scenario from a commit of this checkout
-  list     List the benchmark scenarios of this checkout with name, start commit and validity
-  run      Run a benchmark scenario locally, measure it and store the sample
-  grade    Grade the result of a stored benchmark sample
-  history  List all stored samples of a scenario over time
-  compare  Compare the samples of an experiment, or the newest baseline sample, with the recent baseline
-  help     Print this message or the help of the given subcommand(s)
+  add-scenario  Create a benchmark scenario from a commit of this checkout
+  list          List the benchmark scenarios of this checkout with name, start commit and validity
+  run           Run a benchmark scenario locally, measure it and store the sample
+  grade         Grade the result of a stored benchmark sample
+  history       List all stored samples of a scenario over time
+  compare       Compare the samples of an experiment, or the newest baseline sample, with the recent baseline
+  help          Print this message or the help of the given subcommand(s)
 ```
 
 ### `zeroshot memory`

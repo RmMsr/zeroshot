@@ -21,7 +21,7 @@ developed over time and [what an experiment changed](#compare-samples).
 Name the commit whose change you want to replay:
 
 ```console
-zeroshot bench add --from-commit 3f9c2ab --name status-json
+zeroshot bench add-scenario --from-commit 3f9c2ab --name status-json
 ```
 
 This writes `.zeroshot/benchmarks/status-json.json` and prints the scenario's `name`, `path`,
@@ -67,15 +67,15 @@ them with `git add -f`.
 
 The file name without `.json` is the scenario name. Unknown fields are rejected.
 
-`bench add` stores the remote of the checked-out branch's upstream as `repository`. If the branch has
-no upstream, or its remote is not usable, for example because the URL holds credentials, the only
-usable remote is stored. With none or several, the field is left out. To record a specific remote,
-configure an upstream before you run `bench add` or edit the file.
+`bench add-scenario` stores the remote of the checked-out branch's upstream as `repository`. If the
+branch has no upstream, or its remote is not usable, for example because the URL holds credentials,
+the only usable remote is stored. With none or several, the field is left out. To record a specific
+remote, configure an upstream before you run `bench add-scenario` or edit the file.
 
 ## Choose a graph, profile or runtime plan
 
-`bench add` leaves out `graph`, `profile` and `runtimePlan`. The scenario then stands for what a
-normal run uses: your default profile. Edit the file to choose something else:
+`bench add-scenario` leaves out `graph`, `profile` and `runtimePlan`. The scenario then stands for
+what a normal run uses: your default profile. Edit the file to choose something else:
 
 | Fields                      | Meaning                                    |
 | --------------------------- | ------------------------------------------ |
@@ -274,8 +274,8 @@ git ls-remote --heads "$url" 'refs/heads/zeroshot-bench/status-json/*' | cut -f 
 ## Grade the result
 
 A run can succeed and still solve the task badly. A grader judges the quality of the resulting change.
-It is either a command that passes or fails, or a review that counts findings. `bench add` writes
-none; add a `grader` to the scenario file:
+It is either a command that passes or fails, or a review that counts findings. `bench add-scenario`
+writes none; add a `grader` to the scenario file:
 
 ```json
 "grader": { "kind": "check", "command": ["sh", "-c", "npm ci && npm test"] }

@@ -58,13 +58,13 @@ impl Repository {
     }
 
     fn add(&self, arguments: &[&str]) -> Value {
-        let mut command = vec!["add", "--from-commit"];
+        let mut command = vec!["add-scenario", "--from-commit"];
         command.extend(arguments);
         succeeded(&self.bench(&command))
     }
 
     fn refused(&self, arguments: &[&str]) -> String {
-        let mut command = vec!["add", "--from-commit"];
+        let mut command = vec!["add-scenario", "--from-commit"];
         command.extend(arguments);
         failed(&self.bench(&command))
     }
@@ -322,7 +322,14 @@ fn an_inherited_git_dir_does_not_select_another_repository() {
     let output = isolated(&mut Command::new(env!("CARGO_BIN_EXE_zeroshot")))
         .current_dir(&repository.root)
         .env("GIT_DIR", foreign.root.join(".git"))
-        .args(["bench", "add", "--from-commit", "HEAD", "--name", "own"])
+        .args([
+            "bench",
+            "add-scenario",
+            "--from-commit",
+            "HEAD",
+            "--name",
+            "own",
+        ])
         .output()
         .assert_value();
 
@@ -344,7 +351,7 @@ fn a_commit_without_an_available_parent_is_refused() {
     let origin = format!("file://{}", repository.root.display());
     let target = shallow.to_str().assert_value();
     repository.git(&["clone", "--quiet", "--depth=1", &origin, target]);
-    let error = failed(&bench(&shallow, &["add", "--from-commit", "HEAD"]));
+    let error = failed(&bench(&shallow, &["add-scenario", "--from-commit", "HEAD"]));
     assert_contains(&error, &["no parent", "--unshallow"]);
     assert!(!shallow.join(".zeroshot").exists());
 }
@@ -374,7 +381,8 @@ fn a_revision_that_is_not_one_commit_is_refused_with_a_hint() {
         "^HEAD",
         "",
     ] {
-        let error = failed(&repository.bench(&["add", &format!("--from-commit={revision}")]));
+        let error =
+            failed(&repository.bench(&["add-scenario", &format!("--from-commit={revision}")]));
         assert_contains(&error, &["check the hash", "git fetch"]);
     }
     assert!(!repository.root.join(".zeroshot").exists());
@@ -431,7 +439,7 @@ fn an_input_file_is_embedded_and_replaces_an_empty_message() {
     let input = json!({"task": "Do it", "limits": {"ratio": 0.1, "tags": ["a", null]}});
     fs::write(folder.join("run.json"), input.to_string()).assert_value();
     let arguments = [
-        "add",
+        "add-scenario",
         "--from-commit",
         &change,
         "--name",
@@ -445,7 +453,13 @@ fn an_input_file_is_embedded_and_replaces_an_empty_message() {
     fs::write(folder.join("run.json"), "{").assert_value();
     let error = failed(&bench(
         &folder,
-        &["add", "--from-commit", &change, "--input", "run.json"],
+        &[
+            "add-scenario",
+            "--from-commit",
+            &change,
+            "--input",
+            "run.json",
+        ],
     ));
     assert_contains(&error, &["input file run.json is not valid JSON"]);
 }
@@ -474,7 +488,7 @@ fn subfolders_and_linked_worktrees_use_their_checkout_root() {
     fs::create_dir_all(&folder).assert_value();
     succeeded(&bench(
         &folder,
-        &["add", "--from-commit", &change, "--name", "sub"],
+        &["add-scenario", "--from-commit", &change, "--name", "sub"],
     ));
     assert!(repository.scenario_path("sub").is_file());
     assert!(!folder.join(".zeroshot").exists());
@@ -484,7 +498,7 @@ fn subfolders_and_linked_worktrees_use_their_checkout_root() {
     repository.git(&["worktree", "add", "--quiet", "--detach", target]);
     succeeded(&bench(
         &linked,
-        &["add", "--from-commit", &change, "--name", "linked"],
+        &["add-scenario", "--from-commit", &change, "--name", "linked"],
     ));
     assert!(linked.join(".zeroshot/benchmarks/linked.json").is_file());
     assert!(!repository.scenario_path("linked").exists());
@@ -540,7 +554,7 @@ fn an_unusable_upstream_remote_falls_back_and_never_reveals_credentials() {
 #[test]
 fn both_commands_need_a_checkout_and_a_working_git() {
     let folder = TemporaryDirectory::for_test("zeroshot-bench-plain");
-    for arguments in [&["list"][..], &["add", "--from-commit", "HEAD"]] {
+    for arguments in [&["list"][..], &["add-scenario", "--from-commit", "HEAD"]] {
         let error = failed(&bench(folder.as_path(), arguments));
         assert_contains(&error, &["Git checkout", "inside the checkout"]);
     }
@@ -605,7 +619,7 @@ fn list_reports_every_broken_scenario_beside_the_valid_ones() {
                 "unsupported",
                 "/v2",
                 "`zeroshot update`",
-                "`zeroshot bench add`",
+                "`zeroshot bench add-scenario`",
             ],
         ),
         (
@@ -689,7 +703,7 @@ fn an_unreadable_start_commit_is_the_problem_of_its_scenario_alone() {
 #[test]
 fn field_values_are_checked_with_a_hint() {
     let (repository, start, _) = Repository::with_change("change");
-    let recreate = "recreate the scenario with `zeroshot bench add`";
+    let recreate = "recreate the scenario with `zeroshot bench add-scenario`";
     for (fields, parts) in [
         (
             json!({"startCommit": null}),
