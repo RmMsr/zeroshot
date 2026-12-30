@@ -775,16 +775,20 @@ zeroshot bench history status-json
 zeroshot bench compare status-json --experiment "terse prompt"
 ```
 
+By default, `bench history` prints text and `bench compare` prints JSON.
+
 | Command         | Shows                                                                         |
 | --------------- | ----------------------------------------------------------------------------- |
 | `bench history` | All samples of a scenario over time, and where conditions or the task changed |
 | `bench compare` | An experiment, or the newest baseline sample, beside the recent baseline      |
 
-| Option              | Command         | Effect                                                             |
-| ------------------- | --------------- | ------------------------------------------------------------------ |
-| `--experiment NAME` | `bench compare` | Compares the samples of this experiment. Without it, shows drift   |
-| `--window DAYS`     | `bench compare` | How many days back the baseline reaches, 7 by default              |
-| `--json`            | both            | Prints one JSON document with exact values instead of rounded text |
+| Option              | Command         | Effect                                                                   |
+| ------------------- | --------------- | ------------------------------------------------------------------------ |
+| `--experiment NAME` | `bench compare` | Compares the samples of this experiment. Without it, shows drift         |
+| `--window DAYS`     | `bench compare` | How many days back the baseline reaches, 7 by default                    |
+| `--as-text`         | `bench compare` | Prints the human-readable comparison with rounded values instead of JSON |
+| `--json`            | `bench compare` | States the default explicitly. Cannot be combined with `--as-text`       |
+| `--json`            | `bench history` | Prints one JSON document with exact values instead of rounded text       |
 
 ### History
 
@@ -824,6 +828,12 @@ out:
 Drift needs two baseline samples in the window. With only one, the command stops in the same way.
 
 ### Read the comparison
+
+With `--as-text`, `bench compare` prints the comparison for reading:
+
+```console
+zeroshot bench compare status-json --experiment "terse prompt" --as-text
+```
 
 This is a part of the output for three baseline samples and one of an experiment:
 
@@ -885,7 +895,7 @@ The comparison lists every starting condition for which not all samples agree, a
 itself is mixed. Each value has the number of samples that share it. `not present` means that the part
 does not exist there, for example a node that only the other graph has.
 
-Several [resolved models](#resolved-models) of one node are joined with `+`, as in
+In text output, several [resolved models](#resolved-models) of one node are joined with `+`, as in
 `claude-opus-5 + claude-opus-5-6`. They are one value; other values are separated by commas.
 
 Tags and the [host](#host) are listed too, although they are not part of the fingerprint. Tags stand for
@@ -914,7 +924,8 @@ include such a sample, repeat the recorded configuration with
 ### Skipped samples
 
 A record that this version cannot read, for example one that a newer version stored, does not hide the
-others. It is skipped and named on stderr, or in `unreadable` with `--json`.
+others. It is skipped and listed in `unreadable` of the JSON document, or named on stderr when the command
+prints text.
 
 All your repositories share the state folder. If two of them have a scenario with the same name, their
 samples are in the same folder. `bench compare` uses only those with the task of your scenario file.
@@ -923,8 +934,9 @@ to keep their histories apart.
 
 ### Use the result in scripts
 
-With `--json`, both commands print one document with the same content as the text, but with exact values
-in the units of the sample and with complete digests. Unknown values are `null`. A value marked with
+`bench compare` prints one JSON document by default, `bench history` with `--json`. The document has the
+same content as the text, but with exact values in the units of the sample and with complete digests.
+Unknown values are `null`. A value marked with
 [`*`](#read-the-comparison) in the text has `incomplete: true`; for single values of `bench compare`, see
 `incompleteValues`.
 
@@ -939,7 +951,8 @@ value is unknown on one side, so that they have only possibly changed.
 
 The exit code is 0 for every history and every comparison, whatever it shows. It is not 0 when there is
 nothing to compare: a stale baseline, no earlier baseline sample, an unknown experiment, or a scenario
-file that is missing or invalid. Then stdout is empty and stderr has the reason, also with `--json`.
+file that is missing or invalid. Then stdout is empty and stderr has the reason, whether the command
+prints JSON or text.
 
 ## Exit code and interruption
 

@@ -280,26 +280,49 @@ fn bench_history_takes_a_scenario() {
 
 #[test]
 fn bench_compare_looks_back_seven_days_unless_told_otherwise() {
-    let expected = |experiment: Option<&str>, window, json| BenchCompareArgs {
+    let expected = |experiment: Option<&str>, window| BenchCompareArgs {
         scenario: "fix".to_owned(),
         experiment: experiment.map(str::to_owned),
         window,
-        json,
+        json: false,
+        as_text: false,
     };
     for (options, arguments) in [
-        (&[][..], expected(None, 7, false)),
-        (&["--window", "1"], expected(None, 1, false)),
+        (&[][..], expected(None, 7)),
+        (&["--window", "1"], expected(None, 1)),
         (
             &["--window", "18446744073709551615"],
-            expected(None, u64::MAX, false),
+            expected(None, u64::MAX),
         ),
         (
-            &["--experiment", "terser prompt", "--json"],
-            expected(Some("terser prompt"), 7, true),
+            &["--experiment", "terser prompt"],
+            expected(Some("terser prompt"), 7),
         ),
     ] {
-        let parsed = bench_compare(&[&["fix"], options].concat());
-        assert_eq!(parsed.assert_value(), arguments);
+        let formats = [
+            (&[][..], false, false),
+            (&["--json"], true, false),
+            (&["--as-text"], false, true),
+        ];
+        for (format, json, as_text) in formats {
+            let parsed = bench_compare(&[&["fix"], options, format].concat());
+            let arguments = BenchCompareArgs {
+                json,
+                as_text,
+                ..arguments.clone()
+            };
+            assert_eq!(parsed.assert_value(), arguments);
+        }
+    }
+}
+
+#[test]
+fn bench_compare_prints_only_one_format() {
+    for formats in [["--json", "--as-text"], ["--as-text", "--json"]] {
+        let error = bench_compare(&[&["fix"][..], &formats].concat()).assert_error();
+        for expected in ["cannot be used with", "--json", "--as-text"] {
+            assert!(error.contains(expected), "{formats:?}: {error}");
+        }
     }
 }
 
