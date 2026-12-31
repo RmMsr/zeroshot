@@ -1,24 +1,31 @@
 //! Whether the compared samples started under the same conditions.
+use std::collections::BTreeSet;
+
 use serde::Serialize;
 use serde_json::json;
 
 use crate::native_v2_cli::NativeV2CliError;
+use crate::native_v2_cli::bench::conditions::Conditions;
 use crate::native_v2_cli::bench::host::Host;
 use crate::native_v2_cli::bench::measurements::Sides;
 use crate::native_v2_cli::bench::parts::{
     self, Agreement, HOST, PartValue, PartValues, agreement, names, part_values, parts,
 };
 use crate::native_v2_cli::bench::sample::{Sample, StoredSample};
+use crate::native_v2_cli::bench::text::ListedPart;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ConditionsContrast {
     /// Parts for which not all samples agree.
     pub(super) differences: Vec<PartContrast>,
-    /// Parts that may be equal or not, because a value is unknown.
+    /// Parts that may be equal or not, because a value is unknown or left to the harness.
     pub(super) unconfirmed: Vec<PartContrast>,
     /// IDs of the samples about whose conditions nothing is known.
     pub(super) unknown_samples: Sides<Vec<String>>,
+    /// Names the efforts of all agent nodes, also of those that are equal.
+    #[serde(skip)]
+    pub(super) efforts: BTreeSet<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -31,8 +38,22 @@ pub(super) struct PartContrast {
     pub(super) values: Sides<Vec<CountedValue>>,
 }
 
+impl ListedPart for PartContrast {
+    fn part(&self) -> &str {
+        &self.part
+    }
+
+    fn same_effort(&self, other: &Self) -> bool {
+        let Sides { baseline, compared } = &self.values;
+        let mut values = baseline.iter().chain(compared);
+        values.all(|counted| counted.value != PartValue::Absent)
+            && *baseline == other.values.baseline
+            && *compared == other.values.compared
+    }
+}
+
 /// A value and how many samples of one side have it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 pub(super) struct CountedValue {
     #[serde(flatten)]
     pub(super) value: PartValue,
@@ -61,6 +82,13 @@ impl ConditionsContrast {
                     .filter(|stored| stored.sample.conditions.is_none());
                 unknown.map(|stored| stored.sample.id.clone()).collect()
             }),
+            efforts: selected
+                .baseline
+                .iter()
+                .chain(&selected.compared)
+                .filter_map(|stored| stored.sample.conditions.as_ref())
+                .flat_map(Conditions::effort_parts)
+                .collect(),
         };
         for family in &families {
             family.add_to(&mut contrast);
@@ -104,12 +132,9 @@ impl Family {
     }
 
     fn add_to(&self, contrast: &mut ConditionsContrast) {
+        let known: Vec<_> = self.known().collect();
         for part in names(self.known()) {
-            let values: Vec<_> = self
-                .known()
-                .map(|values| PartValue::of(Some(values), part))
-                .collect();
-            let list = match agreement(&values) {
+            let list = match agreement(&known, part) {
                 Agreement::Equal => continue,
                 Agreement::Differs => &mut contrast.differences,
                 Agreement::Unconfirmed => &mut contrast.unconfirmed,

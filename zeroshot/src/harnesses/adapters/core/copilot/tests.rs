@@ -770,6 +770,20 @@ async fn schema_permissions_usage_and_resume_preserve_the_session() {
     );
 }
 
+#[tokio::test]
+async fn a_later_message_of_a_subagent_is_not_the_answer() {
+    let fixture = Fixture::new("subagent_message").await;
+    // The answer is checked here.
+    let events = verified_events(&fixture).await;
+    let shown = |text: &str| {
+        events.iter().any(|event| {
+            matches!(event, DurableNodeEvent::Output { output, .. } if output.text.contains(text))
+        })
+    };
+    assert!(shown(r#""answer": 42"#), "{events:?}");
+    assert!(!shown(r#""answer": 7"#), "{events:?}");
+}
+
 #[test]
 fn hosted_adapter_discards_user_only_credentials_and_provider_controls() {
     let config = CopilotConfig {

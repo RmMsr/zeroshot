@@ -1,6 +1,4 @@
 //! The stored record of one grading, and the comparison of two grader configurations.
-use std::collections::BTreeSet;
-
 use openengine_cluster_protocol::{RunId, ScriptCommand, Sha256Digest, TokenUsage, UnixTimestampMillis};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -9,7 +7,9 @@ use super::super::NativeV2CliError;
 use super::conditions::{Conditions, TARGET};
 use super::digest::sorted_digest;
 use super::host::Host;
-use super::parts::parts;
+use super::parts::{
+    Agreement, PartValue, PartValues, agreement, condition_values, names, part_values, parts,
+};
 use super::sample::Cost;
 
 /// Everything about the grader is in here and never in the measurements of the sample.
@@ -138,26 +138,45 @@ impl GradingConditions {
         sorted_digest(self)
     }
 
-    /// What differs in `used`, sorted by part. A value that Zeroshot does not know counts as
-    /// different, also when it is unknown on both sides.
-    pub(super) fn differences(&self, used: &Self) -> Result<Vec<Difference>, NativeV2CliError> {
-        let (mut recorded, mut used) = (parts(self)?, parts(used)?);
-        let names: BTreeSet<String> = recorded.keys().chain(used.keys()).cloned().collect();
-        let mut differences = Vec::new();
-        for part in names {
-            let recorded = recorded.remove(&part).unwrap_or_default();
-            let used = used.remove(&part).unwrap_or_default();
-            let unknown =
-                Conditions::null_is_unknown(&part) && (recorded.is_null() || used.is_null());
-            if unknown || recorded != used {
-                differences.push(Difference {
-                    part,
-                    recorded,
-                    used,
-                });
-            }
+    /// What is known about every part.
+    pub(super) fn values(&self) -> Result<PartValues, NativeV2CliError> {
+        match self {
+            Self::Check(check) => Ok(part_values(parts(check)?)),
+            Self::Review(review) => condition_values(review),
         }
-        Ok(differences)
+    }
+
+    /// What differs in `used`, sorted by part. A value that Zeroshot does not know counts as
+    /// different, also when it is unknown on both sides. So does an effort that is left to the harness,
+    /// unless the rest of the node confirms it.
+    pub(super) fn differences(&self, used: &Self) -> Result<Vec<Difference>, NativeV2CliError> {
+        let (recorded, used) = (self.values()?, used.values()?);
+        let both = [&recorded, &used];
+        let differing = names(both)
+            .into_iter()
+            .filter(|part| agreement(&both, part) != Agreement::Equal);
+        differing
+            .map(|part| {
+                Ok(Difference {
+                    part: part.to_owned(),
+                    recorded: written(recorded.get(part))?,
+                    used: written(used.get(part))?,
+                })
+            })
+            .collect()
+    }
+}
+
+/// The plain value, or null when it is unknown. An effort that is not set is neither.
+fn written(value: Option<&PartValue>) -> Result<Value, NativeV2CliError> {
+    match value {
+        None | Some(PartValue::Unknown | PartValue::NotReached | PartValue::Absent) => {
+            Ok(Value::Null)
+        }
+        Some(PartValue::Known(value)) => Ok(value.clone()),
+        Some(unset @ (PartValue::HarnessDefault | PartValue::ReasoningNotEnabled)) => {
+            Ok(serde_json::to_value(unset)?)
+        }
     }
 }
 

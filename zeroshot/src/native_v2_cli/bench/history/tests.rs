@@ -2,9 +2,12 @@ use openengine_cluster_testkit::assertions::AssertValue as _;
 use serde_json::{Value as Json, json};
 
 use super::super::test_support::samples::{
-    check, executed, failed_check, id, not_graded, passed, review, sample,
+    check, executed, failed_check, id, node, not_graded, passed, review, sample,
 };
 use super::*;
+
+#[path = "tests/efforts.rs"]
+mod efforts;
 
 const VERSION: &str = "/conditions/nodes/worker/harnessVersion";
 const RESOLVED: &str = "/conditions/nodes/worker/resolvedModels";
@@ -81,10 +84,10 @@ fn an_unknown_value_and_a_missing_node_are_told_apart() {
         let parts = change[list].as_array().assert_value();
         parts.iter().find(|changed| changed["part"] == part)
     };
-    // It is unknown on both sides, so nobody can tell.
-    for list in ["differences", "unconfirmed"] {
-        assert_eq!(find(list, "nodes.worker.effort"), None, "{list}");
-    }
+    // Nobody knows whether the unknown version has the same default.
+    let default = json!({"state": "harness_default"});
+    let effort = find("unconfirmed", "nodes.worker.effort").assert_value();
+    assert_eq!([&effort["earlier"], &effort["later"]], [&default, &default]);
     let version = find("unconfirmed", "nodes.worker.harnessVersion").assert_value();
     assert_eq!(version["later"], json!({"state": "unknown"}));
     assert_eq!(find("differences", "nodes.worker.harnessVersion"), None);
@@ -118,7 +121,10 @@ fn a_value_that_is_only_unknown_is_no_certain_change() {
     assert_eq!(text.matches("may have changed since").count(), 1, "{text}");
     assert!(!text.contains("conditions changed since"), "{text}");
     for expected in [
-        format!("may have changed since {}: a value is unknown\n", id(1)),
+        format!(
+            "may have changed since {}: a value is unknown or left to the harness\n",
+            id(1)
+        ),
         "nodes.worker.harnessVersion  0.155.0 -> unknown\n".to_owned(),
     ] {
         assert!(text.contains(&expected), "{expected:?} in {text}");
@@ -369,7 +375,7 @@ fn certain_and_possible_changes_are_listed_apart() {
     let positions = [
         &format!("~ The starting conditions changed since {}\n", id(1)),
         "    nodes.worker.model  ",
-        "  these may be equal or not, because a value is unknown\n",
+        "  these may be equal or not, because a value is unknown or left to the harness\n",
         "    nodes.worker.harnessVersion  0.155.0 -> unknown\n",
     ]
     .map(|expected| text.find(expected));

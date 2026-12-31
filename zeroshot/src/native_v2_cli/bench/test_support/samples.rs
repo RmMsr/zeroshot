@@ -100,6 +100,19 @@ pub(in crate::native_v2_cli::bench) fn sample(number: u64, changes: Value) -> St
     }
 }
 
+/// The conditions of an agent node whose plan sets no effort, while everything else is known. `changes`
+/// names other values by their field.
+pub(in crate::native_v2_cli::bench) fn node(changes: Value) -> Value {
+    let mut node = json!({
+        "harness": "codex", "harnessVersion": "0.155.0", "provider": "openai",
+        "model": "gpt-5.6", "resolvedModels": ["gpt-5.6-sol"], "effort": null,
+    });
+    for (field, value) in changes.as_object().assert_value() {
+        node[field] = value.clone();
+    }
+    node
+}
+
 /// The breakdown of a run whose only node, the worker, had this many executions.
 pub(in crate::native_v2_cli::bench) fn executed(executions: u64) -> Value {
     json!([{
@@ -136,7 +149,7 @@ pub(in crate::native_v2_cli::bench) fn not_graded() -> Value {
     json!({"status": "not_graded", "reason": "interrupted"})
 }
 
-/// The same for a review, whose reviewer has an unknown effort.
+/// The same for a review, whose plan sets no effort for the reviewer.
 pub(in crate::native_v2_cli::bench) fn review(configuration: char, counts: [u64; 3]) -> Value {
     let [high, medium, low] = counts;
     let mut grading = check(
