@@ -564,8 +564,11 @@ fn steer_hermes_native_carrier_handles_maximum_text() {
 }
 
 #[test]
-fn hermes_bridge_reports_complete_costs_and_ended_tool_calls() {
-    assert_native_tests("native_runtime_test.py", &["CostTests", "ToolCallTests"]);
+fn hermes_bridge_reports_complete_costs_own_models_and_ended_tool_calls() {
+    assert_native_tests(
+        "native_runtime_test.py",
+        &["CostTests", "ResponseModelTests", "ToolCallTests"],
+    );
 }
 
 #[test]

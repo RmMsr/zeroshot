@@ -8,7 +8,7 @@ use crate::execution::process::{
 };
 use crate::harnesses::adapters::core::tool_activity::ToolActivity;
 use crate::native_v2_capsule::provider_process::{
-    ProcessExchange, ProcessInputFailure, ProviderExecutionFiles, ProviderProcess,
+    HarnessReport, ProcessExchange, ProcessInputFailure, ProviderExecutionFiles, ProviderProcess,
     open_provider_process, process_failure_evidence, send_process_input,
     provider_failure_diagnostic, report_cleanup_failure, require_process_cleanup,
     text::ProviderText,
@@ -115,10 +115,14 @@ pub(super) async fn exchange_turn(
         }) => (output, completion, Some(input_error)),
     };
     let ended = Instant::now();
-    // Codex states no cost.
-    let measurement = process
-        .clock()
-        .measure(ended, collected.tools.time(ended), None);
+    // Codex states no cost and no model. `thread.started` has only the thread ID, and a reroute shows
+    // only as the text of an error item. The model in the session file is the requested one.
+    // https://github.com/openai/codex/blob/rust-v0.155.0/codex-rs/exec/src/exec_events.rs
+    let report = HarnessReport {
+        tool_time: collected.tools.time(ended),
+        ..HarnessReport::default()
+    };
+    let measurement = process.clock().measure(ended, report);
     let usage = collected.usage;
     let output = retain_delivery_evidence(collected.output, collected.delivery_error);
     if let Some(diagnostic) =

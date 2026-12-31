@@ -117,7 +117,7 @@ pub(super) async fn accounting(
             RunEvent::InvocationMeasured {
                 execution,
                 measurement,
-            } if of_node(execution) => measurements.push(*measurement),
+            } if of_node(execution) => measurements.push(measurement.clone()),
             RunEvent::TokenUsageObserved { execution, .. } if of_node(execution) => usages += 1,
             _ => {}
         }
@@ -270,6 +270,7 @@ async fn an_execution_that_never_started_keeps_the_accounting_of_its_retry_compl
             duration_ms: 0,
             tool_ms: Some(0),
             cost_nano_usd: Some(7),
+            models: None,
         };
         let usage =
             serde_json::from_value(json!({"inputTokens": 7, "outputTokens": 5})).assert_value();

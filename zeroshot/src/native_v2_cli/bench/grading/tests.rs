@@ -19,7 +19,7 @@ fn review() -> Value {
         "activeMemory": {"repository": true, "graph": false, "lessonsDigest": "c".repeat(64)},
         "nodes": {"review": {
             "harness": "codex", "harnessVersion": "0.155.0", "provider": "openai",
-            "model": "gpt-6.1-sol", "effort": "low",
+            "model": "gpt-6.1-sol", "resolvedModels": ["gpt-6.1-sol-1"], "effort": "low",
         }},
     })
 }
@@ -108,6 +108,7 @@ fn every_part_that_differs_is_named_with_both_values() {
     used["activeMemory"]["lessonsDigest"] = json!("0".repeat(64));
     used["nodes"]["review"]["harnessVersion"] = json!("0.156.0");
     used["nodes"]["review"]["effort"] = json!("high");
+    used["nodes"]["review"]["resolvedModels"] = json!(["gpt-6.1-sol-1", "gpt-6.1-sol-2"]);
     let part = |part: &str, recorded: Value, used: Value| json!({"part": part, "recorded": recorded, "used": used});
     assert_eq!(
         differences(review(), used),
@@ -123,6 +124,11 @@ fn every_part_that_differs_is_named_with_both_values() {
                 "nodes.review.harnessVersion",
                 json!("0.155.0"),
                 json!("0.156.0")
+            ),
+            part(
+                "nodes.review.resolvedModels",
+                json!(["gpt-6.1-sol-1"]),
+                json!(["gpt-6.1-sol-1", "gpt-6.1-sol-2"])
             ),
             part("runtimePlan", json!("b".repeat(64)), json!("f".repeat(64))),
             part("zeroshotVersion", json!("1.2.3"), json!("1.3.0")),
@@ -143,6 +149,10 @@ fn a_value_that_is_unknown_on_any_side_cannot_be_confirmed_as_equal() {
         (
             "/nodes/review/harnessVersion",
             "nodes.review.harnessVersion",
+        ),
+        (
+            "/nodes/review/resolvedModels",
+            "nodes.review.resolvedModels",
         ),
         // The harness then uses its own default, which may have changed.
         ("/nodes/review/effort", "nodes.review.effort"),

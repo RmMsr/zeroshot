@@ -68,21 +68,72 @@ fn one_call_without_a_cost_leaves_the_sum_unknown() {
     assert_eq!(overflow.total(), None);
 }
 
+fn models(names: &[&str]) -> BTreeSet<ModelId> {
+    let model = |name: &&str| ModelId::new(*name).assert_value();
+    names.iter().map(model).collect()
+}
+
+#[test]
+fn stated_models_are_distinct_and_known_before_the_first_response() {
+    let mut stated = StatedModels::default();
+    assert_eq!(stated.all(), Some(BTreeSet::new()));
+    for model in ["opus-b", "opus-a", "opus-b"] {
+        stated.add(Some(model));
+    }
+    assert_eq!(stated.all(), Some(models(&["opus-a", "opus-b"])));
+}
+
+#[test]
+fn one_response_without_a_usable_model_leaves_all_of_them_unknown() {
+    for unusable in [None, Some(""), Some("two\nlines")] {
+        let mut stated = StatedModels::default();
+        stated.add(Some("opus-a"));
+        stated.add(unusable);
+        stated.add(Some("opus-b"));
+        assert_eq!(stated.all(), None, "{unusable:?}");
+    }
+}
+
+#[test]
+fn more_models_than_the_limit_are_unknown_instead_of_cut() {
+    let mut stated = StatedModels::default();
+    for number in 0..MAX_STATED_MODELS {
+        stated.add(Some(&format!("model-{number}")));
+    }
+    stated.add(Some("model-0"));
+    assert_eq!(stated.all().assert_value().len(), MAX_STATED_MODELS);
+    stated.add(Some("one-more"));
+    assert_eq!(stated.all(), None);
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_invocation_lasts_from_its_clock_to_its_end() {
     let clock = InvocationClock::start();
     tokio::time::advance(Duration::from_millis(1500)).await;
     let ended = Instant::now();
-    let measured = clock.measure(ended, Some(Duration::from_millis(400)), Some(7));
+    let report = |tool_time| HarnessReport {
+        tool_time,
+        ..HarnessReport::default()
+    };
+    let models = Some(models(&["claude-opus-5-6"]));
+    let measured = clock.measure(
+        ended,
+        HarnessReport {
+            tool_time: Some(Duration::from_millis(400)),
+            cost_nano_usd: Some(7),
+            models: models.clone(),
+        },
+    );
     assert_eq!(
         measured,
         InvocationMeasurement {
             duration_ms: 1500,
             tool_ms: Some(400),
             cost_nano_usd: Some(7),
+            models,
         }
     );
-    let longer = clock.measure(ended, Some(Duration::from_secs(9)), None);
+    let longer = clock.measure(ended, report(Some(Duration::from_secs(9))));
     assert_eq!(longer.tool_ms, Some(1500));
-    assert_eq!(clock.measure(ended, None, None).tool_ms, None);
+    assert_eq!(clock.measure(ended, report(None)).tool_ms, None);
 }

@@ -19,7 +19,7 @@ pub(super) async fn receive(
     require_session(rpc, params)?;
     let data = &event["data"];
     match kind {
-        "assistant.usage" => usage(rpc, data).await,
+        "assistant.usage" => usage(rpc, event).await,
         "assistant.message" => assistant_message(rpc, data).await,
         "user.message" => {
             if let Some(content) = data["content"].as_str() {
@@ -149,7 +149,7 @@ pub(super) async fn receive_final(
     require_session(rpc, params)?;
     let data = &params["event"]["data"];
     if kind == "assistant.usage" {
-        return usage(rpc, data).await;
+        return usage(rpc, &params["event"]).await;
     }
     let identity = ToolIdentity {
         name: "unknown".into(),
@@ -167,10 +167,48 @@ fn require_session(rpc: &CopilotRpc<'_>, params: &Value) -> Result<(), NodeRunne
     Ok(())
 }
 
-async fn usage(rpc: &CopilotRpc<'_>, data: &Value) -> Result<(), NodeRunnerError> {
+async fn usage(rpc: &mut CopilotRpc<'_>, event: &Value) -> Result<(), NodeRunnerError> {
+    if is_own_call(event) {
+        let model = response_model(&event["data"], rpc.github_request());
+        rpc.models.add(model);
+    }
     rpc.control
-        .record_token_usage(Some(parse_usage(data)?))
+        .record_token_usage(Some(parse_usage(&event["data"])?))
         .await
+}
+
+/// Whether the main agent made the model call, and neither a subagent nor Copilot for itself.
+/// https://github.com/github/copilot-sdk/blob/540dc4e1ccd4aa174e7602465099a2aa93fab176/nodejs/src/generated/session-events.ts
+/// (AssistantUsageEvent and AssistantUsageData)
+///
+/// That reference says that `initiator` is absent for calls that the user started. The CLI (1.0.60 and
+/// 1.0.70) fills it for the main agent too, with `user` or `agent` from its `X-Initiator` header.
+/// Other work has values such as `sub-agent`, `sidekick` and `mcp-sampling`.
+fn is_own_call(event: &Value) -> bool {
+    const OTHER_WORK: [&str; 4] = ["subagent", "sampling", "background", "compaction"];
+    let data = &event["data"];
+    let main_agent = match &data["initiator"] {
+        Value::Null => true,
+        initiator => matches!(initiator.as_str(), Some("user" | "agent")),
+    };
+    let other_work = data["interactionType"]
+        .as_str()
+        .is_some_and(|kind| OTHER_WORK.iter().any(|work| kind.ends_with(work)));
+    event["agentId"].is_null() && data["parentToolCallId"].is_null() && main_agent && !other_work
+}
+
+/// The same reference: `responseModel` is what the provider returned, and `model` the identifier that
+/// Copilot used for the call. The CLI fills `model` from its own configuration and not from the
+/// response (1.0.60 and 1.0.70, which have no `responseModel` yet). With GitHub's models it tells
+/// something only when Copilot chose another model than the requested one, as for `auto`. With the
+/// user's own provider it can be any of the configured names, so there it never counts.
+fn response_model<'a>(data: &'a Value, github_request: Option<&str>) -> Option<&'a str> {
+    data["responseModel"].as_str().or_else(|| {
+        let requested = github_request?;
+        data["model"]
+            .as_str()
+            .filter(|model| !model.eq_ignore_ascii_case(requested))
+    })
 }
 
 fn parse_usage(data: &Value) -> Result<TokenUsageDelta, NodeRunnerError> {

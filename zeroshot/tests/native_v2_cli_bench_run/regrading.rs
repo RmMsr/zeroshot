@@ -171,7 +171,9 @@ fn a_recorded_review_is_repeated_and_its_differences_are_named() {
     let arguments = [second.text("id"), "--like", first.text("id")];
 
     let same = graded(&fixture, &arguments);
-    assert_eq!(same["differences"], json!([]));
+    // Codex does not report its model, so nobody can tell whether it is still the same one.
+    let unknown = json!({"part": "nodes.reviewer.resolvedModels", "recorded": null, "used": null});
+    assert_eq!(same["differences"], json!([unknown]));
     assert_eq!(same["grading"]["conditions"], recorded["conditions"]);
     assert_eq!(same["grading"]["fingerprint"], recorded["fingerprint"]);
     assert_eq!(same["grading"]["result"], recorded["result"]);
@@ -184,13 +186,47 @@ fn a_recorded_review_is_repeated_and_its_differences_are_named() {
             "part": "nodes.reviewer.harnessVersion",
             "recorded": "0.155.0",
             "used": "0.156.0",
-        }])
+        }, unknown])
     );
     assert_ne!(other["grading"]["fingerprint"], recorded["fingerprint"]);
     let gradings = [&same["grading"], &other["grading"]];
     assert_eq!(record(&second), with_gradings(&second, &gradings));
     assert_eq!(record(&first), first.sample);
     assert_nothing_left(&fixture);
+}
+
+#[test]
+fn another_model_behind_the_alias_of_a_reviewer_is_named() {
+    let fixture = Fixture::new();
+    reviewed(&fixture);
+    fixture.claude(("review.runtime.json", "reviewer"), "claude-opus-5-6");
+    let stored = fixture.sampled(&[]);
+    let recorded = &stored.sample["gradings"][0];
+    let reviewer = &recorded["conditions"]["nodes"]["reviewer"];
+    assert_eq!(reviewer["model"], "opus", "{}", stored.errors);
+    assert_eq!(reviewer["resolvedModels"], json!(["claude-opus-5-6"]));
+    // The review says nothing about the model of the measured run.
+    let worker = &stored.sample["conditions"]["nodes"]["worker"];
+    assert_eq!(worker["resolvedModels"], Value::Null);
+    let id = stored.text("id");
+    // The plan sets no effort, so the harness uses a default that nobody knows.
+    let effort = json!({"part": "nodes.reviewer.effort", "recorded": null, "used": null});
+
+    let same = graded(&fixture, &[id, "--like", id]);
+    assert_eq!(same["differences"], json!([effort]));
+    assert_eq!(same["grading"]["fingerprint"], recorded["fingerprint"]);
+
+    fixture.claude_model("claude-opus-5-7");
+    let other = graded(&fixture, &[id, "--like", id]);
+    assert_eq!(
+        other["differences"],
+        json!([effort, {
+            "part": "nodes.reviewer.resolvedModels",
+            "recorded": ["claude-opus-5-6"],
+            "used": ["claude-opus-5-7"],
+        }])
+    );
+    assert_ne!(other["grading"]["fingerprint"], recorded["fingerprint"]);
 }
 
 #[test]

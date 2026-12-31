@@ -36,7 +36,7 @@ pub(in crate::native_v2_cli::bench) fn document() -> Value {
             "activeMemory": {"repository": true, "graph": false, "lessonsDigest": null},
             "nodes": {"worker": {
                 "harness": "codex", "harnessVersion": null, "provider": "openai",
-                "model": "gpt-5.6", "effort": null,
+                "model": "gpt-5.6", "resolvedModels": null, "effort": null,
             }},
         },
         "fingerprint": "d".repeat(64),
@@ -80,6 +80,7 @@ pub(in crate::native_v2_cli::bench) fn sample(number: u64, changes: Value) -> St
     let node = &mut record["conditions"]["nodes"]["worker"];
     node["harnessVersion"] = json!("0.155.0");
     node["effort"] = json!("high");
+    node["resolvedModels"] = json!(["gpt-5.6-sol"]);
     record["conditions"]["activeMemory"]["lessonsDigest"] = json!("e".repeat(64));
     record["host"] = json!({
         "id": "5f0c", "operatingSystem": {"name": "Linux", "version": "44"},
@@ -97,6 +98,15 @@ pub(in crate::native_v2_cli::bench) fn sample(number: u64, changes: Value) -> St
         path: PathBuf::from("/state/benchmarks/fix").join(&sample.id),
         sample,
     }
+}
+
+/// The breakdown of a run whose only node, the worker, had this many executions.
+pub(in crate::native_v2_cli::bench) fn executed(executions: u64) -> Value {
+    json!([{
+        "kind": "step", "node": "worker", "executions": executions, "attemptRetries": 0,
+        "time": {"totalMs": null, "agentMs": null, "toolMs": null, "waitingMs": null},
+        "tokenUsage": null,
+    }])
 }
 
 /// A grading with a fingerprint that consists of `configuration`.
@@ -137,6 +147,7 @@ pub(in crate::native_v2_cli::bench) fn review(configuration: char, counts: [u64;
     grading["conditions"] = document()["conditions"].clone();
     let worker = &mut grading["conditions"]["nodes"]["worker"];
     worker["harnessVersion"] = json!("0.155.0");
+    worker["resolvedModels"] = json!(["gpt-5.6-sol"]);
     grading["conditions"]["activeMemory"]["lessonsDigest"] = json!("e".repeat(64));
     grading
 }

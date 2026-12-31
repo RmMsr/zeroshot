@@ -395,11 +395,13 @@ The command prints one JSON document with the `path` and ID of the `sample` and 
 }
 ```
 
-The version of Zeroshot or of a harness and the lessons of Active Memory can differ. A harness version,
-`lessonsDigest` or `effort` that is unknown on either side is listed as well, because nobody can tell
-whether it is the same. The effort is unknown when the runtime plan sets none, because the harness then
-uses its own default. Set `effort` in the grader's runtime plan if you want gradings to be confirmed as
-equal. Differences do not fail the command.
+The version of Zeroshot or of a harness, the lessons of Active Memory and the
+[resolved models](#resolved-models) can differ. A harness version, `lessonsDigest`, `resolvedModels` or
+`effort` that is unknown on either side is listed as well, because nobody can tell whether it is the
+same. The effort is unknown when the runtime plan sets none, because the harness then uses its own
+default. If you want gradings to be confirmed as equal, set `effort` in the grader's runtime plan and
+choose a harness that [reports its model](#what-each-harness-reports). Differences do not fail the
+command.
 
 Zeroshot does not know the versions of the programs that a check command uses, such as `npm` or
 `cargo`, so it neither records nor compares them. An empty `differences` says nothing about them. Pin
@@ -428,7 +430,7 @@ A folder without `sample.json` is not a sample. It is left over from an interrup
 | `experiment`     | Name of the experiment, only for that role                                               |
 | `tags`           | Labels given with `--tag`                                                                |
 | `conditions`     | [Starting conditions](#starting-conditions) of the run and its agent nodes               |
-| `fingerprint`    | Digest of `conditions`. Runs under equal conditions have the same one                    |
+| `fingerprint`    | Digest of `conditions`, which includes the [models that answered](#equal-conditions)     |
 | `host`           | The [machine](#host) that the command ran on                                             |
 | `outcome`        | `status` is `succeeded` or `failed`. A failure has a `reason`                            |
 | `wallTimeMs`     | Time from submitting the run until its end was observed, plus `delivery.timeMs`          |
@@ -451,6 +453,15 @@ sample, a missing field means unknown; without `delivery`, nothing was delivered
 only `delivery`, the other conditions are unknown and `fingerprint` does not cover them. Do not compare
 the fingerprints of such samples. The commands that [compare samples](#compare-samples) show their
 conditions as unknown.
+
+If only `resolvedModels` is missing from the nodes in `conditions`, the
+[resolved models](#resolved-models) are unknown and everything else is known. The stored `fingerprint`
+stays as it is, so it differs from that of a new sample under the same conditions. At the first new
+sample, `bench history` then lists the resolved models as a possible change, unless they are unknown
+there too. An update from one release to another is a certain change of `zeroshotVersion` as well. Review
+gradings from before and after the update also have
+different fingerprints and are [not compared with each other](#compared-gradings); grade the earlier
+samples again to compare them.
 
 `retries` counts every round of a loop after its first, over all loops of the graph and each time a
 loop is entered. A review loop that passes in its third round has 3 `loopIterations` and 2 `retries`.
@@ -485,7 +496,7 @@ The reason of a failed outcome is the one that the run reports, with three addit
 ### Starting conditions
 
 A difference between two samples only means something when you know what else differed. `conditions`
-records what the measured run started with:
+records what the measured run started with, and which models then answered its agents:
 
 | Field             | Content                                                                                     |
 | ----------------- | ------------------------------------------------------------------------------------------- |
@@ -496,18 +507,54 @@ records what the measured run started with:
 | `graph`           | The complete graph with saved profiles expanded as `spec`, and its `digest`                 |
 | `runtimePlan`     | The runtime plan as `plan` in a [common form](#equal-conditions), and its `digest`          |
 | `activeMemory`    | Whether `repository` and `graph` lessons are enabled, and the `lessonsDigest` of those read |
-| `nodes`           | For each agent node its `harness`, `harnessVersion`, `provider`, `model` and `effort`       |
+| `nodes`           | `harness`, `harnessVersion`, `provider`, `model`, `resolvedModels`, `effort` per agent node |
 
 `null` always means unknown, and an unknown condition never fails the run:
 
 - `harnessVersion` is the version that the run's own check of the harness found. It is `null` when
   Zeroshot has no version check for that harness, or when the run left no record of it.
+- `resolvedModels` is `null` when it is [not known for certain](#resolved-models) which models answered.
 - `effort` is `null` when the runtime plan sets none. The harness then uses its own default, which
   Zeroshot does not know.
 - `lessonsDigest` is `null` when Active Memory was unavailable or the run left no record. A run that
   reads no lessons has the digest of an empty list instead.
 
 Script, decision and request nodes have no entry in `conditions.nodes`; the runtime plan describes them.
+
+#### Resolved models
+
+`model` is the name that the runtime plan requests. It can be an alias such as `opus`, which means
+another model after the provider's next release. `resolvedModels` lists the models that really answered,
+as the harness reported them:
+
+```json
+{
+  "harness": "claude",
+  "harnessVersion": "2.1.318",
+  "provider": "anthropic",
+  "model": "opus",
+  "resolvedModels": ["claude-opus-5-6"],
+  "effort": "high"
+}
+```
+
+The list covers all executions of the node. It has several entries when more than one model answered,
+for example because the harness switched to a fallback. It leaves out the models of subagents and of
+helper calls, such as those for a title or a summary.
+
+`resolvedModels` is `null` when it is not certain that the list would be complete:
+
+- The harness [does not report its model](#what-each-harness-reports), or one response came without one.
+- A part of the harness's output that can have named a model was lost, malformed or unfinished, for
+  example because the agent was stopped during a response.
+- The measurement was lost, for example because the run's controller died.
+- The node was never reached or got no response.
+
+The requested model never takes its place. When a harness cannot tell whether the provider confirmed the
+requested name or named no model, the resolved model is unknown.
+
+With a harness that does not report its model, another model behind an alias stays unnoticed. Request
+an exact model instead of an alias there, or record what you know with `--tag`.
 
 #### Equal conditions
 
@@ -516,6 +563,12 @@ the graph and the runtime plan are computed the same way from the stored `spec` 
 fingerprint leaves out everything else: the scenario, which has its own digest, the host, role,
 experiment, tags, times, outcome, what really reached the remote and other measurements. An unknown
 value takes part as `null`.
+
+The [resolved models](#resolved-models) are the only part that depends on how the run went. Two runs that
+started alike therefore have different fingerprints when other models answered, when a node's models are
+known in only one of them, or when only one of them reached an agent node, such as a repair step.
+[`bench history` and `bench compare`](#compare-samples) do not count a node that was not reached as a
+difference.
 
 Some differences between runtime plans have no effect on the run. In these cases the plans have the
 same digest, because Zeroshot changes the recorded `plan`, not the one that runs:
@@ -643,15 +696,15 @@ refused, did no model work and leaves `complete` as it is.
 
 ### What each harness reports
 
-| Harness     | Agent and tool time | Cost |
-| ----------- | ------------------- | ---- |
-| Antigravity | yes                 | no   |
-| Claude Code | yes                 | yes  |
-| Codex       | yes                 | no   |
-| Copilot     | yes                 | no   |
-| Hermes      | yes                 | yes  |
-| OpenCode    | no                  | yes  |
-| Pi          | yes                 | yes  |
+| Harness     | Agent and tool time | Cost | Resolved model |
+| ----------- | ------------------- | ---- | -------------- |
+| Antigravity | yes                 | no   | no             |
+| Claude Code | yes                 | yes  | yes            |
+| Codex       | yes                 | no   | no             |
+| Copilot     | yes                 | no   | partly         |
+| Hermes      | yes                 | yes  | partly         |
+| OpenCode    | no                  | yes  | no             |
+| Pi          | yes                 | yes  | partly         |
 
 The total and waiting time do not depend on the harness. A value can still be missing, for example the
 cost of an agent that was stopped before it stated one. Hermes states a cost for each model call. When
@@ -659,6 +712,19 @@ one of them has none, for example because it failed or its model has no known pr
 agent is unknown instead of too low. An OpenCode agent that used a subagent has an unknown cost and
 incomplete token usage, because OpenCode reports neither the tokens nor the cost of the subagent. A Pi
 compaction without stated usage has the same effect.
+
+A harness that only repeats the requested name reports no [resolved model](#resolved-models). Three
+harnesses therefore report it only in some cases, and a request for an exact model can stay unknown:
+
+- **Copilot**: with GitHub's models, it is known when Copilot passes on the model that the provider
+  returned, or chose another model than the requested one, as it does for `auto`. With your own provider
+  and key, it is known only when Copilot passes on the model that the provider returned.
+- **Hermes**: it is known with the Chat Completions and the Anthropic Messages API, and unknown with
+  others, such as OpenAI Responses. It is also unknown when a response was cut off at the output limit or
+  refused, or when Hermes reached its iteration limit and asked for a summary.
+- **Pi**: it is known only when the provider names another model than the one that Pi asked for. An exact
+  name that the provider confirms is unknown, because Pi does not tell it apart from a provider that named
+  no model.
 
 ### Gradings
 
@@ -748,12 +814,18 @@ By default, `bench history` prints text and `bench compare` prints JSON.
 UTC, the ID, role, experiment, tags, outcome, measurements and gradings. Two kinds of change are marked
 with `~` above the first sample that has them:
 
-- **The starting conditions changed.** The [fingerprint](#equal-conditions) differs from that of the
-  closest earlier sample with known conditions. The parts that differ are listed with both values. A
+- **The starting conditions changed.** At least one part of the [starting conditions](#equal-conditions)
+  differs from its last known value, or may differ. The parts that differ are listed with both values. A
   part whose value is unknown on one side is listed apart, because it may in fact be equal. If there are
-  only such parts, the mark says that the conditions _may have_ changed.
+  only such parts, the mark says that the conditions _may have_ changed. The fingerprint alone does not
+  decide: it is the same for a node that was not reached and for one whose models are unknown.
 - **The task changed.** The scenario's `digest` differs from that of the sample before, so the two
   solved different tasks. Do not compare their measurements.
+
+Each part is compared with its last known value, also when it was unknown in between. If that value comes
+from an older sample than the one that the mark names, its ID follows, as in
+`claude-opus-5 -> claude-opus-5-6 (since SAMPLE-ID)`. A value that stays unknown is listed only once, and
+the [resolved models](#resolved-models) of a node that the run did not reach are left out.
 
 A sample whose conditions are unknown is shown as such. It is no change, and later samples are not
 measured against it. Once there are samples, the scenario file is no longer needed.
@@ -847,8 +919,14 @@ The comparison lists every starting condition for which not all samples agree, a
 itself is mixed. Each value has the number of samples that share it. `not present` means that the part
 does not exist there, for example a node that only the other graph has.
 
+In text output, several [resolved models](#resolved-models) of one node are joined with `+`, as in
+`claude-opus-5 + claude-opus-5-6`. They are one value; other values are separated by commas.
+
 Tags and the [host](#host) are listed too, although they are not part of the fingerprint. Tags stand for
 conditions that Zeroshot cannot detect, and another machine explains other times.
+
+`not reached` stands for the resolved models of an agent node that the run did not reach. No model
+answered there, so this alone is no difference and is shown only beside models that do differ.
 
 Parts whose value is unknown for some samples are listed separately, because nobody can tell whether
 they are equal. Samples whose conditions are unknown as a whole are named.
@@ -856,15 +934,21 @@ they are equal. Samples whose conditions are unknown as a whole are named.
 ### Compared gradings
 
 Gradings are compared only when their `fingerprint` is equal, that is, when the same grader
-configuration judged both sides. Several graders are compared one by one.
+configuration judged both sides and, for a review, the same models answered. Several graders are compared
+one by one.
+
+One review configuration can therefore have several fingerprints: when an alias means another model, when
+an agent node was reached in only one of the gradings, or when its models are known in only one of them.
+Such gradings are not compared, because other models, or a different number of agents, may have judged the
+result. A new grading with `--like` does not always help, so prefer a reviewer without conditional agents.
 
 - For a **review**, the numbers of `high`, `medium` and `low` findings are compared by their medians.
 - For a **check**, the share of passed samples is compared by its mean, in percentage points.
 - Every sample counts once. If it was graded several times with one configuration, it counts with the
   median of its findings or the share of its passed gradings. All single results are listed.
 - `not_graded` is no result. It is neither a failed check nor a review without findings.
-- Parts such as a `harnessVersion` or an `effort` that are unknown are named, because an equal
-  fingerprint cannot confirm them as equal.
+- Parts such as a `harnessVersion`, `resolvedModels` or an `effort` that are unknown are named, because
+  an equal fingerprint cannot confirm them as equal.
 
 Configurations with results on one side only and samples without a result are named, but not compared. To
 include such a sample, repeat the recorded configuration with
@@ -891,12 +975,13 @@ Unknown values are `null`. A value marked with
 
 In `bench compare`, the `values` of each measurement have the same order as the `samples` of that side.
 `warnings` holds the warnings about the two sides, and `gradings.groups[].warnings` those about a grader.
-A part of the starting conditions has a `state`: `known` with its `value`, `unknown`, or `absent` when
-the part does not exist there.
+A part of the starting conditions has a `state`: `known` with its `value`, `unknown`, `not_reached` for
+the resolved models of a node that the run did not reach, or `absent` when the part does not exist there.
 
 In `bench history`, the `fingerprint` of a sample with unknown conditions is `null`. The parts of a
 `conditionsChange` are in `conditionsChange.differences`, or in `conditionsChange.unconfirmed` when the
-value is unknown on one side, so that they have only possibly changed.
+value is unknown on one side, so that they have only possibly changed. A part has a `since` of its own
+when its `earlier` value comes from an older sample than `conditionsChange.since`.
 
 The exit code is 0 for every history and every comparison, whatever it shows. It is not 0 when there is
 nothing to compare: a stale baseline, no earlier baseline sample, an unknown experiment, or a scenario

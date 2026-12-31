@@ -214,6 +214,7 @@ fn measured(execution: ExecutionId) -> RunEvent {
             duration_ms: 1_500,
             tool_ms: Some(400),
             cost_nano_usd: None,
+            models: None,
         }),
     }
 }

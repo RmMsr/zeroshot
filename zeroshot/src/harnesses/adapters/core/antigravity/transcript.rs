@@ -282,6 +282,8 @@ impl AntigravityTranscript {
     }
 }
 
+// The models stay unknown. `init.model` belongs to the run configuration and is there only when
+// `--model` set it, and no step or result names one. https://antigravity.google/docs/cli/headless/
 impl ProviderTranscript for AntigravityTranscript {
     fn push(&mut self, chunk: &[u8]) -> Vec<ProviderEmission> {
         let records = self.lines.push(chunk);

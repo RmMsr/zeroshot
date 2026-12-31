@@ -367,3 +367,23 @@ fn source_omission_and_null_admit_without_inventing_repository_identity() {
         );
     }
 }
+
+#[test]
+fn a_measurement_from_before_models_were_recorded_still_reads() {
+    let old = json!({"durationMs": 40, "toolMs": 5, "costNanoUsd": 3});
+    let read: InvocationMeasurement = serde_json::from_value(old.clone()).assert_value();
+    assert_eq!(read.models, None);
+    // An unknown list is left out, so a harness that reports none adds nothing to the ledger.
+    assert_eq!(serde_json::to_value(&read).assert_value(), old);
+
+    let not_started = json!({"durationMs": 0, "toolMs": 0, "costNanoUsd": 0});
+    let read: InvocationMeasurement = serde_json::from_value(not_started).assert_value();
+    assert!(read.started_no_harness());
+
+    // A harness that ended at once did run, whether it named a model or not.
+    let mut empty = old;
+    empty["models"] = json!([]);
+    let read: InvocationMeasurement = serde_json::from_value(empty.clone()).assert_value();
+    assert_eq!(read.models, Some(BTreeSet::new()));
+    assert_eq!(serde_json::to_value(&read).assert_value(), empty);
+}

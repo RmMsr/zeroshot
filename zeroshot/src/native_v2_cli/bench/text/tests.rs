@@ -14,10 +14,9 @@ fn control_and_reordering_characters_are_escaped() {
     };
     assert_eq!(outcome(&failed), "failed: bad\\u{7}");
     assert_eq!(part_value(&PartValue::Known(json!("\u{1b}c"))), "\\u{1b}c");
-    // `Value` writes this one unescaped.
     assert_eq!(
-        part_value(&PartValue::Known(json!(["\u{9b}"]))),
-        "[\"\\u{9b}\"]"
+        part_value(&PartValue::Known(json!(["\u{9b}", "b"]))),
+        "\\u{9b} + b"
     );
 }
 
@@ -68,8 +67,12 @@ fn digests_are_shortened_and_other_values_are_not() {
     assert_eq!(known(&"xy".repeat(32)), "xy".repeat(32));
     assert_eq!(known(""), "\"\"");
     assert_eq!(part_value(&PartValue::Known(json!(8))), "8");
+    // Lists of values are joined by commas, so the models of one sample must not be.
+    let models = PartValue::Known(json!(["opus-a", "opus-b"]));
+    assert_eq!(part_value(&models), "opus-a + opus-b");
     assert_eq!(part_value(&PartValue::Unknown), "unknown");
     assert_eq!(part_value(&PartValue::Absent), "not present");
+    assert_eq!(part_value(&PartValue::NotReached), "not reached");
 }
 
 #[test]

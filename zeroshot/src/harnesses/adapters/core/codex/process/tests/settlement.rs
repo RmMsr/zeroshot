@@ -201,10 +201,12 @@ async fn completed_turn_settles_with_usage_and_one_redacted_teardown_log() {
             }
         }
         assert_eq!(measurements.len(), 1);
-        let measured = measurements[0].assert_value();
+        let measured = measurements[0].as_ref().assert_value();
         assert!(measured.duration_ms > 0);
         // Codex reports every start of a tool call, and there was none.
         assert_eq!((measured.tool_ms, measured.cost_nano_usd), (Some(0), None));
+        // Its events name no model, and the requested one is no substitute.
+        assert_eq!(measured.models, None);
         assert_eq!(usages.len(), 1);
         let usage = usages[0].assert_value();
         assert_eq!(usage.input_tokens.get(), 17);

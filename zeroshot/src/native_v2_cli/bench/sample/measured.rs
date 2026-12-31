@@ -79,6 +79,16 @@ pub(in super::super) struct LoopNode {
     retries: Option<u64>,
 }
 
+impl Node {
+    /// The name of a step or verifier that the run did not reach.
+    pub(in super::super) fn unreached(&self) -> Option<&NodeName> {
+        match self {
+            Self::Step(node) | Self::Verifier(node) => (node.executions == 0).then_some(&node.node),
+            Self::Loop(_) => None,
+        }
+    }
+}
+
 /// The usage that the run reports. It is incomplete as well when a node lost a part of its own.
 pub(in super::super) fn total_usage(
     reported: Option<TokenUsage>,

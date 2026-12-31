@@ -12,8 +12,8 @@ use crate::native_v2_capsule::provider_json_lines::{
     ProviderJsonLine, ProviderJsonLines, parse_provider_json,
 };
 use crate::native_v2_capsule::provider_process::{
-    ProviderEmission, ProviderFailureRetry, ProviderProcess, require_process_cleanup,
-    report_cleanup_failure, stated_cost,
+    HarnessReport, ProviderEmission, ProviderFailureRetry, ProviderProcess, StatedModels,
+    require_process_cleanup, report_cleanup_failure, stated_cost,
 };
 use crate::native_v2_capsule::provider_process::text::ProviderText;
 use crate::native_v2_contract::TokenUsageDelta;
@@ -43,6 +43,7 @@ pub(super) struct HermesConnection<'a> {
     native_failure: Option<String>,
     tools: ToolActivity,
     cost_nano_usd: Option<u64>,
+    models: StatedModels,
 }
 
 impl<'a> HermesConnection<'a> {
@@ -71,6 +72,7 @@ impl<'a> HermesConnection<'a> {
             native_failure: None,
             tools: ToolActivity::default(),
             cost_nano_usd: None,
+            models: StatedModels::default(),
         }
     }
 
@@ -232,6 +234,7 @@ impl<'a> HermesConnection<'a> {
             }
             Some("usage") => self.record_usage(event.get("usage")).await?,
             Some("tool_call") => self.record_tool_call(event),
+            Some("response_model") => self.models.add(event["model"].as_str()),
             Some("closed") => {
                 self.closed = event["clean"] == true;
                 self.cost_nano_usd = stated_cost(event.get("cost"), None);
@@ -288,7 +291,9 @@ impl<'a> HermesConnection<'a> {
                     }
                 };
                 if event.is_err() {
+                    // The lost event can have held the end of a tool call or the model of a response.
                     self.tools.lose_record();
+                    self.models.add(None);
                 }
                 return event;
             }
@@ -362,6 +367,8 @@ impl<'a> HermesConnection<'a> {
         if !native_clean {
             process.retain_execution_files();
             kill.send_replace(true);
+            // The bridge can have ended before it named the model of a response.
+            self.models.add(None);
         }
         let completion = if !self.activated {
             // No native resources were initialized. Release the process and drain remaining
@@ -381,10 +388,12 @@ impl<'a> HermesConnection<'a> {
         };
         let ended = tokio::time::Instant::now();
         let published = self.final_output(native_clean, outcome.is_ok()).await;
-        let measurement =
-            process
-                .clock()
-                .measure(ended, self.tools.time(ended), self.cost_nano_usd);
+        let report = HarnessReport {
+            tool_time: self.tools.time(ended),
+            cost_nano_usd: self.cost_nano_usd,
+            models: self.models.all(),
+        };
+        let measurement = process.clock().measure(ended, report);
         self.control.record_invocation(Some(measurement)).await;
         if require_process_cleanup(&completion).is_err() || !native_clean {
             let primary_failure = outcome.as_ref().err().map(ToString::to_string);

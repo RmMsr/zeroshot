@@ -46,6 +46,8 @@ pub(super) fn expected(fixture: &Fixture) -> Value {
             "harnessVersion": "0.155.0",
             "provider": "openai",
             "model": "gpt-5.6",
+            // Codex names no model, and the requested one is no substitute.
+            "resolvedModels": null,
             "effort": "high",
         }},
     })

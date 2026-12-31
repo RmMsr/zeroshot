@@ -95,6 +95,30 @@ impl Fixture {
         fs::write(self.path("version"), version).assert_value();
     }
 
+    /// Installs a fake Claude Code, whose responses name `model`, and moves the agent node `node` of
+    /// a runtime plan to it. The node asks for an alias.
+    pub(super) fn claude(&self, (plan_file, node): (&str, &str), model: &str) {
+        let agent = python3_script(include_str!("claude.py"));
+        write_executable(&self.path("bin/claude"), agent.as_bytes(), 0o755).assert_value();
+        self.save_connection("anthropic", &json!({"ANTHROPIC_API_KEY": "saved-key"}));
+        let mut plan = self.read(plan_file);
+        plan["harness"] = json!("claude");
+        plan["provider"] = json!("anthropic");
+        plan["nodes"][node] = json!({
+            "kind": "agent",
+            "model": "opus",
+            "sessionScope": "execution",
+            "connections": {"anthropic": ["ANTHROPIC_API_KEY"]},
+        });
+        self.write(plan_file, &plan);
+        self.claude_model(model);
+    }
+
+    /// The model that the fake Claude Code names from now on.
+    pub(super) fn claude_model(&self, model: &str) {
+        fs::write(self.path("model"), model).assert_value();
+    }
+
     /// Lets the fake Codex report a tool call: `timed` with its start and its end, or
     /// `completed-only`.
     pub(super) fn tool(&self, mode: &str) {

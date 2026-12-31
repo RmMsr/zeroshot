@@ -11,15 +11,16 @@ use crate::native_v2_capsule::{
     provider_json_lines::{ProviderJsonLine, ProviderJsonLines, parse_provider_json},
     provider_process::{
         text::ProviderText, turn::ProviderTranscript, ProviderProcessFailure,
-        ProviderProcessFailureKind, StatedCost, stated_cost,
+        ProviderProcessFailureKind, StatedCost, StatedModels, stated_cost,
     },
 };
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use serde_json::Value;
 use tokio::time::Instant;
 
-use openengine_cluster_protocol::TokenCount;
+use openengine_cluster_protocol::{ModelId, TokenCount};
 
 use crate::native_v2_contract::TokenUsageDelta;
 use crate::native_v2_runner::{LiveOutputStream, NodeRunnerError};
@@ -50,6 +51,7 @@ pub(crate) struct PiTranscript {
     usage_invalid: bool,
     /// Sum of the costs Pi states on the assistant messages and compactions that have ended.
     cost: StatedCost,
+    models: StatedModels,
     /// An assistant message has started and not ended, so its cost is not stated yet.
     message_open: bool,
     /// The same for the model calls of a compaction, whose usage is not stated earlier either.
@@ -71,6 +73,7 @@ impl PiTranscript {
             current_usage: None,
             usage_invalid: false,
             cost: StatedCost::default(),
+            models: StatedModels::default(),
             message_open: false,
             compaction_open: false,
             output: ProviderText::new(&redactions),
@@ -122,6 +125,10 @@ impl ProviderTranscript for PiTranscript {
         self.cost
             .total()
             .filter(|_| !self.message_open && !self.compaction_open)
+    }
+
+    fn models(&self) -> Option<BTreeSet<ModelId>> {
+        self.models.all().filter(|_| !self.message_open)
     }
 
     /// True only when the provider reported a usable answer. A failed or aborted model response is
@@ -208,6 +215,7 @@ impl PiTranscript {
             let ProviderJsonLine::Record(bytes) = record else {
                 // Drop the oversized record; a later valid terminal message can still settle the turn.
                 self.tools.lose_record();
+                self.models.add(None);
                 continue;
             };
             if bytes.iter().all(u8::is_ascii_whitespace) {
@@ -215,7 +223,9 @@ impl PiTranscript {
             }
             let Ok(value) = parse_provider_json(&bytes) else {
                 // A malformed record never fails the turn on its own: Pi may interleave records a
-                // future version adds. A turn with no terminal event still settles as a failure.
+                // future version adds. A turn with no terminal event still settles as a failure. The
+                // record can have named a model, though.
+                self.models.add(None);
                 continue;
             };
             self.accept_record(&value, &mut emissions);
@@ -245,6 +255,7 @@ impl PiTranscript {
                     self.commit_usage();
                     if std::mem::replace(&mut self.message_open, true) {
                         self.cost.add(None);
+                        self.models.add(None);
                     }
                     // Pi may reuse native tool IDs in a later model step.
                     self.tools.forget_ids();
@@ -352,6 +363,7 @@ impl PiTranscript {
         self.commit_usage();
         self.cost.add(message.get("usage").and_then(message_cost));
         self.message_open = false;
+        self.record_model(message);
         match message.get("stopReason").and_then(Value::as_str) {
             // An error or aborted stop reason means the turn produced no usable answer, even
             // though Pi exits successfully and reports it only in the event stream.
@@ -370,6 +382,22 @@ impl PiTranscript {
             // earlier message's text.
             _ => self.terminal = Some(Terminal::Complete(text.unwrap_or_default())),
         }
+    }
+
+    /// `model` is only the name that Pi sent. Pi sets `responseModel` when the provider names another
+    /// one. It leaves it out both when the provider names the same one and when it names none, so
+    /// without it the model is unknown. A failed request that never got a response has no
+    /// `responseId` either, and no model answered it. See earendil-works/pi at v1.4.0 and v1.12.0:
+    /// packages/ai/src/types.ts (`AssistantMessage`), packages/ai/src/api/anthropic-messages.ts and
+    /// openai-completions.ts.
+    fn record_model(&mut self, message: &Value) {
+        let text = |field| message.get(field).and_then(Value::as_str);
+        let model = text("responseModel");
+        let failed = matches!(text("stopReason"), Some("error" | "aborted"));
+        if failed && model.is_none() && text("responseId").is_none() {
+            return;
+        }
+        self.models.add(model);
     }
 
     fn record_delta(&self, value: &Value) -> Option<String> {

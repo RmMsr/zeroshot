@@ -7,11 +7,13 @@ use crate::native_v2_capsule::{
     provider_process::{
         text::{LIVE_CHUNK_BYTES, ProviderText},
         turn::ProviderTranscript,
-        ProviderProcessFailure,
+        ProviderProcessFailure, StatedModels,
     },
 };
+use std::collections::BTreeSet;
 use std::time::Duration;
 
+use openengine_cluster_protocol::ModelId;
 use serde_json::Value;
 use tokio::time::Instant;
 
@@ -45,6 +47,9 @@ pub(super) use crate::native_v2_capsule::provider_process::{
     ProviderAttempt as ClaudeAttempt, ProviderEmission as ClaudeEmission,
 };
 
+/// The model that Claude Code writes on messages it made up itself, such as the text of an API error.
+const SYNTHETIC_MODEL: &str = "<synthetic>";
+
 enum ClaudeTerminal {
     Complete(Value),
     Failed {
@@ -69,6 +74,7 @@ pub(super) struct ClaudeTranscript {
     visible_text_emitted: bool,
     result_usage: ResultUsage,
     result_cost: ResultCost,
+    models: StatedModels,
     /// Streamed message usage since the last result, or since the start without one.
     provisional_usage: ProvisionalUsage,
     active_stream_message: Option<String>,
@@ -114,6 +120,7 @@ impl ClaudeTranscript {
             visible_text_emitted: false,
             result_usage: ResultUsage::default(),
             result_cost: ResultCost::default(),
+            models: StatedModels::default(),
             provisional_usage: ProvisionalUsage::default(),
             active_stream_message: None,
             malformed_records: 0,
@@ -166,6 +173,10 @@ impl ProviderTranscript for ClaudeTranscript {
 
     fn cost_nano_usd(&self) -> Option<u64> {
         self.result_cost.total(&self.provisional_usage)
+    }
+
+    fn models(&self) -> Option<BTreeSet<ModelId>> {
+        self.models.all()
     }
 
     fn is_success(&self) -> bool {
@@ -298,22 +309,20 @@ impl ClaudeTranscript {
         let ProviderJsonLine::Record(line) = record else {
             self.oversized_records = self.oversized_records.saturating_add(1);
             self.tools.lose_record();
+            self.models.add(None);
             return;
         };
         if line.iter().all(u8::is_ascii_whitespace) {
             return;
         }
         let Ok(event) = parse_provider_json(&line) else {
-            self.malformed_records = self.malformed_records.saturating_add(1);
-            return;
+            return self.lose_malformed_record();
         };
         let Some(object) = event.as_object() else {
-            self.malformed_records = self.malformed_records.saturating_add(1);
-            return;
+            return self.lose_malformed_record();
         };
         let Some(event_type) = object.get("type").and_then(Value::as_str) else {
-            self.malformed_records = self.malformed_records.saturating_add(1);
-            return;
+            return self.lose_malformed_record();
         };
         if event_type == "user" && object.get("isReplay").and_then(Value::as_bool) == Some(true) {
             // Replay acknowledges stdin delivery; ordinary user records contain native tool results.
@@ -334,6 +343,12 @@ impl ClaudeTranscript {
             }
         }
         self.dispatch_event(event_type, object, emissions);
+    }
+
+    /// The record can have named the model of a response.
+    fn lose_malformed_record(&mut self) {
+        self.malformed_records = self.malformed_records.saturating_add(1);
+        self.models.add(None);
     }
 
     fn dispatch_event(
@@ -488,6 +503,9 @@ impl ClaudeTranscript {
         match inner.get("type").and_then(Value::as_str) {
             Some("message_start") => {
                 self.pending.boundary(emissions);
+                if let Some(message) = inner.get("message").and_then(Value::as_object) {
+                    self.record_model(event, message);
+                }
                 self.parse_message_start(inner);
             }
             Some("message_delta") => self.parse_message_delta(inner),
@@ -567,6 +585,7 @@ impl ClaudeTranscript {
         if event.get("error").and_then(Value::as_str) == Some("authentication_failed") {
             self.authentication_rejected = true;
         }
+        self.record_model(event, message);
         self.record_assistant_usage(event, message);
         let visible_text_emitted = self.visible_text_emitted;
         let Some(content) = message.get("content").and_then(Value::as_array) else {
@@ -638,6 +657,25 @@ impl ClaudeTranscript {
                 )
                 .emit(&self.pending, emissions);
             }
+        }
+    }
+
+    /// `message.model` is the one of the API response, while the `init` record names the model that
+    /// Claude Code was going to ask for. `modelUsage` is no source, because it also holds subagents
+    /// and helper calls. The messages of a subagent carry its ID and the tool call that started it.
+    /// https://code.claude.com/docs/en/agent-sdk/typescript (SDKAssistantMessage and
+    /// SDKPartialAssistantMessage)
+    fn record_model(
+        &mut self,
+        event: &serde_json::Map<String, Value>,
+        message: &serde_json::Map<String, Value>,
+    ) {
+        let subagent = ["parent_tool_use_id", "agent_id"]
+            .iter()
+            .any(|field| event.get(*field).is_some_and(|value| !value.is_null()));
+        let model = message.get("model").and_then(Value::as_str);
+        if !subagent && model != Some(SYNTHETIC_MODEL) {
+            self.models.add(model);
         }
     }
 

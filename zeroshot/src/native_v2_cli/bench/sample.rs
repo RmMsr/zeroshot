@@ -35,8 +35,9 @@ const LOCK: &str = "sample.lock";
 
 /// `conditions`, `fingerprint`, `host`, `delivery` and the fields from `loop_iterations` to `nodes`
 /// came after the first version of this format. A sample from before then lacks them, which reads as
-/// unknown, except for the delivery: nothing was delivered then. `gradings` came last and is left out
-/// when there are none.
+/// unknown, except for the delivery: nothing was delivered then. `gradings` came after them and is left
+/// out when there are none. The resolved models of the nodes in `conditions` came last. A record without
+/// them reads as unknown there and keeps the fingerprint that it has.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Sample {

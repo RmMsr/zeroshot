@@ -12,7 +12,7 @@ use crate::execution::process::{
     ProcessFrame, ProcessRunnerError, ProcessStdout, MAX_PROCESS_MESSAGE_BYTES,
 };
 use crate::native_v2_capsule::provider_process::{
-    ProviderProcess, ProviderExecutionFiles, provider_error_output, redaction_values,
+    ProviderProcess, ProviderExecutionFiles, StatedModels, provider_error_output, redaction_values,
     redact_provider_error, report_provider_error, safe_provider_text,
 };
 use crate::native_v2_runner::{
@@ -126,6 +126,10 @@ pub(super) struct CopilotRpc<'a> {
     pub(super) initialized: bool,
     pub(super) redactions: Vec<String>,
     pub(super) tools: ToolActivity,
+    pub(super) models: StatedModels,
+    /// Whether a prompt was sent and Copilot has not replied to it, so that a model may have
+    /// answered without being named.
+    pub(super) prompt_unanswered: bool,
     authentication: auth::CopilotAuthentication<'a>,
     provider: Option<&'a provider::LocalProvider>,
     active_memory: Option<Arc<crate::active_memory::hooks::ActiveMemoryHooks>>,
@@ -173,11 +177,25 @@ impl<'a> CopilotRpc<'a> {
             initialized: false,
             redactions,
             tools: ToolActivity::default(),
+            models: StatedModels::default(),
+            prompt_unanswered: false,
             authentication: native.authentication,
             provider: native.provider,
             active_memory: None,
             workspace: PathBuf::new(),
         }
+    }
+
+    /// The model that the session requests from GitHub. `None` when it uses the user's own provider
+    /// instead. A provider registry without the requested model leaves the session with GitHub.
+    pub(super) fn github_request(&self) -> Option<&str> {
+        if self
+            .provider
+            .is_some_and(provider::LocalProvider::bypasses_github_auth)
+        {
+            return None;
+        }
+        command::agent_model(self.invocation).ok()
     }
 
     pub(super) fn with_active_memory(
@@ -284,13 +302,16 @@ impl<'a> CopilotRpc<'a> {
                 }
                 None => state.prompt().to_owned(),
             };
-            self.request("session.send", json!({
+            self.prompt_unanswered = true;
+            let reply = self.request_reply("session.send", json!({
                 "sessionId":self.session_id, "prompt":prompt, "wait":true,
                 "responseFormat":{"type":"json_schema", "jsonSchema":{
                     "name":"zeroshot_response", "strict":true,
                     "schema":self.invocation.response.provider_schema(ProviderSchemaDialect::OpenAiStrict),
                 }},
             })).await?;
+            self.prompt_unanswered = reply == RpcReply::Ended;
+            reply.into_value("session.send")?;
             let text = self
                 .response
                 .take()

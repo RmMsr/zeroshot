@@ -1,13 +1,26 @@
-//! What one harness invocation took and what the harness says it cost.
+//! What one harness invocation took, and what the harness says it cost and which models answered.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
+use openengine_cluster_protocol::ModelId;
 use serde_json::Value;
 use tokio::time::Instant;
 
 use crate::native_v2_contract::{InvocationMeasurement, TokenUsageDelta, whole_milliseconds};
 
 const NANO_USD_PER_USD: f64 = 1e9;
+/// Keeps the recorded event small. No invocation is expected to come near it.
+const MAX_STATED_MODELS: usize = 16;
+
+/// What the harness reported about one invocation. `None` is unknown.
+#[derive(Default)]
+pub(crate) struct HarnessReport {
+    /// The time up to the end in which a tool call ran.
+    pub(crate) tool_time: Option<Duration>,
+    pub(crate) cost_nano_usd: Option<u64>,
+    pub(crate) models: Option<BTreeSet<ModelId>>,
+}
 
 /// Monotonic clock of one harness invocation, started before its process.
 #[derive(Clone, Copy)]
@@ -18,19 +31,44 @@ impl InvocationClock {
         Self(Instant::now())
     }
 
-    /// `tool_time` is the time up to `ended` in which a tool call ran, or `None` when unknown.
-    pub(crate) fn measure(
-        self,
-        ended: Instant,
-        tool_time: Option<Duration>,
-        cost_nano_usd: Option<u64>,
-    ) -> InvocationMeasurement {
+    pub(crate) fn measure(self, ended: Instant, report: HarnessReport) -> InvocationMeasurement {
         let duration = ended.saturating_duration_since(self.0);
         InvocationMeasurement {
             duration_ms: whole_milliseconds(duration),
-            tool_ms: tool_time.map(|time| whole_milliseconds(time.min(duration))),
-            cost_nano_usd,
+            tool_ms: report
+                .tool_time
+                .map(|time| whole_milliseconds(time.min(duration))),
+            cost_nano_usd: report.cost_nano_usd,
+            models: report.models,
         }
+    }
+}
+
+/// The distinct models that a harness names for the responses to the node's own agent. A single
+/// response without a model leaves them unknown, because a partial list would look complete. The
+/// adapter leaves out subagents and helper calls, and a value that only repeats the requested model
+/// is no named model.
+#[derive(Debug)]
+pub(crate) struct StatedModels(Option<BTreeSet<ModelId>>);
+
+impl Default for StatedModels {
+    fn default() -> Self {
+        Self(Some(BTreeSet::new()))
+    }
+}
+
+impl StatedModels {
+    /// Adds the model of one response. `None` is a response that named none.
+    pub(crate) fn add(&mut self, model: Option<&str>) {
+        let model = model.and_then(|model| ModelId::new(model).ok());
+        self.0 = self.0.take().zip(model).and_then(|(mut models, model)| {
+            models.insert(model);
+            (models.len() <= MAX_STATED_MODELS).then_some(models)
+        });
+    }
+
+    pub(crate) fn all(&self) -> Option<BTreeSet<ModelId>> {
+        self.0.clone()
     }
 }
 

@@ -22,9 +22,9 @@ use std::path::PathBuf;
 use openengine_cluster_protocol::WorkerOutcome;
 use crate::execution::process::HostedProcessPool;
 use crate::native_v2_capsule::provider_process::{
-    ClosedSessionFailure, ProviderExecution, ProviderFilesystemConfig, ProviderProcessRunners,
-    ProviderProcess, open_provider_process, require_process_cleanup, provider_failure_diagnostic,
-    redact_provider_error, report_cleanup_failure,
+    ClosedSessionFailure, HarnessReport, ProviderExecution, ProviderFilesystemConfig,
+    ProviderProcessRunners, ProviderProcess, open_provider_process, require_process_cleanup,
+    provider_failure_diagnostic, redact_provider_error, report_cleanup_failure,
 };
 use crate::native_v2_runner::{
     AgentResponseState, DriverControl, DriverInvocation, LiveOutput, LiveOutputStream,
@@ -384,13 +384,27 @@ async fn finish_rpc(
     let (completion, drained) = tokio::join!(process.release(), connection.drain());
     let ended = tokio::time::Instant::now();
     if drained.is_err() {
+        // The lost output can have held the end of a tool call or the model of a response.
         connection.tools.lose_record();
+        connection.models.add(None);
+    }
+    let grammar_rate_limited = matches!(
+        &outcome,
+        Err(NodeRunnerError::DriverDetail(detail))
+            if rpc::is_grammar_compilation_rate_limit(detail)
+    );
+    // Copilot does not reply to a prompt with this rate limit, but no model answered it either.
+    if connection.prompt_unanswered && !grammar_rate_limited {
+        connection.models.add(None);
     }
     // Usage is recorded for each model call, the measurement once for the process. Copilot's `cost`
     // is a premium request multiplier and no amount of money.
-    let measurement = process
-        .clock()
-        .measure(ended, connection.tools.time(ended), None);
+    let report = HarnessReport {
+        tool_time: connection.tools.time(ended),
+        cost_nano_usd: None,
+        models: connection.models.all(),
+    };
+    let measurement = process.clock().measure(ended, report);
     control.record_invocation(Some(measurement)).await;
     let retryable_grammar_rate_limit = (connection.initialized
         || connection
@@ -400,11 +414,7 @@ async fn finish_rpc(
             .harness_config()
             .is_none())
         && drained.is_ok()
-        && matches!(
-            &outcome,
-            Err(NodeRunnerError::DriverDetail(detail))
-                if rpc::is_grammar_compilation_rate_limit(detail)
-        );
+        && grammar_rate_limited;
     let outcome = match drained {
         Ok(()) => outcome,
         Err(error) => Err(error),
