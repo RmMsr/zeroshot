@@ -34,6 +34,8 @@ mod regrading;
 mod repositories;
 #[path = "native_v2_cli_bench_run/stopping.rs"]
 mod stopping;
+#[path = "native_v2_cli_bench_run/streaming.rs"]
+mod streaming;
 
 use fixture::{Fixture, Stored, git};
 
@@ -175,8 +177,8 @@ fn a_succeeded_run_leaves_a_sample_a_branch_and_nothing_else() {
     assert!(message.contains("fix") && message.contains(id), "{message}");
     assert_patch_gives_branch(&fixture, &stored);
     assert_eq!(fixture.checkouts(), Vec::<std::path::PathBuf>::new());
-    let hint = format!("zeroshot watch {}", stored.text("runId"));
-    assert!(stored.errors.contains(&hint), "{}", stored.errors);
+    assert_eq!(stored.events[1]["runId"], stored.text("runId"));
+    assert_eq!(stored.errors, "");
     fixture.assert_no_process_left();
 }
 
@@ -352,7 +354,7 @@ fn a_warm_up_runs_first_and_is_not_a_sample() {
     assert_eq!(fixture.stored(), std::slice::from_ref(&stored.folder));
     assert_eq!(fixture.result_branches(), [branch]);
     assert_eq!(fixture.checkouts(), Vec::<std::path::PathBuf>::new());
-    for text in ["warm-up run", "worker_failed", "measured run"] {
+    for text in ["warm-up run", "worker_failed"] {
         assert!(stored.errors.contains(text), "{text}: {}", stored.errors);
     }
 }

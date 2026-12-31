@@ -123,7 +123,7 @@ section { margin-block: 2.5rem; }
 <section id="zeroshot"><h2><code>zeroshot</code></h2>
 <pre><code>Enforce your team&#39;s QA process on coding agents: run the graph you define locally or on named Zeroshot targets.
 
-Single-result commands write JSON. Foreground `run`, `watch`, `logs`, and `attach` stream newline-delimited JSON (NDJSON).
+Single-result commands write JSON. Foreground `run`, `bench run`, `watch`, `logs`, and `attach` stream newline-delimited JSON (NDJSON).
 
 Usage: zeroshot [COMMAND]
 
@@ -472,7 +472,9 @@ Options:
 
 Runs the task of .zeroshot/benchmarks/SCENARIO.json with your default profile, or with the profile, graph or runtime plan named in the scenario. The run works in a temporary checkout that holds the start commit and its history: no later commit, tag, remote or uncommitted file of your repository. Your files, index, current branch and Git configuration stay unchanged. A graph that delivers to a repository, comment or issue, or a script with a declared external effect, is refused before anything starts.
 
-The final files become one commit on the start commit, on the new local branch zeroshot-bench/SCENARIO/SAMPLE-ID. The sample and a patch of the same change are stored in benchmarks/SCENARIO/SAMPLE-ID of the Zeroshot state folder. Prints one JSON document with this path and the sample: starting conditions, host, outcome, wall time, token usage, loop retries, delivery and gradings. Progress is written to stderr.
+The final files become one commit on the start commit, on the new local branch zeroshot-bench/SCENARIO/SAMPLE-ID. The sample and a patch of the same change are stored in benchmarks/SCENARIO/SAMPLE-ID of the Zeroshot state folder.
+
+Streams newline-delimited JSON (NDJSON) to stdout, one object per line, as events happen. A line with `event` set to `stage_started` reports the start of the `stage` `warmup`, `measured`, `delivery` or `grading`. The measured run writes the same lines as a foreground `zeroshot run`: first its `runId`, then its status events. The lines of the warm-up run and of a review grader have the additional field `stage`. The last line holds the `path` and the `sample`: starting conditions, host, outcome, wall time, token usage, loop retries, delivery and gradings. It is written whenever a sample was stored. Warnings, errors and the output of a check command are written to stderr.
 
 If the scenario names a `grader`, it grades the result after the delivery in a clean checkout of its own: a command that passes or fails, or a review that counts findings. A command runs code that the agents wrote, on this machine and without a time limit. The grader is checked before anything starts, and its time and tokens are not part of the measurements. The result of a failed run is graded as well, that of a warm-up never.
 

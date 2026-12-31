@@ -346,13 +346,57 @@ impl Started {
         signal(self.child.id(), value).assert_value();
     }
 
+    /// The next line of stdout, which must come while the command still works.
+    pub(super) fn line(&mut self) -> Value {
+        let mut line = Vec::new();
+        let stdout = self.child.stdout.as_mut().assert_value();
+        // Byte by byte, because a buffer would keep what the next reader needs.
+        let mut byte = [0];
+        while byte != *b"\n" {
+            stdout.read_exact(&mut byte).assert_value();
+            line.extend(byte);
+        }
+        serde_json::from_slice(&line).assert_value()
+    }
+
+    /// Nobody reads stdout any more.
+    pub(super) fn close_stdout(&mut self) {
+        drop(self.child.stdout.take());
+    }
+
     pub(super) fn finish(self) -> Output {
         self.child.wait_with_output().assert_value()
     }
 }
 
+/// The lines that `bench run` wrote. Each is one JSON object.
+pub(super) fn lines(output: &Output) -> Vec<Value> {
+    let text = std::str::from_utf8(&output.stdout).assert_value();
+    assert!(text.is_empty() || text.ends_with('\n'), "{text}");
+    text.lines()
+        .map(|line| {
+            let line: Value = serde_json::from_str(line).assert_value_with(line);
+            assert!(line.is_object(), "{line}");
+            line
+        })
+        .collect()
+}
+
+fn is_document(line: &Value) -> bool {
+    line.get("path").is_some() || line.get("sample").is_some()
+}
+
+/// The lines of a command that stored no sample, or could not tell about it.
+pub(super) fn only_events(output: &Output) -> Vec<Value> {
+    let events = lines(output);
+    assert!(!events.iter().any(is_document), "{events:?}");
+    events
+}
+
 /// The sample that a successful command printed, after comparing it with the stored record.
 pub(super) struct Stored {
+    /// All lines before the one with the sample.
+    pub(super) events: Vec<Value>,
     pub(super) folder: PathBuf,
     pub(super) sample: Value,
     pub(super) errors: String,
@@ -373,12 +417,15 @@ impl Stored {
     }
 
     fn read(output: &Output, errors: String) -> Self {
-        let printed: Value = serde_json::from_slice(&output.stdout).assert_value_with(&errors);
+        let mut events = lines(output);
+        let printed = events.pop().assert_value_with(&errors);
+        assert!(!events.iter().any(is_document), "{events:?}");
         let folder = PathBuf::from(printed["path"].as_str().assert_value());
         let record = fs::read(folder.join("sample.json")).assert_value();
         let sample: Value = serde_json::from_slice(&record).assert_value();
         assert_eq!(printed, json!({"path": folder, "sample": sample}));
         Self {
+            events,
             folder,
             sample,
             errors,
@@ -387,6 +434,14 @@ impl Stored {
 
     pub(super) fn text(&self, field: &str) -> &str {
         self.sample[field].as_str().assert_value_with(field)
+    }
+
+    /// The events that report the start of a stage.
+    pub(super) fn stages(&self) -> Vec<&Value> {
+        self.events
+            .iter()
+            .filter(|line| line["event"] == "stage_started")
+            .collect()
     }
 
     pub(super) fn patch(&self) -> PathBuf {

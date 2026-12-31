@@ -5,7 +5,7 @@ use openengine_cluster_testkit::assertions::AssertValue;
 use serde_json::{Value, json};
 
 use super::breakdown::{assert_no_cost, assert_totals_are_sums, node};
-use super::fixture::{Fixture, Stored, signal};
+use super::fixture::{Fixture, Stored, only_events, signal};
 
 /// The agent waits for ever, together with a child process of its own.
 const HOLD: &str = "
@@ -62,7 +62,13 @@ fn an_interrupt_during_the_warm_up_stores_nothing() {
     let output = started.finish();
 
     assert!(!output.status.success(), "{output:?}");
-    assert!(output.stdout.is_empty(), "{output:?}");
+    let events = only_events(&output);
+    assert_eq!(
+        events[0],
+        json!({"event": "stage_started", "stage": "warmup"})
+    );
+    let measured = |line: &&Value| line["stage"] != "warmup";
+    assert_eq!(events.iter().find(measured), None);
     assert!(String::from_utf8_lossy(&output.stderr).contains("no sample was stored"));
     assert_eq!(fixture.turns(), 1);
     assert_eq!(fixture.stored(), Vec::<std::path::PathBuf>::new());

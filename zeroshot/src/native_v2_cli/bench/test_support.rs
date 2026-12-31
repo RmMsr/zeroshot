@@ -2,6 +2,7 @@
 //! chance.
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use openengine_cluster_protocol::{
@@ -13,8 +14,9 @@ use serde_json::{Value, json};
 
 use super::sample::Outcome;
 use crate::native_v2_cli::{
-    CliRunForceResult, CliRunListResult, CliRunStatusResult, CliSubscription, CliSubscriptionItem,
-    NativeV2CliBackend, NativeV2CliError, PreparedRunRequest, TargetAdd,
+    CliRunForceResult, CliRunListResult, CliRunStatusResult, CliRunWatchEventNotification,
+    CliSubscription, CliSubscriptionItem, NativeV2CliBackend, NativeV2CliError, PreparedRunRequest,
+    TargetAdd,
 };
 use crate::native_v2_observability::history::breakdown::RunBreakdown;
 use crate::native_v2_portable_controller::ControllerConditions;
@@ -53,6 +55,18 @@ impl Answer {
     pub(in crate::native_v2_cli::bench) fn suspended() -> Self {
         let status = crate::native_v2_cli::tests::support::future_wait_status();
         Self::Status(serde_json::to_value(status).assert_value())
+    }
+
+    /// The event with which a watch reports this status.
+    pub(in crate::native_v2_cli::bench) fn event(self) -> CliRunWatchEventNotification {
+        let Self::Status(status) = self else {
+            panic!("only a status has an event");
+        };
+        serde_json::from_value(json!({
+            "subscriptionId": "subscription", "runId": RUN, "title": "Benchmark fix",
+            "size": "host", "cursor": "v2:3", "status": status,
+        }))
+        .assert_value()
     }
 
     fn result(self) -> Result<CliRunStatusResult, NativeV2CliError> {
@@ -103,6 +117,8 @@ pub(in crate::native_v2_cli::bench) struct ScriptedBackend {
     stops: Answers,
     controller: Controller,
     pub(in crate::native_v2_cli::bench) conditions: Option<ControllerConditions>,
+    /// Without it nobody can watch the run.
+    pub(in crate::native_v2_cli::bench) watch: Option<ScriptedWatch>,
 }
 
 impl ScriptedBackend {
@@ -112,6 +128,7 @@ impl ScriptedBackend {
             stops: Answers::new(stops),
             controller: Controller::Exited,
             conditions: None,
+            watch: None,
         }
     }
 
@@ -121,6 +138,46 @@ impl ScriptedBackend {
     ) -> Self {
         self.controller = controller;
         self
+    }
+}
+
+/// Delivers one event after a delay, and then stays silent.
+#[derive(Clone)]
+pub(in crate::native_v2_cli::bench) struct ScriptedWatch {
+    pub(in crate::native_v2_cli::bench) delay: Duration,
+    pub(in crate::native_v2_cli::bench) event: Option<Answer>,
+}
+
+#[async_trait]
+impl CliSubscription<CliRunWatchEventNotification> for ScriptedWatch {
+    async fn next(
+        &mut self,
+    ) -> Result<Option<CliSubscriptionItem<CliRunWatchEventNotification>>, NativeV2CliError> {
+        tokio::time::sleep(self.delay).await;
+        match self.event.take() {
+            Some(answer) => Ok(Some(CliSubscriptionItem::Event(answer.event()))),
+            None => std::future::pending().await,
+        }
+    }
+}
+
+/// A stdout whose reader has gone away.
+#[derive(Default)]
+pub(in crate::native_v2_cli::bench) struct Closed {
+    pub(in crate::native_v2_cli::bench) attempts: usize,
+}
+
+impl std::io::Write for Closed {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        self.attempts += 1;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "nobody reads",
+        ))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -139,7 +196,7 @@ fn unavailable<T>() -> Result<T, NativeV2CliError> {
 
 #[async_trait]
 impl NativeV2CliBackend for ScriptedBackend {
-    type Watch = NoEvents;
+    type Watch = ScriptedWatch;
     type Logs = NoEvents;
     type Attach = NoEvents;
 
@@ -188,8 +245,8 @@ impl NativeV2CliBackend for ScriptedBackend {
         &self,
         _: Option<&str>,
         _: RunWatchParams,
-    ) -> Result<NoEvents, NativeV2CliError> {
-        unavailable()
+    ) -> Result<ScriptedWatch, NativeV2CliError> {
+        self.watch.clone().map_or_else(unavailable, Ok)
     }
 
     async fn run_logs(

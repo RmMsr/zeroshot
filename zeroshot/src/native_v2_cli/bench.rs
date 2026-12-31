@@ -41,6 +41,8 @@ mod measurements;
 mod parts;
 #[path = "bench/place.rs"]
 mod place;
+#[path = "bench/progress.rs"]
+mod progress;
 #[path = "bench/run.rs"]
 mod run;
 #[path = "bench/sample.rs"]
@@ -105,9 +107,16 @@ pub enum BenchCommand {
     ///
     /// The final files become one commit on the start commit, on the new local branch
     /// zeroshot-bench/SCENARIO/SAMPLE-ID. The sample and a patch of the same change are stored in
-    /// benchmarks/SCENARIO/SAMPLE-ID of the Zeroshot state folder. Prints one JSON document with
-    /// this path and the sample: starting conditions, host, outcome, wall time, token usage, loop
-    /// retries, delivery and gradings. Progress is written to stderr.
+    /// benchmarks/SCENARIO/SAMPLE-ID of the Zeroshot state folder.
+    ///
+    /// Streams newline-delimited JSON (NDJSON) to stdout, one object per line, as events happen. A
+    /// line with `event` set to `stage_started` reports the start of the `stage` `warmup`, `measured`,
+    /// `delivery` or `grading`. The measured run writes the same lines as a foreground
+    /// `zeroshot run`: first its `runId`, then its status events. The lines of the warm-up run and of
+    /// a review grader have the additional field `stage`. The last line holds the `path` and the
+    /// `sample`: starting conditions, host, outcome, wall time, token usage, loop retries, delivery
+    /// and gradings. It is written whenever a sample was stored. Warnings, errors and the output of a
+    /// check command are written to stderr.
     ///
     /// If the scenario names a `grader`, it grades the result after the delivery in a clean checkout
     /// of its own: a command that passes or fails, or a review that counts findings. A command runs

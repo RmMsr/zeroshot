@@ -19,6 +19,7 @@ use crate::native_v2_cli::bench::grading::{CheckConditions, Grading, GradingCond
 use crate::native_v2_cli::bench::host::Host;
 use crate::native_v2_cli::bench::local_run::{EndedRun, FORCE_STOPPED, Interrupt, Session, remove};
 use crate::native_v2_cli::bench::place::Place;
+use crate::native_v2_cli::bench::progress::Stage;
 use crate::native_v2_cli::bench::sample::{Measured, Outcome};
 use crate::native_v2_cli::{NativeV2CliBackend, NativeV2CliError};
 use crate::native_v2_runner::conversations::process_cwd;
@@ -49,7 +50,8 @@ impl PreparedGrader {
             patch,
             head,
         } = *subject;
-        eprintln!("zeroshot: grading sample {sample}");
+        let stage = Stage::Grading { sample_id: sample };
+        session.progress.started(&stage);
         let checkout = Checkout::reserve(&place.checkouts)?;
         let stored = StoredResult {
             repository: &place.root,
@@ -218,8 +220,8 @@ impl PreparedCheck {
     }
 }
 
-/// Passes on what the command writes until it has ended. Stdout of this process holds only the
-/// JSON document, so everything goes to stderr.
+/// Passes on what the command writes until it has ended. Stdout of this process holds only
+/// JSON of its own, so everything goes to stderr.
 async fn follow(
     mut process: ProcessSession,
     mut errors: mpsc::Receiver<Option<ProcessOutputChunk>>,
