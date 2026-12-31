@@ -1,7 +1,9 @@
 //! What each node of an ended run did, derived from its ledger.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use openengine_cluster_protocol::{GraphNode, NodeName, RunId, TokenUsage, UnixTimestampMillis};
+use openengine_cluster_protocol::{
+    GraphNode, ModelId, NodeName, RunId, TokenUsage, UnixTimestampMillis,
+};
 use openengine_cluster_server::admission::VerifiedGraph;
 use openengine_cluster_server::graph_verifier::graph_node_children;
 
@@ -43,6 +45,9 @@ pub struct ExecutableBreakdown {
     /// `None` when no execution reported usage.
     pub token_usage: Option<TokenUsage>,
     pub cost: CostSum,
+    /// The models that answered the node's own agent in any of its executions, never an empty set.
+    /// `None` when that is not known for each of them, and for nodes that are not agents.
+    pub resolved_models: Option<BTreeSet<ModelId>>,
 }
 
 /// Time of executions, split as [`InvocationMeasurement`] defines it. Known parts add up to the
@@ -198,7 +203,7 @@ fn record(executions: &mut Executions, stored: &StoredRunEvent) -> Result<(), Ru
             measurement,
         } => {
             if let Some(execution) = executions.get_mut(execution) {
-                execution.invocations.push(*measurement);
+                execution.invocations.push(measurement.clone());
             }
         }
         RunEvent::TokenUsageObserved { execution, usage } => {
@@ -279,7 +284,7 @@ impl Execution {
 
     /// `None` without any measurement, as in ledgers from before they existed, or when one was lost.
     fn measurements(&self) -> Option<Vec<InvocationMeasurement>> {
-        let measurements: Option<Vec<_>> = self.invocations.iter().copied().collect();
+        let measurements: Option<Vec<_>> = self.invocations.iter().cloned().collect();
         measurements.filter(|measurements| !measurements.is_empty())
     }
 
@@ -335,12 +340,17 @@ fn break_down(stored: StoredRun, executions: &Executions) -> RunBreakdown {
         match node {
             GraphNode::Step(_) | GraphNode::Verifier(_) => {
                 let binding = stored.admitted.runtime.nodes().get(node.name());
-                let own = executions
+                let own: Vec<_> = executions
                     .values()
-                    .filter(|execution| &execution.node == node.name());
+                    .filter(|execution| &execution.node == node.name())
+                    .collect();
                 let is_verifier = matches!(node, GraphNode::Verifier(_));
                 let mut entry = ExecutableBreakdown::unreached(node.name(), is_verifier);
-                own.for_each(|execution| entry.add(execution, binding));
+                own.iter()
+                    .for_each(|execution| entry.add(execution, binding));
+                if matches!(binding, Some(NodeRuntimeBinding::Agent { .. })) {
+                    entry.resolved_models = resolved_models(&own);
+                }
                 nodes.push(NodeBreakdown::Executable(entry));
             }
             GraphNode::Loop(_) => nodes.push(NodeBreakdown::Loop {
@@ -364,7 +374,7 @@ fn break_down(stored: StoredRun, executions: &Executions) -> RunBreakdown {
 }
 
 impl ExecutableBreakdown {
-    fn unreached(node: &NodeName, is_verifier: bool) -> Self {
+    pub(crate) fn unreached(node: &NodeName, is_verifier: bool) -> Self {
         Self {
             node: node.clone(),
             is_verifier,
@@ -373,6 +383,7 @@ impl ExecutableBreakdown {
             time: TimeSplit::ZERO,
             token_usage: None,
             cost: CostSum::default(),
+            resolved_models: None,
         }
     }
 
@@ -387,6 +398,20 @@ impl ExecutableBreakdown {
             mark_usage_incomplete(&mut self.token_usage);
         }
     }
+}
+
+/// All models of the executions of one agent node. One that is missing would make the others look
+/// complete, so every harness that ran has to be known with its models.
+fn resolved_models(executions: &[&Execution]) -> Option<BTreeSet<ModelId>> {
+    let mut models = BTreeSet::new();
+    for execution in executions {
+        for measurement in execution.measurements()? {
+            if !measurement.started_no_harness() {
+                models.extend(measurement.models?);
+            }
+        }
+    }
+    (!models.is_empty()).then_some(models)
 }
 
 /// Keeps the known tokens as a part of an unknown sum.

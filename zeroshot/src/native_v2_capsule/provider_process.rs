@@ -71,7 +71,7 @@ pub(crate) use provider_file::ProviderFile;
 pub(crate) use provider_file::{write_provider_file, write_provider_file_below};
 
 pub(crate) use contained::ProviderProcess;
-pub(crate) use measurement::{InvocationClock, StatedCost, stated_cost};
+pub(crate) use measurement::{HarnessReport, InvocationClock, StatedCost, StatedModels, stated_cost};
 pub(crate) use filesystem::{
     ProviderExecution, ProviderExecutionFiles, ProviderFilesystemConfig, copy_workspace_entry,
     copy_workspace_entry_until_stopped, copy_workspace_entry_with_options, WorkspaceCopyOptions,

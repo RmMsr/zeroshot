@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 #[cfg(unix)]
 use std::path::Path;
@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use openengine_cluster_protocol::{NodeName, RunId, TokenCount, WorkerOutcome, WorkerRef};
+use openengine_cluster_protocol::{ModelId, NodeName, RunId, TokenCount, WorkerOutcome, WorkerRef};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
@@ -135,6 +135,9 @@ fn measurement() -> InvocationMeasurement {
         duration_ms: 1_200,
         tool_ms: None,
         cost_nano_usd: Some(4_500_000),
+        models: Some(BTreeSet::from([
+            ModelId::new("gpt-5.6-2026-11-02").assert_value()
+        ])),
     }
 }
 

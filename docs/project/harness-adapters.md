@@ -204,14 +204,18 @@ authoritative response validation, bounded corrections, reusable sessions, live 
 that reports uncertainty when totals are incomplete.
 
 Record one measurement for each harness process, also after a failure or cancellation. An adapter that
-finishes its turns with the shared `provider_process::turn` helpers implements `tool_time` and
-`cost_nano_usd` of `ProviderTranscript`; others call `DriverControl::record_invocation`:
+finishes its turns with the shared `provider_process::turn` helpers implements `tool_time`,
+`cost_nano_usd` and `models` of `ProviderTranscript`; others call `DriverControl::record_invocation`:
 
 - Duration: from before the process starts until it has ended.
 - Tool time: the time in which at least one tool call ran, collected with `ToolActivity`. Report it as
   unknown when the harness does not report both the start and the end of its tool calls.
 - Cost: the amount the harness states, read with `stated_cost`. Report nothing when it states none;
   never calculate one from tokens or prices.
+- Models: the models that answered the node's own agent, collected with `StatedModels`. Leave out
+  subagents and helper calls, and add `None` for a response that names no model. A harness that only
+  repeats the requested name does not report its model. Name the upstream source that shows where the
+  value comes from in a code comment.
 
 Model work that the harness hides, such as that of a subagent, makes both usage and cost unknown.
 

@@ -4,6 +4,7 @@ use openengine_cluster_testkit::assertions::AssertValue as _;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::native_v2_observability::history::breakdown::ExecutableBreakdown;
 use crate::native_v2_candidate::test_support::{full_graph, success_node, success_node_named};
 
 fn plan() -> Value {
@@ -75,9 +76,9 @@ fn each_agent_node_has_its_effective_harness_and_that_harness_version() {
         nodes,
         json!({
             "inherited": {"harness": "codex", "harnessVersion": "0.155.0", "provider": "openai",
-                "model": "gpt-5.6", "effort": "high"},
+                "model": "gpt-5.6", "resolvedModels": null, "effort": "high"},
             "own": {"harness": "claude", "harnessVersion": null, "provider": "anthropic",
-                "model": "opus", "effort": null},
+                "model": "opus", "resolvedModels": null, "effort": null},
         })
     );
 
@@ -85,6 +86,47 @@ fn each_agent_node_has_its_effective_harness_and_that_harness_version() {
     let conditions = planned(&plan()).observed(both);
     let own = &conditions.nodes[&NodeName::new("own").assert_value()];
     assert_eq!(own.harness_version.as_deref(), Some("2.1.0"));
+}
+
+/// The breakdown of a run in which these models answered the agent `own`.
+fn answered_by(models: Option<&[&str]>) -> RunBreakdown {
+    let own = NodeName::new("own").assert_value();
+    let mut node = ExecutableBreakdown::unreached(&own, false);
+    let model = |name: &&str| ModelId::new(*name).assert_value();
+    node.resolved_models = models.map(|models| models.iter().map(model).collect());
+    RunBreakdown {
+        nodes: vec![NodeBreakdown::Executable(node)],
+        busy_ms: None,
+    }
+}
+
+#[test]
+fn an_agent_node_has_the_models_that_its_harness_reported() {
+    let resolved = |models| {
+        let conditions = planned(&plan()).resolved(Some(&answered_by(models)));
+        (
+            serde_json::to_value(&conditions.nodes).assert_value(),
+            fingerprint(&conditions),
+        )
+    };
+    let (nodes, one) = resolved(Some(&["opus-a"]));
+    assert_eq!(nodes["own"]["model"], "opus");
+    assert_eq!(nodes["own"]["resolvedModels"], json!(["opus-a"]));
+    // The breakdown says nothing about this one, and its requested model is no answer.
+    assert_eq!(nodes["inherited"]["resolvedModels"], Value::Null);
+
+    let (_, other) = resolved(Some(&["opus-b"]));
+    assert_ne!(one, other);
+    let (nodes, both) = resolved(Some(&["opus-b", "opus-a"]));
+    assert_eq!(nodes["own"]["resolvedModels"], json!(["opus-a", "opus-b"]));
+    assert_eq!(resolved(Some(&["opus-a", "opus-b"])).1, both);
+    assert!(both != one && both != other);
+
+    let (nodes, unknown) = resolved(None);
+    assert_eq!(nodes["own"]["resolvedModels"], Value::Null);
+    let unread = planned(&plan()).resolved(None);
+    assert_eq!(fingerprint(&unread), unknown);
+    assert_eq!(unread, planned(&plan()));
 }
 
 #[test]
@@ -229,6 +271,13 @@ fn the_fingerprint_changes_with_every_condition_and_survives_storing() {
         ..facts(json!({}))
     };
     assert_ne!(fingerprint(&unknown.observed(lessons)), baseline);
+
+    let answered = planned(&plan).resolved(Some(&answered_by(Some(&["opus"]))));
+    assert_ne!(fingerprint(&answered), baseline);
+    let stored = serde_json::to_vec(&answered).assert_value();
+    let stored: Conditions = serde_json::from_slice(&stored).assert_value();
+    assert_eq!(stored, answered);
+    assert_eq!(fingerprint(&stored), fingerprint(&answered));
 
     let graph = planned_with(success_node_named("other"), &plan);
     assert_ne!(fingerprint(&graph), baseline);

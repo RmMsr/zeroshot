@@ -4,6 +4,7 @@
 //! harness/provider lanes and defines the neutral values exchanged by admission, the reducer, the
 //! runner, and the run ledger. It deliberately contains no admission or execution policy.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::marker::PhantomData;
 use std::num::NonZeroU64;
@@ -323,7 +324,7 @@ fn add_optional_tokens(
 /// - Agent time: the rest of the invocation. It includes waiting for the model and the provider's
 ///   own retries.
 /// - Waiting time: no harness invocation runs.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct InvocationMeasurement {
     pub duration_ms: u64,
@@ -333,6 +334,11 @@ pub struct InvocationMeasurement {
     /// US dollars as stated by the harness, in billionths so that sums stay exact. `None` when the
     /// harness stated no cost for all of the invocation; it is never computed from tokens.
     pub cost_nano_usd: Option<u64>,
+    /// The models that answered the node's own agent, as the harness names them. Those of subagents
+    /// and helper calls are left out. `None` when the harness does not report its model or a response
+    /// named none, and in ledgers from before this field. Empty when no response was seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<BTreeSet<ModelId>>,
 }
 
 impl InvocationMeasurement {
@@ -342,6 +348,8 @@ impl InvocationMeasurement {
         duration_ms: 0,
         tool_ms: Some(0),
         cost_nano_usd: Some(0),
+        // Ledgers from before this field hold this value too, so it must stay equal to theirs.
+        models: None,
     };
 
     pub(crate) fn started_no_harness(&self) -> bool {

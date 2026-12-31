@@ -131,7 +131,9 @@ impl GradingConditions {
         }
     }
 
-    /// Two gradings under equal conditions have the same fingerprint.
+    /// Equal for gradings by the same configuration. For a review that includes the models that
+    /// answered, see [`Conditions::fingerprint`]: when an agent of the reviewer was not reached, or its
+    /// models are unknown, the same configuration gets another fingerprint.
     pub(super) fn fingerprint(&self) -> Result<Sha256Digest, NativeV2CliError> {
         sorted_digest(self)
     }

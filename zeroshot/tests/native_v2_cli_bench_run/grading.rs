@@ -273,7 +273,7 @@ fn a_review_counts_its_findings_apart_from_the_measured_run() {
     assert_eq!(conditions["delivery"], "local");
     let reviewer = json!({"reviewer": {
         "harness": "codex", "harnessVersion": "0.155.0", "provider": "openai",
-        "model": "gpt-6.1-sol", "effort": "high"}});
+        "model": "gpt-6.1-sol", "resolvedModels": null, "effort": "high"}});
     assert_eq!(conditions["nodes"], reviewer);
     let postmortem = &conditions["runtimePlan"]["plan"]["globalAgents"]["postmortem"];
     assert_eq!(postmortem["enabled"], false);

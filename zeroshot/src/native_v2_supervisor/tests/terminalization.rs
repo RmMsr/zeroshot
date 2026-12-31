@@ -71,6 +71,7 @@ where
             duration_ms: 5,
             tool_ms: Some(1),
             cost_nano_usd: None,
+            models: None,
         }),
     };
     let run_id = &harness.supervisor.run_id;

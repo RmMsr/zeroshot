@@ -238,12 +238,19 @@ impl<'a, B: NativeV2CliBackend> Session<'a, B> {
         })
     }
 
-    /// What a run really started with. Facts that its controller did not leave stay unknown.
-    pub(super) async fn conditions(&self, planned: &Conditions, run_id: &RunId) -> Conditions {
+    /// What a run really started with, and the models that answered in it. Facts that its controller
+    /// did not leave stay unknown, and so do the models when the history could not be read.
+    pub(super) async fn conditions(
+        &self,
+        planned: &Conditions,
+        run_id: &RunId,
+        breakdown: Option<&RunBreakdown>,
+    ) -> Conditions {
         let observed = self.backend.local_run_conditions(run_id).await;
         planned
             .clone()
             .observed(observed.ok().flatten().unwrap_or_default())
+            .resolved(breakdown)
     }
 
     /// An error means that certainly no run was admitted. When that is open after a failed

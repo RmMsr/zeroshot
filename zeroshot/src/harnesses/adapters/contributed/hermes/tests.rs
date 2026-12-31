@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use openengine_cluster_protocol::WorkerOutcome;
+use openengine_cluster_protocol::{ModelId, WorkerOutcome};
 use openengine_cluster_testkit::assertions::AssertValue;
 use serde_json::json;
 
@@ -126,8 +126,17 @@ async fn native_uncached_input_is_preserved_with_both_cache_buckets() {
 }
 
 /// Runs one invocation with `turn` in place of the turn's text and `closed` as the closing event.
+/// It succeeds if there is one.
 #[cfg(unix)]
 async fn measured(turn: &str, closed: Option<&str>) -> InvocationMeasurement {
+    let (succeeded, measurement) = attempted(turn, closed).await;
+    assert_eq!(succeeded, closed.is_some());
+    measurement
+}
+
+/// Like `measured`, and answers whether the invocation succeeded.
+#[cfg(unix)]
+async fn attempted(turn: &str, closed: Option<&str>) -> (bool, InvocationMeasurement) {
     let directory = TestDirectory::new("hermes-measurement");
     let text = "emit({'type':'text','text':init['authority'].get('apiKey') or 'native text'})";
     let mut source = fixture("{\"response\":null}", closed.is_some()).replace(text, turn);
@@ -145,11 +154,10 @@ async fn measured(turn: &str, closed: Option<&str>) -> InvocationMeasurement {
         }
         measurements
     };
-    let (outcome, measurements) = tokio::join!(adapter.run(invocation(&[]), control), drain);
-    assert_eq!(outcome.is_ok(), closed.is_some());
+    let (outcome, mut measurements) = tokio::join!(adapter.run(invocation(&[]), control), drain);
     assert_eq!(measurements.len(), 1);
     assert!(measurements[0].duration_ms > 0);
-    measurements[0]
+    (outcome.is_ok(), measurements.remove(0))
 }
 
 #[cfg(unix)]
@@ -170,6 +178,44 @@ async fn cost_is_what_the_closed_bridge_states() {
         assert_eq!(measurement.tool_ms, Some(0));
     }
     assert_eq!(measured("pass", None).await.cost_nano_usd, None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_models_are_those_that_the_bridge_forwards() {
+    const CLOSED: Option<&str> = Some("'type':'closed','clean':True");
+    let answered = |model: &str| format!("emit({{'type':'response_model','model':{model}}})");
+    let [first, second, unnamed] = ["'model-b'", "'model-a'", "None"].map(answered);
+    let model = |name| ModelId::new(name).assert_value();
+    let both = [model("model-a"), model("model-b")].into();
+    for (turn, models) in [
+        ("pass".to_owned(), Some(BTreeSet::new())),
+        ([&*first, &second, &first].join("; "), Some(both)),
+        ([&*first, &unnamed].join("; "), None),
+    ] {
+        assert_eq!(measured(&turn, CLOSED).await.models, models, "{turn}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_bridge_event_leaves_the_models_unknown() {
+    let named = "emit({'type':'response_model','model':'model-a'})";
+    // The bridge still closes cleanly.
+    let closed = Some("'type':'closed','clean':True");
+    for lost in ["'{'", "'x' * (64 * 1024 * 1024 + 1)"] {
+        let turn = format!("{named}; print({lost}, flush=True)");
+        let (succeeded, measurement) = attempted(&turn, closed).await;
+        assert!(!succeeded, "{lost}");
+        assert_eq!(measurement.models, None, "{lost}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_bridge_that_does_not_close_leaves_the_models_unknown() {
+    let named = "emit({'type':'response_model','model':'model-a'})";
+    assert_eq!(measured(named, None).await.models, None);
 }
 
 #[cfg(unix)]

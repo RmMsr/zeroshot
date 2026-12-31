@@ -270,7 +270,9 @@ fn optional_token(value: Option<&Value>) -> Option<Option<TokenCount>> {
 
 // Tool time stays unknown. `opencode run` writes a tool part only after the call has finished, and
 // its `state.time.start` is the moment the model began to write the tool input, not the start of
-// the call: packages/cli/src/run/noninteractive.ts at the revision above.
+// the call: packages/cli/src/run/noninteractive.ts at the revision above. The models stay unknown too:
+// its step events have none, and the `session.step.started` behind them holds the selected model, which
+// is the requested one.
 impl ProviderTranscript for OpenCodeTranscript {
     fn push(&mut self, bytes: &[u8]) -> Vec<ProviderEmission> {
         let records = self.lines.push(bytes);

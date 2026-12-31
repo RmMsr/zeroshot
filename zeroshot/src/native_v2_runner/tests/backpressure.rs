@@ -120,14 +120,15 @@ async fn an_invocation_measurement_survives_cancellation_and_overflow() {
         duration_ms: 25,
         tool_ms: Some(5),
         cost_nano_usd: None,
+        models: None,
     };
     let (control, mut durable) = saturated_cancelled_control().await;
-    control.record_invocation(Some(measured)).await;
+    control.record_invocation(Some(measured.clone())).await;
     for _ in 1..CANCELLED_TERMINAL_CAPACITY {
         control.record_token_usage(None).await.assert_value();
     }
     // There is no room left, which must not block or fail the node.
-    let recorded = control.record_invocation(Some(measured));
+    let recorded = control.record_invocation(Some(measured.clone()));
     tokio::time::timeout(Duration::from_millis(100), recorded)
         .await
         .assert_value();

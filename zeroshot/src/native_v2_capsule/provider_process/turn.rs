@@ -1,16 +1,18 @@
 //! Shared streamed-turn exchange, cancellation, usage, and confirmed cleanup.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::FutureExt;
+use openengine_cluster_protocol::ModelId;
 use tokio::time::Instant;
 
 use crate::execution::process::{ProcessRunnerError, ProcessSessionCommand, ProcessSessionOutput};
 use crate::native_v2_capsule::provider_process::{
-    InvocationClock, LiveInput, ProcessExchange, ProcessInputFailure, ProviderExecutionFiles,
-    ProviderProcess, ProviderProcessFailure, ProviderProcessFailureKind, exchange_process_io,
-    open_provider_process, process_failure_context, process_failure_detail,
+    HarnessReport, InvocationClock, LiveInput, ProcessExchange, ProcessInputFailure,
+    ProviderExecutionFiles, ProviderProcess, ProviderProcessFailure, ProviderProcessFailureKind,
+    exchange_process_io, open_provider_process, process_failure_context, process_failure_detail,
     process_failure_evidence, report_cleanup_failure, require_process_cleanup,
 };
 use crate::native_v2_runner::{DriverControl, LiveOutput, NodeRunnerError};
@@ -32,6 +34,11 @@ pub(crate) trait ProviderTranscript: Send {
     /// Cost of the whole invocation as the harness states it, in billionths of a US dollar. Never
     /// computed from tokens.
     fn cost_nano_usd(&self) -> Option<u64> {
+        None
+    }
+    /// The models that answered the node's own agent, see [`super::StatedModels`]. `None` unless the
+    /// harness reports them; the requested model never stands in for them.
+    fn models(&self) -> Option<BTreeSet<ModelId>> {
         None
     }
     fn is_success(&self) -> bool;
@@ -168,11 +175,12 @@ impl<'a, T: ProviderTranscript> EndedTurn<'a, T> {
             .control
             .record_token_usage(self.transcript.token_usage())
             .await;
-        let measurement = self.clock.measure(
-            self.ended,
-            self.transcript.tool_time(self.ended),
-            self.transcript.cost_nano_usd(),
-        );
+        let report = HarnessReport {
+            tool_time: self.transcript.tool_time(self.ended),
+            cost_nano_usd: self.transcript.cost_nano_usd(),
+            models: self.transcript.models(),
+        };
+        let measurement = self.clock.measure(self.ended, report);
         self.control.record_invocation(Some(measurement)).await;
         usage
     }
