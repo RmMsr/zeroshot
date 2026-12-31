@@ -905,57 +905,81 @@ Drift needs two baseline samples in the window. With only one, the command stops
 
 ### Read the comparison
 
-With `--as-text`, `bench compare` prints the comparison for reading:
+With `--as-text`, `bench compare` prints the comparison as a card for reading:
 
 ```console
 zeroshot bench compare status-json --experiment "terse prompt" --as-text
 ```
 
-This is a part of the output for three baseline samples and one of an experiment:
+This is the output for four baseline samples and three of an experiment:
 
 ```{ .text .docs-wide }
-Scenario status-json: experiment "terse prompt"
+── status-json ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+○ BASELINE  latest baseline, last 7 days · 4 samples, 4 succeeded
+  2026-12-26 01:53 UTC  01a2b16c-1dae-7c02-8e10-d83cbcd72eb1  succeeded
+  2026-12-27 01:53 UTC  01a2b26c-1dae-7c02-8e10-d83cbcd72eb2  succeeded
+  2026-12-28 01:53 UTC  01a2b36c-1dae-7c02-8e10-d83cbcd72eb3  succeeded
+  2026-12-29 01:53 UTC  01a2b46c-1dae-7c02-8e10-d83cbcd72eb4  succeeded
 
-Baseline: 3 samples within 7 days
-  2026-12-24 01:53:54 UTC  01a2b16c-1dae-7c02-8e10-d83cbcd72eb1  succeeded
-  2026-12-26 01:53:54 UTC  01a2b26c-1dae-7c02-8e10-d83cbcd72eb2  succeeded
-  2026-12-28 01:53:54 UTC  01a2b36c-1dae-7c02-8e10-d83cbcd72eb3  succeeded
-
-Compared: 1 sample
-  2026-12-28 21:05:54 UTC  01a2b46c-1dae-7c02-8e10-d83cbcd72eb4  succeeded
-
-Warning: the compared side has only 1 sample; with fewer than 3, a difference can be chance
-Note: differences are the median of the compared side minus the median of the baseline
-
-Measurements
-                                      MEDIAN             RANGE               KNOWN   SINGLE VALUES
-  wallTimeMs              baseline    15m 05s            14m 30s - 18m 32s   3 of 3  15m 05s, 18m 32s, 14m 30s
-                          compared    10m 40s            10m 40s - 10m 40s   1 of 1  10m 40s
-                          difference  -4m 25s (-29.3%)
-  tokenUsage.inputTokens  baseline    330,000*           318,000 - 402,000*  3 of 3  330,000, 402,000, 318,000*
-                          compared    251,000            251,000 - 251,000   1 of 1  251,000
-                          difference  -79,000* (-23.9%)
-  * incomplete: a part of the work reported no value, so this is only the known part
-
-Starting conditions
-  different
-    PART                            BASELINE                        COMPARED
-    graph                           3b9d3b9d3b9d                    77e077e077e0
-    nodes.implement.harnessVersion  2.0.1 (1 of 3), 2.0.2 (2 of 3)  2.0.2
-  different (tags and host, not part of the fingerprint)
-    PART        BASELINE     COMPARED
-    tags.build  not present  3f9c2ab
+● COMPARED  experiment "terse prompt" · 3 samples, 3 succeeded
+  2026-12-29 21:05 UTC  01a2b56c-1dae-7c02-8e10-d83cbcd72eb5  succeeded
+  2026-12-29 21:40 UTC  01a2b66c-1dae-7c02-8e10-d83cbcd72eb6  succeeded
+  2026-12-29 22:15 UTC  01a2b76c-1dae-7c02-8e10-d83cbcd72eb7  succeeded
+── Time ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                         -4h   -30m   -5m  -1m    0    +1m  +5m  +30m    +4h   Majority range (full range)
+wallTimeMs
+  baseline       15m 18s                    ──────○───             ◦         14m 30s - 15m 30s (14m 30s - 48m 00s)
+  compared       10m 40s               ●          │                          10m 12s - 11m 20s
+  delta          -4m 38s               ███████████│                          -30.2%
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+delivery.timeMs
+  baseline           0ms                          ○                          0ms - 0ms
+  compared           0ms                          ●                          0ms - 0ms
+  delta              0ms                          │                          n/a
+── Tokens and cost ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+                         ÷10          ÷3  ÷2    same    ×2  ×3           ×10   Majority range (full range)
+tokenUsage.inputTokens
+  baseline       332,000*                         ○ ◦                        318,000 - 334,000* (318,000 - 402,000*)
+  compared       251,000                       ●━ │                          238,000 - 262,000
+  delta          -81,000*                      ███│                          -24.4%
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+tokenUsage.outputTokens
+  baseline        13,725*                        ─○ ◦                        12,900 - 13,800* (12,900 - 17,400*)
+  compared        52,000                          │            ━●            47,500 - 55,100
+  delta          +38,275*                         │██████████████            +278.9%
+── Counts ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                             Majority range (full range)
+loopIterations
+  baseline             1                                                     1 - 1 (1 - 3)
+  compared             1                                                     1 - 1
+  delta                0                                                     0.0%
+── Starting conditions ─────────────────────────────────────────────────────────────────────────────────────────────────────
+                                      baseline                        compared
+graph                                 3b9d3b9d3b9d                    77e077e077e0
+nodes.implement.harnessVersion        2.0.1 (1 of 4), 2.0.2 (3 of 4)  2.0.2
+tags.build                            not present                     3f9c2ab
+── Notes ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Differences are the median of the compared side minus the median of the baseline.
+Unknown on both sides: time.totalMs, time.agentMs, time.toolMs, time.waitingMs, time.outsideNodesMs, tokenUsage.cacheReadInputTokens, tokenUsage.cacheCreationInputTokens, cost.usd, retries, executions, attemptRetries
+* incomplete: a part of the work reported no value, so this is only the known part
+Cannot be confirmed as equal, because a value is unknown: nodes.implement.resolvedModels
 ```
 
-The harness was updated during the baseline, so a part of the difference may come from that and not from
-the experiment.
+The experiment was faster and read fewer input tokens, but it wrote far more output tokens. The harness
+was updated during the baseline, so a part of the difference may come from that and not from the experiment.
 
-- **Medians are compared.** The difference is the median of the compared side minus the median of the
+The card lists the samples of both sides, then the measurements, the
+[starting conditions](#differing-conditions) that differ, any [gradings](#compared-gradings) and the notes.
+Each measurement has the median of both sides on the left, a graph in the middle and the ranges on the right:
+
+- **Medians are compared.** `delta` is the median of the compared side minus the median of the
   baseline, absolute and in percent of the baseline. It is `n/a` in percent when the baseline is 0. A
   median is not distorted by one unusual run.
-- **Single values and range show how firm that is.** If the values of both sides overlap, the difference
-  can be chance. Fewer than three samples on a side give a warning, but the comparison is complete.
-- **`unknown` is not zero.** Unknown values are left out of range, median and difference.
+- **The ranges show how firm that is.** If the values of both sides overlap, the difference can be
+  chance. Fewer than three samples on a side give a warning, but the comparison is complete.
+- **`unknown` is not zero.** Unknown values are left out of ranges, median and difference. When a side
+  does not know all its values, it states how many it knows, for example `2 of 3 known`. Measurements
+  that are unknown on both sides are only named in the notes.
 - **`*` marks incomplete values.** Token usage or cost with `complete: false` is only the known part. The
   mark is also on every range, median and difference that uses such a value.
 - **Failed runs count.** They are results and stay in all measurements. Their time and tokens cover only
@@ -965,11 +989,63 @@ Measurements have the names of their [fields in the sample](#read-a-sample). The
 of graders are not part of them. Values of single nodes are not compared; read
 [`nodes`](#nodes) in `sample.json` for them.
 
+#### Majority range and full range
+
+The majority range is the shortest range between two known values that holds at least 75% of the known
+values, rounded up: 3 of 4, 4 of 5 or 6 of 8. If several ranges are equally short, the one whose centre is
+closest to the median counts, and then the lower one. With up to three values it is the full range.
+
+The full range goes from the smallest to the largest known value. It follows in parentheses when it
+differs. No value is removed as an outlier: the median, the full range and the JSON document use all known
+values.
+
+One median can hide that a side has two kinds of runs. A note such as
+`wallTimeMs: baseline has two groups, 2 samples near 3m 56s and 2 near 13m 42s` names such a side. It
+appears when the largest gap between neighbouring values is more than half of the full range and at least two
+values are on each side of the gap.
+
+#### Graph
+
+The centre line is the median of the baseline, and every other value is drawn by its distance to it:
+
+| Symbol      | Meaning                                                             |
+| ----------- | ------------------------------------------------------------------- |
+| `─` and `━` | Majority range of the baseline and of the compared side             |
+| `○` and `●` | Median of the baseline and of the compared side                     |
+| `◦` and `•` | Smallest or largest value, when it is outside the majority range    |
+| `│`         | Centre line, where nothing else is drawn                            |
+| `█`         | Delta, a bar from the median of the baseline to the compared median |
+| `◀` and `▶` | At least one value is beyond this end of the scale                  |
+
+When several symbols fall into one place, only the most important one is visible: an arrow, then the median,
+then a smallest or largest value, then the line. Without a bar, both medians are in the same place.
+
+Both scales are fixed, so you can compare the graphs of different comparisons. They are logarithmic: a small
+change near the centre is visible, and a large one still fits.
+
+- **Time** shows the absolute difference to the baseline median, up to 4 hours in both directions. A bar of
+  the same length therefore means the same number of minutes for a short and for a long measurement.
+- **Tokens and cost** show the ratio to the baseline median, from a tenth (`÷10`) to ten times (`×10`).
+  `same` is the centre.
+
+Some measurements have numbers only: counts and review findings, a measurement that one side does not know,
+and tokens or cost when the baseline median is 0.
+
+#### Colour and width
+
+In a terminal, the two sides also have a colour each. It never rates a change as good or bad, and the symbols
+tell the sides apart without it. Set [`NO_COLOR`](https://no-color.org) to any value to turn colour off.
+Output to a file or a pipe has no colour and always the full width.
+
+In a narrow terminal the graph keeps its size, and the ranges move instead: first the full range gets a line
+of its own, then, for example at 80 columns, all ranges and percentages go below their row.
+
 ### Differing conditions
 
-The comparison lists every starting condition for which not all samples agree, also when the baseline
-itself is mixed. Each value has the number of samples that share it. `not present` means that the part
-does not exist there, for example a node that only the other graph has.
+The comparison lists every starting condition that is known to differ between samples, also when the
+baseline itself is mixed. A value that not all samples of a side have is followed by their number, such as
+`(1 of 4)`. `not present` means that the part does not exist there, for example a node that only the other
+graph has.
 
 In text output, several [resolved models](#resolved-models) of one node are joined with `+`, as in
 `claude-opus-5 + claude-opus-5-6`. They are one value; other values are separated by commas.
@@ -980,27 +1056,26 @@ conditions that Zeroshot cannot detect, and another machine explains other times
 `not reached` stands for the resolved models of an agent node that the run did not reach. No model
 answered there, so this alone is no difference and is shown only beside models that do differ.
 
-Parts whose value is unknown for some samples are listed separately, because nobody can tell whether
-they are equal. So are efforts that are left to the harness, unless the rest of the node
-[confirms them](#effort-that-is-not-set). Samples whose conditions are unknown as a whole are named.
+Parts whose value is unknown for some samples are not in the list, because nobody can tell whether they are
+equal. So are efforts that are left to the harness, unless the rest of the node
+[confirms them](#effort-that-is-not-set). One note names all these parts; the JSON document has them with
+their values. Another note names the samples whose conditions are unknown as a whole.
 
-When the efforts of all agent nodes have the same values and the same result, they share one row in text
-output, in `bench history` as well. Here a harness that does not report its model ran a graph with three
-agent nodes, and no effort was set:
+When the efforts of all agent nodes have the same values and the same result, they share one row or one name
+in text output, in `bench history` as well. Here a harness that does not report its model ran a graph with
+three agent nodes, and no effort was set:
 
 ```{ .text .docs-wide }
-Starting conditions
-  no known difference, but not everything is known
-  cannot be confirmed as equal, because a value is unknown or left to the harness
-    PART                             BASELINE         COMPARED
-    effort (all 3 agent nodes)       harness default  harness default
-    nodes.acceptance.resolvedModels  unknown          unknown
-    nodes.code.resolvedModels        unknown          unknown
-    nodes.worker.resolvedModels      unknown          unknown
+── Starting conditions ─────────────────────────────────────────────────────────────────────────────────────────────────────
+no known difference, but not everything is known
+── Notes ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Differences are the median of the compared side minus the median of the baseline.
+Unknown on both sides: time.totalMs, time.agentMs, time.toolMs, time.waitingMs, time.outsideNodesMs, tokenUsage.inputTokens, tokenUsage.outputTokens, tokenUsage.cacheReadInputTokens, tokenUsage.cacheCreationInputTokens, cost.usd, retries, loopIterations, executions, attemptRetries
+Cannot be confirmed as equal, because a value is unknown or left to the harness: effort (all 3 agent nodes), nodes.acceptance.resolvedModels, nodes.code.resolvedModels, nodes.worker.resolvedModels
 ```
 
-Otherwise, or with only one agent node, each listed node has a row of its own, such as
-`nodes.worker.effort`. JSON output always lists each node.
+Otherwise, or with only one agent node, each node is listed on its own, such as `nodes.worker.effort`. JSON
+output always lists each node.
 
 ### Compared gradings
 
@@ -1020,11 +1095,15 @@ result. A new grading with `--like` does not always help, so prefer a reviewer w
 - `not_graded` is no result. It is neither a failed check nor a review without findings.
 - Parts such as a `harnessVersion` or `resolvedModels` that are unknown are named, because an equal
   fingerprint cannot confirm them as equal. Efforts that are a
-  [harness default](#effort-that-is-not-set) are named on a line of their own, unless the version of the
+  [harness default](#effort-that-is-not-set) are named in a note of their own, unless the version of the
   harness and the resolved models are known.
 
-Configurations with results on one side only and samples without a result are named, but not compared. To
-include such a sample, repeat the recorded configuration with
+The notes at the end of the card hold everything that limits a grader's result: these parts, warnings about
+few samples, and [two groups](#majority-range-and-full-range) of findings. Each one names its grader by
+kind and short fingerprint, such as `review 3b9d3b9d3b9d`.
+
+Configurations with results on one side only are listed, but not compared. Samples without a result are named
+in the notes. To include such a sample, repeat the recorded configuration with
 [`zeroshot bench grade SAMPLE --like OTHER-SAMPLE`](#grade-a-stored-sample).
 
 ### Skipped samples
@@ -1040,13 +1119,17 @@ to keep their histories apart.
 
 ### Use the result in scripts
 
-`bench compare` prints one JSON document by default, `bench history` with `--json`. The document has the
-same content as the text, but with exact values in the units of the sample and with complete digests.
-Unknown measurements are `null`. A value marked with
+`bench compare` prints one JSON document by default, `bench history` with `--json`. The document has exact
+values in the units of the sample and complete digests. For `bench compare` it also has what the text leaves
+out: the single value of each sample, the values of
+[conditions that cannot be confirmed as equal](#differing-conditions) and the difference between the success
+rates. Unknown measurements are `null`. A value marked with
 [`*`](#read-the-comparison) in the text has `incomplete: true`; for single values of `bench compare`, see
 `incompleteValues`.
 
 In `bench compare`, the `values` of each measurement have the same order as the `samples` of that side.
+`range` is the full range and `majorityRange` the [majority range](#majority-range-and-full-range), each with
+`minimum` and `maximum`, or `null` when no value is known.
 `warnings` holds the warnings about the two sides, and `gradings.groups[].warnings` those about a grader.
 
 In both commands, a part of the starting conditions has a `state`:

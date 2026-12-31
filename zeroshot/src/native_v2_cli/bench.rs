@@ -47,6 +47,8 @@ mod run;
 mod sample;
 #[path = "bench/scenario.rs"]
 mod scenario;
+#[path = "bench/terminal.rs"]
+mod terminal;
 #[cfg(test)]
 #[path = "bench/test_support.rs"]
 mod test_support;
@@ -181,11 +183,13 @@ pub enum BenchCommand {
     /// samples of that experiment with the same task are compared with it, however old they are. Without
     /// it, the newest baseline sample is compared with the baseline samples before it, which shows drift.
     ///
-    /// Shows for each measurement the single values, the range and the median of both sides. Differences
-    /// are those between the medians, absolute and relative to the baseline. Unknown values are left out
-    /// and never count as zero. Fewer than three samples on a side give a warning, not an error. The
-    /// comparison also names the starting conditions, tags and host values that differ or cannot be
-    /// confirmed as equal, and compares gradings of the same grader configuration.
+    /// Shows for each measurement the median, the majority range and the full range of both sides, and the
+    /// difference between the medians, absolute and relative to the baseline. The majority range is the
+    /// shortest one that holds at least 75% of the known values; no value is removed as an outlier. Unknown
+    /// values are left out and never count as zero. A note names a side whose values form two groups, and
+    /// fewer than three samples on a side give a warning, not an error. The comparison also names the
+    /// starting conditions, tags and host values that differ or cannot be confirmed as equal, and compares
+    /// gradings of the same grader configuration.
     ///
     /// When the window holds no baseline sample, the baseline is stale. The command then compares
     /// nothing and names the ways out: a new `zeroshot bench run`, or a longer window if it would hold
@@ -193,8 +197,11 @@ pub enum BenchCommand {
     /// created, and no remote is contacted.
     ///
     /// Prints one JSON document with the exact values, or with --as-text the human-readable comparison
-    /// with rounded values. A record that this version cannot read is skipped: it is listed in
-    /// `unreadable` of the document, or named on stderr with --as-text.
+    /// with rounded values. The text form is a card that draws medians, ranges and differences of time,
+    /// tokens and cost on fixed scales. It adapts to the width of a terminal and uses colour only there,
+    /// unless NO_COLOR is set. The single value of each sample is only in the JSON document. A record that
+    /// this version cannot read is skipped: it is listed in `unreadable` of the document, or named on stderr
+    /// with --as-text.
     ///
     /// The exit code is 0 for every comparison, whatever it shows. Any other exit code means that there
     /// was nothing to compare; then stdout is empty and stderr has the reason.
@@ -235,8 +242,11 @@ fn current_directory() -> Result<PathBuf, NativeV2CliError> {
 }
 
 /// Executes the commands that need no backend. `None` leaves the command to [`run`] or
-/// [`grade`].
-pub(super) async fn execute(command: &BenchCommand) -> Result<Option<Answer>, NativeV2CliError> {
+/// [`grade`]. `is_terminal` tells whether the answer is written to a terminal on stdout.
+pub(super) async fn execute(
+    command: &BenchCommand,
+    is_terminal: bool,
+) -> Result<Option<Answer>, NativeV2CliError> {
     match command {
         BenchCommand::AddScenario {
             from_commit,
@@ -256,7 +266,9 @@ pub(super) async fn execute(command: &BenchCommand) -> Result<Option<Answer>, Na
             Ok(Some(Answer::Json(listed)))
         }
         BenchCommand::History(arguments) => history::execute(arguments).await.map(Some),
-        BenchCommand::Compare(arguments) => compare::execute(arguments).await.map(Some),
+        BenchCommand::Compare(arguments) => {
+            compare::execute(arguments, is_terminal).await.map(Some)
+        }
         BenchCommand::Run(_) | BenchCommand::Grade(_) => Ok(None),
     }
 }

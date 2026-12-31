@@ -55,16 +55,25 @@ pub(super) fn short_digest(digest: &str) -> String {
 
 /// UTC. A time that no calendar has is written as it is stored.
 pub(super) fn time(at: UnixTimestampMillis) -> String {
+    calendar_time(at, |at| format!(":{:02}", at.second()))
+}
+
+/// The same without the seconds.
+pub(super) fn minute(at: UnixTimestampMillis) -> String {
+    calendar_time(at, |_| String::new())
+}
+
+fn calendar_time(at: UnixTimestampMillis, seconds: fn(OffsetDateTime) -> String) -> String {
     let nanos = i128::from(at.get()) * 1_000_000;
     match OffsetDateTime::from_unix_timestamp_nanos(nanos) {
         Ok(at) => format!(
-            "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+            "{:04}-{:02}-{:02} {:02}:{:02}{} UTC",
             at.year(),
             u8::from(at.month()),
             at.day(),
             at.hour(),
             at.minute(),
-            at.second()
+            seconds(at)
         ),
         Err(_) => format!("{} ms since 1970", at.get()),
     }
@@ -170,12 +179,28 @@ pub(super) fn signed(value: f64, write: impl Fn(f64) -> String) -> String {
     format!("{sign}{}", write(value.abs()))
 }
 
+/// `value` is not negative.
 pub(super) fn percent(value: f64) -> String {
-    format!("{value:.1}%")
+    format!("{}%", group_whole(&format!("{value:.1}")))
 }
 
 pub(super) fn percentage_points(value: f64) -> String {
     format!("{value:.1} percentage points")
+}
+
+/// The difference between two medians, not negative. When both medians are written in whole seconds, it
+/// is as well.
+pub(super) fn difference(unit: Unit, value: f64, medians: [f64; 2]) -> String {
+    const MINUTE: f64 = 60_000.0;
+    let whole = unit == Unit::Milliseconds && medians.iter().all(|median| *median >= MINUTE);
+    let seconds = (value / 1_000.0).round();
+    if !whole || value < 1_000.0 {
+        amount(unit, value)
+    } else if seconds < 60.0 {
+        format!("{seconds:.0}s")
+    } else {
+        duration(seconds * 1_000.0)
+    }
 }
 
 fn duration(millis: f64) -> String {
@@ -202,9 +227,7 @@ fn dollars(usd: f64) -> String {
     } else if usd < 1.0 {
         format!("${usd:.4}")
     } else {
-        let text = format!("{usd:.2}");
-        let (whole, cents) = text.split_once('.').unwrap_or((&text, "00"));
-        format!("${}.{cents}", group_digits(whole))
+        format!("${}", group_whole(&format!("{usd:.2}")))
     }
 }
 
@@ -215,9 +238,14 @@ fn grouped(value: f64) -> String {
     } else {
         format!("{value:.1}")
     };
-    match text.split_once('.') {
+    group_whole(&text)
+}
+
+/// Groups the digits before the decimal point.
+fn group_whole(number: &str) -> String {
+    match number.split_once('.') {
         Some((whole, fraction)) => format!("{}.{fraction}", group_digits(whole)),
-        None => group_digits(&text),
+        None => group_digits(number),
     }
 }
 

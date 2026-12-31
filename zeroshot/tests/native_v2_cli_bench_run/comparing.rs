@@ -187,15 +187,23 @@ fn measured_samples_are_listed_and_compared() {
     assert_eq!(passed["differencePercentagePoints"], -100, "{comparison}");
     assert_eq!(comparison["unreadable"][0]["path"], skipped);
     let (plain, errors) = shown(&fixture, &[&arguments[..], &["--as-text"]].concat());
+    // Stdout is no terminal here, so nothing is cut to a width or coloured.
+    assert!(!plain.contains('\u{1b}'), "{plain:?}");
+    let title = format!("── fix {}", "─".repeat(117));
+    assert_eq!(plain.lines().next(), Some(title.as_str()));
+    let (card, notes) = plain.split_once("\n── Notes ").assert_value();
     assert_contains(
-        &plain,
+        card,
         &[
-            "Warning: the baseline has only 2 samples",
-            "wallTimeMs",
-            "nodes.worker.harnessVersion  0.155.0   0.156.0",
+            "\n○ BASELINE  latest baseline, last 7 days · 2 samples, 2 succeeded\n",
+            "\n● COMPARED  experiment \"terse prompt\" · 1 sample, 1 succeeded\n",
+            "\nwallTimeMs\n  baseline  ",
+            "\nnodes.worker.harnessVersion           0.155.0             0.156.0\n",
             "-100.0 percentage points",
         ],
     );
+    assert_contains(notes, &["\nWarning: the baseline has only 2 samples"]);
+    assert!(!card.contains("Warning:"), "{plain}");
     assert_contains(&errors, &["skipped", skipped]);
 
     // Without an experiment the newest baseline sample stands beside those before it.
@@ -208,11 +216,91 @@ fn measured_samples_are_listed_and_compared() {
     assert_contains(
         &plain,
         &[
-            "drift",
+            "○ BASELINE  earlier baselines, last 7 days · 1 sample, 1 succeeded\n",
+            "● COMPARED  newest baseline sample · 1 sample, 1 succeeded\n",
             "no known difference",
+        ],
+    );
+    let (card, notes) = plain.split_once("\n── Notes ").assert_value();
+    assert_contains(
+        notes,
+        &[
+            "\nCannot be confirmed as equal, because ",
             "nodes.worker.resolvedModels",
         ],
     );
+    assert!(!card.contains("nodes.worker.resolvedModels"), "{plain}");
+}
+
+/// What the command prints to a terminal of this width.
+fn on_terminal(fixture: &Fixture, columns: u16, environment: &[(&str, &str)]) -> String {
+    use std::fs::File;
+    use std::io::Read as _;
+    use std::os::fd::FromRawFd as _;
+
+    let size = libc::winsize {
+        ws_row: 24,
+        ws_col: columns,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let (mut master, mut slave) = (-1, -1);
+    // SAFETY: the two descriptors are writable, `size` lives during the call, and the other arguments
+    // are optional.
+    let opened = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &size,
+        )
+    };
+    assert_eq!(opened, 0);
+    // SAFETY: both descriptors were just opened and have no other owner.
+    let (mut terminal, output) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+    let mut command = fixture.command(&["bench", "compare", "fix", "--as-text"]);
+    command
+        .env("TERM", "xterm")
+        .envs(environment.iter().copied());
+    let mut child = command.stdout(output).spawn().assert_value();
+    // Only the child still holds the other end, so reading stops when it has ended.
+    drop(command);
+    let (mut shown, mut buffer) = (Vec::new(), [0; 4_096]);
+    while let Ok(length @ 1..) = terminal.read(&mut buffer) {
+        shown.extend_from_slice(&buffer[..length]);
+    }
+    assert!(child.wait().assert_value().success());
+    text(&shown).replace("\r\n", "\n")
+}
+
+#[test]
+fn a_terminal_gets_colour_and_a_card_of_its_width() {
+    let fixture = Fixture::new();
+    let stored = fixture.sampled(&[]);
+    copied(&fixture, &stored.sample, (1, days_ago(2)));
+    let (piped, _) = shown(&fixture, &["compare", "fix", "--as-text"]);
+    let axis = |card: &str| {
+        let line = card.lines().find(|line| line.contains("-30m"));
+        line.assert_value().to_owned()
+    };
+    assert_contains(&axis(&piped), &["Majority range (full range)"]);
+
+    let colour = [
+        "\u{1b}[36m○ BASELINE\u{1b}[0m",
+        "\u{1b}[35m● COMPARED\u{1b}[0m",
+    ];
+    assert_contains(&on_terminal(&fixture, 140, &[("NO_COLOR", "")]), &colour);
+    for refused in [("NO_COLOR", "1"), ("TERM", "dumb")] {
+        assert_eq!(on_terminal(&fixture, 140, &[refused]), piped);
+        let narrow = on_terminal(&fixture, 80, &[refused]);
+        assert!(!narrow.contains('\u{1b}'), "{narrow:?}");
+        assert_eq!(
+            narrow.lines().next().map(|line| line.chars().count()),
+            Some(80)
+        );
+        assert!(!axis(&narrow).contains("Majority range"), "{narrow}");
+    }
 }
 
 #[test]
@@ -274,7 +362,7 @@ fn another_model_behind_an_alias_is_recorded_and_shown_as_a_difference() {
         }])
     );
     let (plain, _) = shown(&fixture, &[&arguments[..], &["--as-text"]].concat());
-    let line = "nodes.worker.resolvedModels  claude-opus-5-6  claude-opus-5-7";
+    let line = "\nnodes.worker.resolvedModels           claude-opus-5-6     claude-opus-5-7\n";
     assert_contains(&plain, &[line]);
 }
 
@@ -400,6 +488,7 @@ fn stored_efforts_that_are_not_set_are_told_apart_and_stay_as_they_are() {
     });
     assert!(differences.assert_value().contains(&effort), "{comparison}");
     let (plain, _) = shown(&fixture, &["compare", "fix", "--as-text"]);
-    let line = "nodes.worker.effort    harness default  reasoning not enabled";
+    let line =
+        "\nnodes.worker.effort                   harness default     reasoning not enabled\n";
     assert_contains(&plain, &[line]);
 }

@@ -29,11 +29,13 @@ fn unknown_values_are_no_part_of_range_median_and_difference() {
         json!({
             "baseline": {
                 "values": [4, null, 1], "incompleteValues": [false, false, false], "known": 2,
-                "range": {"minimum": 1, "maximum": 4}, "median": 2.5, "incomplete": false,
+                "range": {"minimum": 1, "maximum": 4},
+                "majorityRange": {"minimum": 1, "maximum": 4}, "median": 2.5, "incomplete": false,
             },
             "compared": {
                 "values": [5, 2, 9], "incompleteValues": [false, false, false], "known": 3,
-                "range": {"minimum": 2, "maximum": 9}, "median": 5, "incomplete": false,
+                "range": {"minimum": 2, "maximum": 9},
+                "majorityRange": {"minimum": 2, "maximum": 9}, "median": 5, "incomplete": false,
             },
             "difference": {"absolute": 2.5, "relativePercent": 100, "incomplete": false},
         })
@@ -60,6 +62,97 @@ fn a_difference_needs_known_values_and_a_relative_one_a_baseline_that_is_not_zer
     let unknown = contrast(&[None], &[None]);
     assert_eq!(unknown["baseline"]["median"], Value::Null);
     assert_eq!(unknown["baseline"]["range"], Value::Null);
+    let baseline = unknown["baseline"].as_object().assert_value();
+    assert_eq!(baseline.get("majorityRange"), Some(&Value::Null));
+}
+
+fn statistics(values: &[f64]) -> Statistics {
+    let values: Vec<_> = values.iter().map(|value| Some(*value)).collect();
+    Statistics::of(&readings(&values))
+}
+
+/// The majority range of values in any order.
+fn majority(values: &[f64]) -> [f64; 2] {
+    let range = statistics(values).majority_range.assert_value();
+    [range.minimum.0, range.maximum.0]
+}
+
+#[test]
+fn the_majority_range_is_the_shortest_one_with_three_quarters_of_the_values() {
+    for (values, expected) in [
+        (&[7.0][..], [7.0, 7.0]),
+        (&[1.0, 100.0], [1.0, 100.0]),
+        (&[1.0, 2.0, 100.0], [1.0, 100.0]),
+        // An outlier at either end is outside, while range and median still use it.
+        (&[100.0, 10.0, 12.0, 11.0], [10.0, 12.0]),
+        (&[1.0, 98.0, 100.0, 99.0], [98.0, 100.0]),
+        // 4 of 5, and 6 of 8.
+        (&[1.0, 2.0, 3.0, 4.0, 9.0], [1.0, 4.0]),
+        (&[0.0, 6.0, 7.0, 8.0, 9.0], [6.0, 9.0]),
+        (&[1.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 30.0], [5.0, 10.0]),
+        (&[3.0, 3.0, 3.0, 3.0], [3.0, 3.0]),
+    ] {
+        assert_eq!(majority(values), expected, "{values:?}");
+    }
+    let outlier = statistics(&[100.0, 10.0, 12.0, 11.0]);
+    assert_eq!(outlier.median, Some(Amount(11.5)));
+    assert_eq!(outlier.range.assert_value().maximum, Amount(100.0));
+}
+
+#[test]
+fn equally_short_majority_ranges_are_told_apart_by_their_centre_and_then_the_lower_one_counts() {
+    // 0 to 10 and 4 to 14: the median is 9, and the centres are 5 and 9.
+    assert_eq!(majority(&[0.0, 4.0, 9.0, 10.0, 14.0]), [4.0, 14.0]);
+    // Mirrored, it is the lower one.
+    assert_eq!(majority(&[0.0, 4.0, 5.0, 10.0, 14.0]), [0.0, 10.0]);
+    assert_eq!(majority(&[1.0, 2.0, 3.0, 4.0]), [1.0, 3.0]);
+    // Costs are not exact: 0.3 - 0.1 is more than 0.4 - 0.2 by the last digit.
+    for start in [0.1, 0.7, 1.1, 3.3] {
+        let values = [0.0, 0.1, 0.2, 0.3].map(|step| start + step);
+        assert_eq!(majority(&values), [values[0], values[2]], "{start}");
+    }
+}
+
+#[test]
+fn unknown_values_do_not_count_for_the_majority_range() {
+    let values = [Some(100.0), None, Some(10.0), None, Some(12.0), Some(11.0)];
+    let contrast = contrast(&values, &[None]);
+    assert_eq!(
+        contrast["baseline"]["majorityRange"],
+        json!({"minimum": 10, "maximum": 12})
+    );
+    assert_eq!(contrast["compared"]["majorityRange"], Value::Null);
+}
+
+#[test]
+fn two_groups_need_a_gap_of_more_than_half_the_range_and_two_values_on_each_side() {
+    let noted = |baseline: &[f64], compared: &[f64]| {
+        let sides = Sides {
+            baseline: statistics(baseline),
+            compared: statistics(compared),
+        };
+        two_groups(("wallTimeMs", Unit::Milliseconds), &sides)
+    };
+    let two = [234_000.0, 820_000.0, 238_000.0, 824_000.0];
+    let one = [1.0, 2.0, 3.0];
+    let text = "has two groups, 2 samples near 3m 56s and 2 near 13m 42s";
+    assert_eq!(noted(&two, &one), [format!("wallTimeMs: baseline {text}")]);
+    assert_eq!(noted(&one, &two), [format!("wallTimeMs: compared {text}")]);
+    assert_eq!(noted(&two, &two).len(), 2);
+    for values in [
+        // The gap is exactly half of the range.
+        &[0.0, 25.0, 75.0, 100.0][..],
+        &[0.0, 0.1, 0.3, 0.4],
+        // Only one value is on one side of it.
+        &[0.0, 1.0, 2.0, 100.0],
+        &[0.0, 98.0, 99.0, 100.0],
+        &[0.0, 100.0],
+        &[5.0, 5.0, 5.0, 5.0],
+        &[],
+    ] {
+        assert_eq!(noted(values, &one), [""; 0], "{values:?}");
+    }
+    assert_eq!(noted(&[0.0, 24.0, 75.0, 100.0], &one).len(), 1);
 }
 
 #[test]

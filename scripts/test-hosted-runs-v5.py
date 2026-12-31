@@ -36,6 +36,7 @@ for selection in (
     "native_v2_platform::tests::runtime_failure::",
     "native_v2_cli::bench::grader::tests::",
     "native_v2_cli::bench::host::tests::",
+    "native_v2_cli::bench::terminal::tests::",
     "native_v2_cli::execution::request_tests::",
     "native_v2_cli::execution::incomplete_stream_tests::",
     "native_v2_cli::execution::failure_tests::",

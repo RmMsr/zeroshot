@@ -49,12 +49,32 @@ fn amounts_are_readable() {
         ["-1,500", "0", "+2"]
     );
     assert_eq!(signed(-20.44, percent), "-20.4%");
+    assert_eq!(signed(1_519.04, percent), "+1,519.0%");
+}
+
+#[test]
+fn a_difference_is_not_more_exact_than_the_medians_that_it_belongs_to() {
+    let long = [393_000.0, 390_000.0];
+    for (value, medians, expected) in [
+        (3_000.0, long, "3s"),
+        (2_600.0, long, "3s"),
+        (59_700.0, long, "1m 00s"),
+        (291_000.0, long, "4m 51s"),
+        (400.0, long, "400ms"),
+        (3_000.0, [62_000.0, 59_000.0], "3.0s"),
+    ] {
+        let shown = difference(Unit::Milliseconds, value, medians);
+        assert_eq!(shown, expected, "{value} {medians:?}");
+    }
+    assert_eq!(difference(Unit::Tokens, 3_000.0, long), "3,000");
 }
 
 #[test]
 fn times_are_written_in_utc() {
     let at = |millis| time(UnixTimestampMillis::new(millis).assert_value());
     assert_eq!(at(1_798_452_005_999), "2026-12-28 10:00:05 UTC");
+    let to_the_minute = UnixTimestampMillis::new(1_798_452_059_999).assert_value();
+    assert_eq!(minute(to_the_minute), "2026-12-28 10:00 UTC");
     assert_eq!(at(1), "1970-01-01 00:00:00 UTC");
     let far = 9_007_199_254_740_991;
     assert_eq!(at(far), format!("{far} ms since 1970"));

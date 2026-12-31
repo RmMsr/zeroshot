@@ -112,6 +112,8 @@ fn bench_compare_help_names_json_as_the_default_and_text_as_the_choice() {
         &successful_stdout(&["bench", "compare", "--help"]),
         &[
             "prints one json document with the exact values, or with --as-text the human-readable comparison",
+            "the median, the majority range and the full range of both sides",
+            "the single value of each sample is only in the json document",
             "--json print one json document with exact values. this is the default",
             "--as-text print the human-readable comparison with rounded values instead of json",
         ],
