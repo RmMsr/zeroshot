@@ -142,7 +142,9 @@ fn two_groups_need_a_gap_of_more_than_half_the_range_and_two_values_on_each_side
     for values in [
         // The gap is exactly half of the range.
         &[0.0, 25.0, 75.0, 100.0][..],
-        &[0.0, 0.1, 0.3, 0.4],
+        // Costs are not exact: both of these gaps are more than half by the last digit.
+        &[0.0, 0.1, 0.4, 0.6],
+        &[0.5, 0.6, 0.8, 0.9],
         // Only one value is on one side of it.
         &[0.0, 1.0, 2.0, 100.0],
         &[0.0, 98.0, 99.0, 100.0],
@@ -155,13 +157,73 @@ fn two_groups_need_a_gap_of_more_than_half_the_range_and_two_values_on_each_side
     assert_eq!(noted(&[0.0, 24.0, 75.0, 100.0], &one).len(), 1);
 }
 
+fn incomplete(value: f64) -> Option<Reading> {
+    Some(Reading {
+        value,
+        incomplete: true,
+    })
+}
+
+mod groups_with_incomplete_values {
+    use super::*;
+
+    /// The note must name these two medians.
+    fn assert_noted(baseline: &[Option<Reading>], lower: &str, upper: &str) {
+        let sides = Sides {
+            baseline: Statistics::of(baseline),
+            compared: statistics(&[1.0]),
+        };
+        assert_eq!(
+            two_groups(("tokenUsage.inputTokens", Unit::Tokens), &sides),
+            [format!(
+                "tokenUsage.inputTokens: baseline has two groups, 2 samples near {lower} and 2 near \
+                 {upper}"
+            )]
+        );
+    }
+
+    fn complete(value: f64) -> Option<Reading> {
+        Some(Reading::complete(value))
+    }
+
+    #[test]
+    fn the_lower_one_is_marked() {
+        let lower = [incomplete(100_000.0), incomplete(102_000.0)];
+        let upper = [complete(330_000.0), complete(332_000.0)];
+        assert_noted(&[lower, upper].concat(), "101,000*", "331,000");
+    }
+
+    #[test]
+    fn the_upper_one_is_marked() {
+        let lower = [complete(100_000.0), complete(102_000.0)];
+        let upper = [incomplete(330_000.0), incomplete(332_000.0)];
+        assert_noted(&[lower, upper].concat(), "101,000", "331,000*");
+    }
+
+    #[test]
+    fn one_such_value_is_enough() {
+        let lower = [complete(100_000.0), incomplete(102_000.0)];
+        let upper = [complete(330_000.0), complete(332_000.0)];
+        assert_noted(&[lower, upper].concat(), "101,000*", "331,000");
+    }
+
+    #[test]
+    fn the_mark_stays_with_its_value_in_any_order_and_beside_unknown_ones() {
+        let baseline = [
+            complete(332_000.0),
+            None,
+            complete(100_000.0),
+            incomplete(330_000.0),
+            complete(102_000.0),
+        ];
+        assert_noted(&baseline, "101,000", "331,000*");
+    }
+}
+
 #[test]
 fn an_incomplete_value_marks_all_that_uses_it() {
     let known = Some(Reading::complete(2.0));
-    let partly = Some(Reading {
-        value: 1.0,
-        incomplete: true,
-    });
+    let partly = incomplete(1.0);
     let of = |baseline: Vec<_>, compared: Vec<_>| Contrast::of(&Sides { baseline, compared });
     let marked = of(vec![known, partly], vec![known]);
     assert_eq!(marked.sides.baseline.incomplete_values, [false, true]);

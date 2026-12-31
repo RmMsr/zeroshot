@@ -1,6 +1,6 @@
 //! The last section of the card, the only place for its warnings and notes.
 use super::Comparison;
-use super::conditions::ConditionsContrast;
+use super::conditions::{ConditionsContrast, PartContrast};
 use super::gradings::{Configuration, GradingsContrast, Group};
 use crate::native_v2_cli::bench::grading::GraderKind;
 use crate::native_v2_cli::bench::parts::PartValue;
@@ -43,19 +43,26 @@ fn listed(ids: &[String]) -> String {
     ids.join(", ")
 }
 
+fn is_left_to_harness(part: &PartContrast) -> bool {
+    let mut values = part.values.baseline.iter().chain(&part.values.compared);
+    values.any(|counted| counted.value == PartValue::HarnessDefault)
+}
+
 impl ConditionsContrast {
     fn notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
         let parts: Vec<_> = part_rows(&self.unconfirmed, &self.efforts)
             .into_iter()
-            .map(|(name, _)| name)
+            .map(|(name, part)| {
+                if is_left_to_harness(part) {
+                    format!("{name} ({})", part_value(&PartValue::HarnessDefault))
+                } else {
+                    name
+                }
+            })
             .collect();
         if !parts.is_empty() {
-            let is_default = self.unconfirmed.iter().any(|part| {
-                let mut values = part.values.baseline.iter().chain(&part.values.compared);
-                values.any(|counted| counted.value == PartValue::HarnessDefault)
-            });
-            let reason = if is_default {
+            let reason = if self.unconfirmed.iter().any(is_left_to_harness) {
                 UNCERTAIN.to_owned()
             } else {
                 format!("a value is {UNKNOWN}")

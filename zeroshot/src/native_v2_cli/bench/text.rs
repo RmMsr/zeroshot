@@ -1,4 +1,5 @@
-//! How values are written for people. JSON output never goes through here.
+//! How values are written for people. The values of the JSON document never go through here, but the
+//! sentences in its `notes` and `warnings` do.
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -22,6 +23,11 @@ pub(super) const UNCERTAIN: &str = "a value is unknown or left to the harness";
 const DIGEST_LENGTH: usize = 64;
 const SHORT_DIGEST_LENGTH: usize = 12;
 const MILLIS_PER_SECOND: u64 = 1_000;
+
+/// Stands directly behind an amount.
+pub(super) fn mark(incomplete: bool) -> &'static str {
+    if incomplete { "*" } else { "" }
+}
 
 /// Stored text can hold anything, also sequences that would control the terminal or reorder the line.
 pub(super) fn escape(text: &str) -> String {

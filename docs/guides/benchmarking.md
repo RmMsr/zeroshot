@@ -1056,10 +1056,11 @@ conditions that Zeroshot cannot detect, and another machine explains other times
 `not reached` stands for the resolved models of an agent node that the run did not reach. No model
 answered there, so this alone is no difference and is shown only beside models that do differ.
 
-Parts whose value is unknown for some samples are not in the list, because nobody can tell whether they are
-equal. So are efforts that are left to the harness, unless the rest of the node
-[confirms them](#effort-that-is-not-set). One note names all these parts; the JSON document has them with
-their values. Another note names the samples whose conditions are unknown as a whole.
+Parts without a known difference whose value is unknown for some samples are not in the list, because nobody
+can tell whether they are equal. The same holds for efforts that are left to the harness on both sides,
+unless the rest of the node [confirms them](#effort-that-is-not-set). One note names all these parts and
+marks efforts left to the harness with `(harness default)`; the JSON document has the parts with their
+values. Another note names the samples whose conditions are unknown as a whole.
 
 When the efforts of all agent nodes have the same values and the same result, they share one row or one name
 in text output, in `bench history` as well. Here a harness that does not report its model ran a graph with
@@ -1071,7 +1072,7 @@ no known difference, but not everything is known
 ── Notes ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 Differences are the median of the compared side minus the median of the baseline.
 Unknown on both sides: time.totalMs, time.agentMs, time.toolMs, time.waitingMs, time.outsideNodesMs, tokenUsage.inputTokens, tokenUsage.outputTokens, tokenUsage.cacheReadInputTokens, tokenUsage.cacheCreationInputTokens, cost.usd, retries, loopIterations, executions, attemptRetries
-Cannot be confirmed as equal, because a value is unknown or left to the harness: effort (all 3 agent nodes), nodes.acceptance.resolvedModels, nodes.code.resolvedModels, nodes.worker.resolvedModels
+Cannot be confirmed as equal, because a value is unknown or left to the harness: effort (all 3 agent nodes) (harness default), nodes.acceptance.resolvedModels, nodes.code.resolvedModels, nodes.worker.resolvedModels
 ```
 
 Otherwise, or with only one agent node, each node is listed on its own, such as `nodes.worker.effort`. JSON

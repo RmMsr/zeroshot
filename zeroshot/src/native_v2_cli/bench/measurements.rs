@@ -219,10 +219,22 @@ impl Statistics {
 
     /// The lower and the upper group, when more than half of the full range lies between them.
     pub(super) fn groups(&self) -> Option<[ValueGroup; 2]> {
-        let mut known: Vec<f64> = self.values.iter().flatten().map(|value| value.0).collect();
-        known.sort_by(f64::total_cmp);
-        let half = Range::of(&known)?.length() * (0.5 + TOLERANCE);
-        let upper = known.windows(2).position(|pair| pair[1] - pair[0] > half)? + 1;
+        let readings = self.values.iter().zip(&self.incomplete_values);
+        let mut known: Vec<_> = readings
+            .filter_map(|(value, incomplete)| {
+                value.map(|value| Reading {
+                    value: value.0,
+                    incomplete: *incomplete,
+                })
+            })
+            .collect();
+        known.sort_by(|left, right| left.value.total_cmp(&right.value));
+        let values: Vec<_> = known.iter().map(|reading| reading.value).collect();
+        let half = Range::of(&values)?.length() * (0.5 + TOLERANCE);
+        let upper = values
+            .windows(2)
+            .position(|pair| pair[1] - pair[0] > half)?
+            + 1;
         let (lower, upper) = known.split_at(upper);
         if lower.len() < GROUP || upper.len() < GROUP {
             return None;
@@ -236,13 +248,18 @@ impl Statistics {
 pub(super) struct ValueGroup {
     pub(super) samples: usize,
     pub(super) median: Amount,
+    /// Whether the group has a value that is incomplete.
+    pub(super) incomplete: bool,
 }
 
 impl ValueGroup {
-    fn of(sorted: &[f64]) -> Option<Self> {
+    /// `sorted` is in ascending order.
+    fn of(sorted: &[Reading]) -> Option<Self> {
+        let values: Vec<_> = sorted.iter().map(|reading| reading.value).collect();
         Some(Self {
             samples: sorted.len(),
-            median: Amount(median(sorted)?),
+            median: Amount(median(&values)?),
+            incomplete: sorted.iter().any(|reading| reading.incomplete),
         })
     }
 }
@@ -337,7 +354,10 @@ impl Contrast {
 pub(super) fn two_groups((name, unit): (&str, Unit), sides: &Sides<Statistics>) -> Vec<String> {
     let noted = sides.rows().into_iter().filter_map(|(side, statistics)| {
         let [lower, upper] = statistics.groups()?;
-        let amount = |group: &ValueGroup| super::text::amount(unit, group.median.0);
+        let amount = |group: &ValueGroup| {
+            let median = super::text::amount(unit, group.median.0);
+            format!("{median}{}", super::text::mark(group.incomplete))
+        };
         Some(format!(
             "{name}: {side} has two groups, {} near {} and {} near {}",
             super::text::count(lower.samples, "sample"),

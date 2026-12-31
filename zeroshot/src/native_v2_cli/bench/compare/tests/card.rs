@@ -27,6 +27,11 @@ fn used(tokens: Option<u64>) -> Value {
     json!({ "/tokenUsage": tokens.map(usage) })
 }
 
+/// Only the known part of the tokens.
+fn partly_used(tokens: u64) -> Value {
+    json!({"/tokenUsage": {"inputTokens": tokens, "outputTokens": 1, "complete": false}})
+}
+
 fn times(baseline: &[u64], compared: &[u64]) -> Vec<StoredSample> {
     let of = |values: &[u64]| values.iter().map(|value| took(*value)).collect();
     sides(of(baseline), of(compared))
@@ -267,10 +272,8 @@ mod ranges {
 
     #[test]
     fn missing_and_incomplete_values_are_stated_beside_the_ranges() {
-        let partly = json!({"/tokenUsage":
-            {"inputTokens": 500, "outputTokens": 1, "complete": false}});
         let baseline = vec![used(Some(100)), used(None), used(Some(400))];
-        let text = plain(sides(baseline, vec![partly]));
+        let text = plain(sides(baseline, vec![partly_used(500)]));
         let rows = rows(&text, "tokenUsage.inputTokens");
         let line = |left: &str, graph: &str, right: &str| format!("{left:<GRAPH$}{graph}  {right}");
         assert_eq!(
@@ -480,6 +483,26 @@ fn a_side_with_two_groups_is_named_in_a_note() {
         baseline["majorityRange"],
         json!({"minimum": 234_000, "maximum": 820_000})
     );
+}
+
+#[test]
+fn a_group_with_incomplete_values_is_marked_in_its_note() {
+    let baseline = vec![
+        partly_used(100_000),
+        partly_used(102_000),
+        used(Some(330_000)),
+        used(Some(332_000)),
+    ];
+    let samples = sides(baseline, vec![used(Some(100_000))]);
+    let (document, text) = compared(EXPERIMENT, samples);
+    let note = "tokenUsage.inputTokens: baseline has two groups, 2 samples near 101,000* and 2 near \
+                331,000";
+    let notes = document["notes"].as_array().assert_value();
+    assert_eq!(notes.last(), Some(&json!(note)));
+    let notes = notes_of(&text);
+    assert!(notes.contains(&note), "{text}");
+    let explained = notes.iter().filter(|note| note.starts_with("* incomplete"));
+    assert_eq!(explained.count(), 1, "{text}");
 }
 
 mod gradings {

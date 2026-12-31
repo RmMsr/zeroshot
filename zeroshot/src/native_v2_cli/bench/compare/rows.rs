@@ -4,9 +4,9 @@ use unicode_width::UnicodeWidthStr as _;
 use super::graph::{Cells, Graph, Scale};
 use super::line::{Ink, Line};
 use crate::native_v2_cli::bench::measurements::{Contrast, Range, Statistics, Unit};
-use crate::native_v2_cli::bench::text::{UNKNOWN, amount, difference, percent, signed};
+use crate::native_v2_cli::bench::text::{UNKNOWN, amount, difference, mark, percent, signed};
 
-pub(super) const NOT_AVAILABLE: &str = "n/a";
+const NOT_AVAILABLE: &str = "n/a";
 const HEADING: &str = "Majority range";
 const FULL_HEADING: &str = "(full range)";
 
@@ -270,8 +270,4 @@ impl Block {
             .chain(rows)
             .collect()
     }
-}
-
-pub(super) fn mark(incomplete: bool) -> &'static str {
-    if incomplete { "*" } else { "" }
 }
