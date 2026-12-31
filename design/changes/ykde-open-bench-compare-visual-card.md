@@ -1,19 +1,15 @@
 ---
-started_at: 2026-12-31T21:34:26Z
-updated_at: 2026-12-31T22:30:35Z
-issue_url:
-requested_reviews:
-merge_url: https://github.com/RmMsr/zeroshot/pull/15
-runner_type: zeroshot
-runner_instance:
-runner_reference: zeroshot:01a2ce06-9e8f-7473-b175-e1e8bdc6a731
-runner_attempts: 1
-runner_seconds: 3369
-runner_stats:
-  runner: zeroshot 17.7.0
-  tokens: {input: 261, output: 269059, cache_read: 24418337, cache_creation: 2382162}
-  attempts:
-    - {seconds: 3369, tokens: {input: 261, output: 269059, cache_read: 24418337, cache_creation: 2382162}}
+started_at:        # ISO UTC timestamp of started work
+updated_at:        # ISO UTC timestamp of last action
+issue_url:         # Optional link to a source issue
+requested_reviews: # full, code-quality, end-to-end or none; empty takes the configured default
+merge_url:         # Optional link to the delivery's merge request / pull request
+runner_type:       # Runner type (e.g. zeroshot)
+runner_instance:   # Optional runner-internal identifier (never a plain host name)
+runner_reference:  # Unique identifier inside the runner
+runner_attempts:   # How often the change was handed to a runner
+runner_seconds:    # Sum of duration the runners worked from start to finish
+runner_stats:      # Runner and version, token usage in total and per attempt
 ---
 The readable benchmark comparison is a visual card
 
