@@ -3,13 +3,17 @@ started_at: 2026-12-31T18:04:32Z
 updated_at: 2026-12-31T18:48:07Z
 issue_url:
 requested_reviews:
-merge_url:
+merge_url: https://github.com/RmMsr/zeroshot/pull/14
 runner_type: zeroshot
 runner_instance:
 runner_reference: zeroshot:01a2cd46-71ab-7a72-9ec3-359403c07458
 runner_attempts: 1
 runner_seconds: 2615
 runner_stats:
+  runner: zeroshot 17.7.0
+  tokens: {input: 293, output: 224062, cache_read: 23748769, cache_creation: 2599645}
+  attempts:
+    - {seconds: 2615, tokens: {input: 293, output: 224062, cache_read: 23748769, cache_creation: 2599645}}
 ---
 Benchmark runs can override the profile and runtime for experiments
 
