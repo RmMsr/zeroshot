@@ -1,21 +1,15 @@
 ---
-started_at: 2026-12-31T03:48:31Z
-updated_at: 2026-12-31T06:50:07Z
-issue_url:
-requested_reviews:
-merge_url: https://github.com/RmMsr/zeroshot/pull/11
-runner_type: zeroshot
-runner_instance:
-runner_reference: zeroshot:01a2cab7-b6a6-7c20-a064-6ee2b8e354b8
-runner_attempts: 3
-runner_seconds: 10875
-runner_stats:
-  runner: zeroshot 17.7.0
-  tokens: {input: 1165, output: 703512, cache_read: 66542135, cache_creation: 9041307}
-  attempts:
-    - {seconds: 3782, tokens: {input: 247, output: 159354, cache_read: 16883355, cache_creation: 1907087}}
-    - {seconds: 4649, tokens: {input: 660, output: 370701, cache_read: 32794612, cache_creation: 4638298}}
-    - {seconds: 2444, after: "review findings: 0 high, 3 medium", tokens: {input: 258, output: 173457, cache_read: 16864168, cache_creation: 2495922}}
+started_at:        # ISO UTC timestamp of started work
+updated_at:        # ISO UTC timestamp of last action
+issue_url:         # Optional link to a source issue
+requested_reviews: # full, code-quality, end-to-end or none; empty takes the configured default
+merge_url:         # Optional link to the delivery's merge request / pull request
+runner_type:       # Runner type (e.g. zeroshot)
+runner_instance:   # Optional runner-internal identifier (never a plain host name)
+runner_reference:  # Unique identifier inside the runner
+runner_attempts:   # How often the change was handed to a runner
+runner_seconds:    # Sum of duration the runners worked from start to finish
+runner_stats:      # Runner and version, token usage in total and per attempt
 ---
 Benchmark comparisons show an effort that is not set as harness default (2/2)
 
