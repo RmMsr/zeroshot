@@ -1,15 +1,15 @@
 ---
-started_at:        # ISO UTC timestamp of started work
-updated_at:        # ISO UTC timestamp of last action
-issue_url:         # Optional link to a source issue
-requested_reviews: # full, code-quality, end-to-end or none; empty takes the configured default
-merge_url:         # Optional link to the delivery's merge request / pull request
-runner_type:       # Runner type (e.g. zeroshot)
-runner_instance:   # Optional runner-internal identifier (never a plain host name)
-runner_reference:  # Unique identifier inside the runner
-runner_attempts:   # How often the change was handed to a runner
-runner_seconds:    # Sum of duration the runners worked from start to finish
-runner_stats:      # Runner and version, token usage in total and per attempt
+started_at: 2026-12-31T03:48:31Z
+updated_at: 2026-12-31T08:30:15Z
+issue_url:
+requested_reviews:
+merge_url:
+runner_type: zeroshot
+runner_instance:
+runner_reference: zeroshot:01a2cb08-d4b9-7792-a348-c3cc8182eb90
+runner_attempts: 5
+runner_seconds: 16867
+runner_stats:
 ---
 Benchmark comparisons show an effort that is not set as harness default (2/2)
 
@@ -36,3 +36,11 @@ When the runtime plan sets no effort, `bench compare` lists `unknown` for every 
 - Stored samples and fingerprints do not change. Samples from before this change are shown the same way.
 - The benchmarking guide explains `harness default` and `reasoning not enabled`, that personal harness settings can change the harness default unnoticed and should be tagged, and that efforts per node need an exact runtime plan instead of a uniform one.
 - Tests cover each row of the table, nodes with different efforts in one graph and a comparison across two harnesses.
+
+<!-- intent-factory:runner-feedback -->
+## Runner feedback
+
+Unexpected errors during acceptance, neither attributed to this change:
+
+- `native_v2_cli_bench_run`: `stopping::a_controller_killed_after_a_measured_invocation_loses_only_what_is_unknown` failed once in the sharded run because the tokens of the first process were not recorded before the kill. It passed 3 of 3 times alone. The reviewer judged it a timing problem under load.
+- 6 steering tests in `native_v2_cli::local::inspection` fail inside a Zeroshot run, because the steering guard refuses descendants of a Zeroshot node (`node messages require an authorized --network`). They still need one run outside a Zeroshot run.
