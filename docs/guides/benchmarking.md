@@ -790,6 +790,7 @@ Two commands read the stored samples. They start nothing, change nothing and con
 
 ```console
 zeroshot bench history status-json
+zeroshot bench history status-json --tag build=3f9c2ab
 zeroshot bench compare status-json --experiment "terse prompt"
 ```
 
@@ -797,7 +798,7 @@ By default, `bench history` prints text and `bench compare` prints JSON.
 
 | Command         | Shows                                                                         |
 | --------------- | ----------------------------------------------------------------------------- |
-| `bench history` | All samples of a scenario over time, and where conditions or the task changed |
+| `bench history` | The samples of a scenario over time, and where conditions or the task changed |
 | `bench compare` | An experiment, or the newest baseline sample, beside the recent baseline      |
 
 | Option              | Command         | Effect                                                                   |
@@ -806,13 +807,15 @@ By default, `bench history` prints text and `bench compare` prints JSON.
 | `--window DAYS`     | `bench compare` | How many days back the baseline reaches, 7 by default                    |
 | `--as-text`         | `bench compare` | Prints the human-readable comparison with rounded values instead of JSON |
 | `--json`            | `bench compare` | States the default explicitly. Cannot be combined with `--as-text`       |
+| `--experiment NAME` | `bench history` | Lists only the samples of this experiment                                |
+| `--tag KEY=VALUE`   | `bench history` | Lists only the samples that carry this tag. Takes one tag                |
 | `--json`            | `bench history` | Prints one JSON document with exact values instead of rounded text       |
 
 ### History
 
-`bench history` lists every sample, baseline and experiment, oldest first. It shows the start time in
-UTC, the ID, role, experiment, tags, outcome, measurements and gradings. Two kinds of change are marked
-with `~` above the first sample that has them:
+Without a filter, `bench history` lists every sample, baseline and experiment, oldest first. It shows
+the start time in UTC, the ID, role, experiment, tags, outcome, measurements and gradings. Two kinds of
+change are marked with `~` above the first sample that has them:
 
 - **The starting conditions changed.** At least one part of the [starting conditions](#equal-conditions)
   differs from its last known value, or may differ. The parts that differ are listed with both values. A
@@ -829,6 +832,19 @@ the [resolved models](#resolved-models) of a node that the run did not reach are
 
 A sample whose conditions are unknown is shown as such. It is no change, and later samples are not
 measured against it. Once there are samples, the scenario file is no longer needed.
+
+Two filters shorten the list. They only select stored samples and change none of them:
+
+- `--experiment NAME` lists the samples of the experiment with exactly this name. Baseline samples are
+  never among them.
+- `--tag KEY=VALUE` lists the samples, baseline and experiment, that carry the tag with exactly this
+  value. `KEY=` finds only an empty value, not every sample with the key.
+
+With both options, a sample must match both. Any filter also limits the marks to the listed samples: each
+mark names a listed sample, and a change that came and went between two of them is not shown.
+
+When no sample matches, the list is empty, the exit code is 0 and a hint names the command that lists all
+samples. In the JSON document it is in `hint`.
 
 ### Baseline and experiments
 
@@ -958,12 +974,12 @@ include such a sample, repeat the recorded configuration with
 
 A record that this version cannot read, for example one that a newer version stored, does not hide the
 others. It is skipped and listed in `unreadable` of the JSON document, or named on stderr when the command
-prints text.
+prints text. `bench history` names it despite a filter, because nobody can tell whether it matches.
 
 All your repositories share the state folder. If two of them have a scenario with the same name, their
 samples are in the same folder. `bench compare` uses only those with the task of your scenario file.
-`bench history` lists all of them and marks each change of the task, so give scenarios different names
-to keep their histories apart.
+Without a filter, `bench history` lists all of them and marks each change of the task, and its filters
+do not tell the repositories apart. Give scenarios different names to keep their histories apart.
 
 ### Use the result in scripts
 

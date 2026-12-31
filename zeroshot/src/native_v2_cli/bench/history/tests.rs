@@ -472,6 +472,128 @@ fn measurements_of_different_samples_are_aligned() {
     assert_eq!(columns[0], columns[1], "{text}");
 }
 
+/// The history that `bench history fix` with these filters shows of `samples`.
+fn filtered(
+    (experiment, tag): (Option<&str>, Option<(&str, &str)>),
+    samples: Vec<StoredSample>,
+) -> History {
+    let arguments = BenchHistoryArgs {
+        scenario: "fix".to_owned(),
+        experiment: experiment.map(str::to_owned),
+        tag: tag.map(|(key, value)| (key.to_owned(), value.to_owned())),
+        json: false,
+    };
+    let stored = StoredSamples {
+        samples,
+        unreadable: Vec::new(),
+    };
+    History::selected(&arguments, stored).assert_value()
+}
+
+fn labelled() -> Vec<StoredSample> {
+    let terse = |tags: Json| json!({"/role": "experiment", "/experiment": "terse", "/tags": tags});
+    vec![
+        sample(1, json!({"/tags": {"build": "1"}})),
+        sample(2, terse(json!({"build": "1", "host": "ci"}))),
+        sample(3, terse(json!({"build": "2"}))),
+        sample(4, terse(json!({}))),
+        sample(
+            5,
+            json!({"/role": "experiment", "/experiment": "terse prompt", "/tags": {"build": "1"}}),
+        ),
+        sample(6, json!({"/tags": {"build": ""}})),
+        // Only an experiment sample belongs to an experiment.
+        sample(7, json!({"/experiment": "terse"})),
+    ]
+}
+
+fn listed(history: &History) -> Vec<&str> {
+    let samples = history.samples.iter();
+    samples.map(|entry| entry.id.as_str()).collect()
+}
+
+fn numbered<const N: usize>(numbers: [u64; N]) -> [String; N] {
+    numbers.map(id)
+}
+
+#[test]
+fn without_a_filter_every_sample_is_listed() {
+    let history = filtered((None, None), labelled());
+    assert_eq!(listed(&history), numbered([1, 2, 3, 4, 5, 6, 7]));
+}
+
+#[test]
+fn an_experiment_selects_its_samples_by_the_exact_name() {
+    let history = filtered((Some("terse"), None), labelled());
+    assert_eq!(listed(&history), numbered([2, 3, 4]));
+}
+
+#[test]
+fn a_tag_selects_the_samples_that_carry_exactly_this_value() {
+    let history = filtered((None, Some(("build", "1"))), labelled());
+    assert_eq!(listed(&history), numbered([1, 2, 5]));
+    let empty = filtered((None, Some(("build", ""))), labelled());
+    assert_eq!(listed(&empty), numbered([6]));
+}
+
+#[test]
+fn an_experiment_and_a_tag_select_the_samples_that_match_both() {
+    let history = filtered((Some("terse"), Some(("build", "1"))), labelled());
+    assert_eq!(listed(&history), numbered([2]));
+}
+
+#[test]
+fn changes_are_marked_between_the_listed_samples() {
+    let tagged = |number: u64, version: &str, digest: char| {
+        let digest = String::from(digest).repeat(64);
+        let tags = json!({"build": (number % 2).to_string()});
+        sample(
+            number,
+            json!({VERSION: version, "/scenario/digest": digest, "/tags": tags}),
+        )
+    };
+    let samples = vec![
+        tagged(1, "0.155.0", 'a'),
+        tagged(2, "0.156.0", '9'),
+        tagged(3, "0.155.0", 'a'),
+        tagged(4, "0.156.0", '9'),
+        tagged(5, "0.157.0", '8'),
+    ];
+    let history = filtered((None, Some(("build", "1"))), samples);
+    assert_eq!(listed(&history), numbered([1, 3, 5]));
+    let changed = json!({"since": id(3), "differences": [{
+        "part": "nodes.worker.harnessVersion",
+        "earlier": {"state": "known", "value": "0.155.0"},
+        "later": {"state": "known", "value": "0.157.0"},
+    }], "unconfirmed": []});
+    assert_eq!(changes(&history), [Json::Null, Json::Null, changed]);
+    let entries = document(&history);
+    assert_eq!(entries["samples"][1]["taskChange"], Json::Null);
+    assert_eq!(
+        entries["samples"][2]["taskChange"],
+        json!({"since": id(3), "earlier": "a".repeat(64), "later": "8".repeat(64)})
+    );
+}
+
+#[test]
+fn a_filter_without_a_match_names_the_command_that_lists_all_samples() {
+    let filter = (Some("unknown"), None);
+    let unmatched = filtered(filter, labelled());
+    assert_eq!(document(&unmatched)["samples"], json!([]));
+    let hint = document(&unmatched)["hint"].clone();
+    let hint = hint.as_str().assert_value();
+    assert!(hint.contains("no stored sample matches"), "{hint}");
+    assert!(hint.contains("`zeroshot bench history fix`"), "{hint}");
+    assert!(!hint.contains("bench run"), "{hint}");
+    let text = unmatched.text();
+    assert!(text.contains("0 samples"), "{text}");
+    assert!(text.contains(hint), "{text}");
+
+    // Another filter cannot help when nothing was measured.
+    let unmeasured = filtered(filter, Vec::new());
+    assert_eq!(unmeasured.hint, history(Vec::new()).hint);
+}
+
 #[test]
 fn without_samples_the_command_that_makes_one_is_named() {
     let history = history(Vec::new());
