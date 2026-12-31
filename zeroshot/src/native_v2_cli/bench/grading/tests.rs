@@ -154,8 +154,6 @@ fn a_value_that_is_unknown_on_any_side_cannot_be_confirmed_as_equal() {
             "/nodes/review/resolvedModels",
             "nodes.review.resolvedModels",
         ),
-        // The harness then uses its own default, which may have changed.
-        ("/nodes/review/effort", "nodes.review.effort"),
     ] {
         let known = review();
         let value = known.pointer(pointer).assert_value().clone();
@@ -172,6 +170,75 @@ fn a_value_that_is_unknown_on_any_side_cannot_be_confirmed_as_equal() {
             );
         }
     }
+}
+
+#[test]
+fn an_effort_that_is_not_set_is_compared_like_that_of_two_samples() {
+    let default = json!({"state": "harness_default"});
+    let disabled = json!({"state": "reasoning_not_enabled"});
+    let reviewed = |changes: Value| {
+        let mut review = review();
+        for (field, value) in changes.as_object().assert_value() {
+            review["nodes"]["review"][field] = value.clone();
+        }
+        review
+    };
+    let gateway = |mut changes: Value| {
+        changes["harness"] = json!("pi");
+        changes["provider"] = json!("gateway");
+        reviewed(changes)
+    };
+    let unset = || reviewed(json!({"effort": null}));
+    // Both values of the effort, if it is listed.
+    let effort = |recorded: &Value, used: &Value| {
+        let differences = differences(recorded.clone(), used.clone());
+        let mut listed = differences.as_array().assert_value().iter();
+        let effort = listed.find(|difference| difference["part"] == "nodes.review.effort");
+        effort.map(|effort| [effort["recorded"].clone(), effort["used"].clone()])
+    };
+    for (recorded, used, expected) in [
+        (unset(), unset(), None),
+        (unset(), review(), Some([default.clone(), json!("low")])),
+        (
+            unset(),
+            reviewed(json!({"effort": null, "harnessVersion": "0.156.0"})),
+            Some([default.clone(), default.clone()]),
+        ),
+        (
+            unset(),
+            reviewed(json!({"effort": null, "resolvedModels": null})),
+            Some([default.clone(), default.clone()]),
+        ),
+        (
+            gateway(json!({"effort": null})),
+            gateway(json!({"effort": null, "harnessVersion": null, "resolvedModels": null})),
+            None,
+        ),
+        (
+            gateway(json!({"effort": null})),
+            gateway(json!({})),
+            Some([disabled.clone(), json!("low")]),
+        ),
+        (
+            gateway(json!({"effort": null})),
+            unset(),
+            Some([disabled, default]),
+        ),
+    ] {
+        assert_eq!(effort(&recorded, &used), expected);
+        let swapped = expected.map(|[recorded, used]| [used, recorded]);
+        assert_eq!(effort(&used, &recorded), swapped);
+    }
+    assert_eq!(differences(unset(), unset()), json!([]));
+    let unknown = reviewed(json!({"effort": null, "resolvedModels": null}));
+    assert_eq!(
+        differences(unknown.clone(), unknown),
+        json!([
+            {"part": "nodes.review.effort", "recorded": {"state": "harness_default"},
+                "used": {"state": "harness_default"}},
+            {"part": "nodes.review.resolvedModels", "recorded": null, "used": null},
+        ])
+    );
 }
 
 #[test]

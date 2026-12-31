@@ -34,6 +34,10 @@ pub struct HarnessRegistration {
     pub(crate) normalize_local: fn(&mut LocalHarnessEnvironment, &Path) -> Result<(), HarnessError>,
     pub(crate) validate_config:
         fn(&openengine_cluster_protocol::HarnessConfiguration) -> Result<(), String>,
+    /// Whether the adapter itself turns reasoning off on this provider's lane when the binding sets
+    /// no effort. It is false when the adapter sends nothing then, which leaves the harness its own
+    /// default.
+    pub(crate) disables_reasoning_without_effort: fn(&str) -> bool,
 }
 
 /// One enabled catalog supplies validation, authoring, discovery and adapter construction.
@@ -178,6 +182,13 @@ impl HarnessRegistry {
         lane: &RuntimeLane,
     ) -> Result<ProviderAccessContract, HarnessError> {
         (self.entry(lane)?.access)(lane.provider_name())
+    }
+
+    /// False for a lane that this build does not know, for example of a stored record: nothing is
+    /// known then that would turn reasoning off.
+    pub(crate) fn disables_reasoning_without_effort(&self, lane: &RuntimeLane) -> bool {
+        self.entry(lane)
+            .is_ok_and(|entry| (entry.disables_reasoning_without_effort)(lane.provider_name()))
     }
 
     pub(crate) fn normalize_local(

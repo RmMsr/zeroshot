@@ -45,6 +45,7 @@ fn registration(id: &'static str, providers: &'static [&'static str]) -> Harness
         access: |_| panic!("metadata operations must not resolve provider access"),
         normalize_local: |_, _| panic!("metadata operations must not inspect local state"),
         validate_config: |_| Ok(()),
+        disables_reasoning_without_effort: |_| false,
     }
 }
 
@@ -172,6 +173,24 @@ fn core_and_local_catalogs_apply_only_the_compiled_contribution_policy() {
             local.descriptor(&lane),
             Err(HarnessError::UnknownHarness(_))
         ));
+    }
+}
+
+#[test]
+fn only_the_pi_gateway_disables_reasoning_without_an_effort() {
+    let registry = HarnessRegistry::local();
+    let disabled: Vec<_> = registry
+        .lanes()
+        .into_iter()
+        .filter(|lane| registry.disables_reasoning_without_effort(lane))
+        .collect();
+    assert_eq!(disabled, [RuntimeLane::new("pi", "gateway").unwrap()]);
+    for (harness, provider) in [("unregistered", "gateway"), ("pi", "unsupported")] {
+        let lane = RuntimeLane::new(harness, provider).unwrap();
+        assert!(
+            !registry.disables_reasoning_without_effort(&lane),
+            "{lane:?}"
+        );
     }
 }
 

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use openengine_cluster_protocol::{
     ActiveMemoryConfig, GraphSpec, HarnessId, ModelId, NodeName, NodeRuntimeBinding,
     PositiveInteger, PostmortemConfig, ProviderId, ReasoningEffort, RunSize, RuntimePlan,
-    Sha256Digest,
+    RuntimeLane, Sha256Digest,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -22,8 +22,8 @@ use crate::native_v2_portable_controller::ControllerConditions;
 pub(super) const TARGET: &str = "local";
 
 /// All of this is part of the fingerprint, so a value that says nothing about the conditions does not
-/// belong here. Null means unknown. Most of it is fixed before the run starts and is equal for runs
-/// that start alike. Which models answer shows only while the run goes on, see
+/// belong here. Null means unknown, except for [`NodeConditions::effort`]. Most of it is fixed before
+/// the run starts and is equal for runs that start alike. Which models answer shows only while the run goes on, see
 /// [`NodeConditions::resolved_models`]: runs that started alike can differ there.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -77,7 +77,8 @@ struct NodeConditions {
     /// before this field. The requested model never stands in for it, and it is never empty.
     #[serde(default)]
     resolved_models: Option<BTreeSet<ModelId>>,
-    /// Null when the plan sets none: the harness then uses a default that Zeroshot does not know.
+    /// Null when the plan sets none, which is known. What the agent then does depends on its lane, see
+    /// [`Conditions::unset_efforts`].
     effort: Option<ReasoningEffort>,
 }
 
@@ -161,14 +162,46 @@ impl Conditions {
         format!("nodes.{node}.resolvedModels")
     }
 
+    /// The path of fields of [`NodeConditions::effort`] for every agent node.
+    pub(super) fn effort_parts(&self) -> BTreeSet<String> {
+        self.nodes.keys().map(effort_part).collect()
+    }
+
+    /// The path of fields and the lane of every effort that the plan does not set.
+    pub(super) fn unset_efforts(&self) -> impl Iterator<Item = (String, RuntimeLane)> {
+        let unset = self.nodes.iter().filter(|(_, node)| node.effort.is_none());
+        unset.map(|(name, node)| {
+            let lane = RuntimeLane {
+                harness: node.harness.clone(),
+                provider: node.provider.clone(),
+            };
+            (effort_part(name), lane)
+        })
+    }
+
+    /// The parts of the same node that decide which effort its harness chooses by default.
+    pub(super) fn parts_behind_default_effort(effort_part: &str) -> [String; 3] {
+        ["harness", "harnessVersion", "resolvedModels"].map(|field| beside(effort_part, field))
+    }
+
+    /// The parts of the same node that request its model. They say something about the default effort
+    /// only while the models that answered are not known.
+    pub(super) fn parts_requesting_model(effort_part: &str) -> [String; 2] {
+        ["model", "provider"].map(|field| beside(effort_part, field))
+    }
+
+    /// The path of fields of [`NodeConditions::resolved_models`] of the same node.
+    pub(super) fn resolved_models_beside(effort_part: &str) -> String {
+        beside(effort_part, "resolvedModels")
+    }
+
     /// Whether null in the part with this path of fields means that Zeroshot does not know the
     /// value. That holds for all that [`Self::observed`] and [`Self::resolved`] add, when nobody
-    /// reported it, and for an effort that the plan leaves to the harness, see
-    /// [`NodeConditions::effort`].
+    /// reported it.
     pub(super) fn null_is_unknown(part: &str) -> bool {
         part == "activeMemory.lessonsDigest"
             || part.strip_prefix("nodes.").is_some_and(|node| {
-                [".harnessVersion", ".resolvedModels", ".effort"]
+                [".harnessVersion", ".resolvedModels"]
                     .iter()
                     .any(|field| node.ends_with(field))
             })
@@ -185,6 +218,18 @@ impl Conditions {
     pub(super) fn fingerprint(&self) -> Result<Sha256Digest, NativeV2CliError> {
         sorted_digest(self)
     }
+}
+
+const EFFORT: &str = "effort";
+
+fn effort_part(node: &NodeName) -> String {
+    format!("nodes.{node}.{EFFORT}")
+}
+
+/// The path of another field of the node that has this effort.
+fn beside(effort_part: &str, field: &str) -> String {
+    let node = effort_part.strip_suffix(EFFORT).unwrap_or(effort_part);
+    format!("{node}{field}")
 }
 
 /// Reads the conditions of a stored sample. An earlier version recorded only the requested delivery,

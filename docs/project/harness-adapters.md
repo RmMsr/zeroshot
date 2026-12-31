@@ -187,10 +187,16 @@ paths remain available to embedders.
 
 A registration supplies a descriptor, an optional `HarnessCliVersion` declaration (range, version
 arguments/parser, native environment selector and upgrade step), provider-access declarations, local path normalization, pure
-reserved-control validation for `harnessConfig`, and a factory. Keep descriptors pure: no credential reads, filesystem inspection, process launches or
+reserved-control validation for `harnessConfig`, `disables_reasoning_without_effort` and a factory. Keep descriptors pure: no credential reads, filesystem inspection, process launches or
 provider requests. The registry validates bounded harness/provider IDs and compatible pairs.
 Factories receive `HarnessBuildContext` and return `HarnessAdapter` with `NodeDriver` and
 `SessionFactory` implementations.
+
+`disables_reasoning_without_effort` states for each provider whether the adapter itself turns reasoning
+off when a binding sets no `effort`. Return `false` when the adapter then only omits the effort, so the
+harness uses its own default. Of the adapters here, only `pi` does this, for `gateway`: its model entry
+says `"reasoning": false`. Add a test that ties the answer to what the adapter really sends.
+[Benchmark comparisons](../guides/benchmarking.md#effort-that-is-not-set) show the difference.
 
 Run closure drains active invocations before calling the optional `NodeDriver::close_run` hook.
 Use it to release run-owned bookkeeping while preserving native sessions owned by an ACP session.

@@ -240,6 +240,8 @@ fn another_model_behind_an_alias_is_recorded_and_shown_as_a_difference() {
     conditions["nodes"]["worker"]["resolvedModels"] = earlier.clone();
     assert_eq!(conditions, one.sample["conditions"]);
 
+    // The plan sets no effort, and the default of the harness can differ between models.
+    let default = json!({"state": "harness_default"});
     let history = document(&fixture, &["history", "fix", "--json"]);
     assert_eq!(
         history["samples"][2]["conditionsChange"],
@@ -247,7 +249,9 @@ fn another_model_behind_an_alias_is_recorded_and_shown_as_a_difference() {
             "part": "nodes.worker.resolvedModels",
             "earlier": {"state": "known", "value": earlier},
             "later": {"state": "known", "value": later},
-        }], "unconfirmed": []})
+        }], "unconfirmed": [{
+            "part": "nodes.worker.effort", "earlier": default, "later": default,
+        }]})
     );
     let arguments = ["compare", "fix", "--experiment", "later"];
     let comparison = document(&fixture, &arguments);
@@ -258,6 +262,15 @@ fn another_model_behind_an_alias_is_recorded_and_shown_as_a_difference() {
             "inFingerprint": true,
             "baseline": [{"state": "known", "value": earlier, "samples": 2}],
             "compared": [{"state": "known", "value": later, "samples": 1}],
+        }])
+    );
+    assert_eq!(
+        comparison["conditions"]["unconfirmed"],
+        json!([{
+            "part": "nodes.worker.effort",
+            "inFingerprint": true,
+            "baseline": [{"state": "harness_default", "samples": 2}],
+            "compared": [{"state": "harness_default", "samples": 1}],
         }])
     );
     let (plain, _) = shown(&fixture, &[&arguments[..], &["--as-text"]].concat());
@@ -340,4 +353,53 @@ fn the_scenario_file_defines_the_task_but_not_the_history() {
     fs::remove_file(&file).assert_value();
     let history = document(&fixture, &["history", "fix", "--json"]);
     assert_eq!(history["samples"].as_array().map(Vec::len), Some(2));
+}
+
+#[test]
+fn stored_efforts_that_are_not_set_are_told_apart_and_stay_as_they_are() {
+    let fixture = Fixture::new();
+    let stored = fixture.sampled(&[]);
+    fs::remove_dir_all(&stored.folder).assert_value();
+    // As an earlier version stored them, which did not record the resolved models either.
+    let earlier = |harness: &str, provider: &str| {
+        let mut record = stored.sample.clone();
+        let worker = &mut record["conditions"]["nodes"]["worker"];
+        worker["harness"] = json!(harness);
+        worker["provider"] = json!(provider);
+        worker["effort"] = Value::Null;
+        let fields = worker.as_object_mut().assert_value();
+        fields.remove("resolvedModels").assert_value();
+        record
+    };
+    let codex = earlier("codex", "openai");
+    copied(&fixture, &codex, (1, days_ago(3)));
+    let since = copied(&fixture, &codex, (2, days_ago(2)));
+    copied(&fixture, &earlier("pi", "gateway"), (3, days_ago(1)));
+
+    let history = document(&fixture, &["history", "fix", "--json"]);
+    let samples = &history["samples"];
+    assert_eq!(samples[1]["conditionsChange"], Value::Null);
+    assert_eq!(samples[1]["fingerprint"], codex["fingerprint"]);
+    let change = &samples[2]["conditionsChange"];
+    assert_eq!(change["since"], json!(since));
+    let effort = json!({
+        "part": "nodes.worker.effort",
+        "earlier": {"state": "harness_default"},
+        "later": {"state": "reasoning_not_enabled"},
+    });
+    let differences = change["differences"].as_array().assert_value();
+    assert!(differences.contains(&effort), "{change}");
+
+    let comparison = document(&fixture, &["compare", "fix"]);
+    let differences = comparison["conditions"]["differences"].as_array();
+    let effort = json!({
+        "part": "nodes.worker.effort",
+        "inFingerprint": true,
+        "baseline": [{"state": "harness_default", "samples": 2}],
+        "compared": [{"state": "reasoning_not_enabled", "samples": 1}],
+    });
+    assert!(differences.assert_value().contains(&effort), "{comparison}");
+    let (plain, _) = shown(&fixture, &["compare", "fix", "--as-text"]);
+    let line = "nodes.worker.effort    harness default  reasoning not enabled";
+    assert_contains(&plain, &[line]);
 }

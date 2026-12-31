@@ -2,12 +2,11 @@ use openengine_cluster_testkit::assertions::{AssertError as _, AssertValue as _}
 use serde_json::{Value, json};
 
 use super::super::test_support::samples::{
-    DAY, NOW, check, executed, failed_check, id, not_graded, passed, review, sample,
+    DAY, NOW, check, executed, failed_check, id, node, not_graded, passed, review, sample,
 };
 use super::*;
 
 const VERSION: &str = "/conditions/nodes/worker/harnessVersion";
-const EFFORT: &str = "/conditions/nodes/worker/effort";
 const RESOLVED: &str = "/conditions/nodes/worker/resolvedModels";
 const EXPERIMENT: Option<&str> = Some("terse prompt");
 
@@ -92,6 +91,9 @@ fn known(value: Value, samples: usize) -> Value {
 fn state(state: &str, samples: usize) -> Value {
     json!({"state": state, "samples": samples})
 }
+
+#[path = "tests/efforts.rs"]
+mod efforts;
 
 mod selecting {
     use super::*;
@@ -535,7 +537,7 @@ mod starting_conditions {
         let (document, text) = compared(
             EXPERIMENT,
             vec![
-                sample(1, json!({EFFORT: null})),
+                sample(1, json!({VERSION: null})),
                 experiment(2, json!({"/conditions/nodes/second": node})),
             ],
         );
@@ -547,10 +549,10 @@ mod starting_conditions {
         assert_eq!(
             conditions["unconfirmed"],
             json!([{
-                "part": "nodes.worker.effort",
+                "part": "nodes.worker.harnessVersion",
                 "inFingerprint": true,
                 "baseline": [state("unknown", 1)],
-                "compared": [known(json!("high"), 1)],
+                "compared": [known(json!("0.155.0"), 1)],
             }])
         );
         assert_contains(&text, &["not present", "cannot be confirmed as equal"]);
@@ -671,6 +673,7 @@ mod grading {
         assert_eq!(group["command"], json!(["npm", "test"]));
         assert_eq!(group["fingerprint"], "b".repeat(64));
         assert_eq!(group["unknownParts"], json!([]));
+        assert_eq!(group["unconfirmedEfforts"], json!([]));
         let results = &group["samples"]["baseline"][1]["results"];
         assert_eq!(results.as_array().assert_value().len(), 2, "{results}");
         assert_eq!(group["warnings"].as_array().assert_value().len(), 2);
@@ -713,12 +716,14 @@ mod grading {
             json!({"absolute": 1, "relativePercent": null, "incomplete": false})
         );
         assert_eq!(findings["low"]["difference"]["absolute"], -2);
-        assert_eq!(group["unknownParts"], json!(["nodes.worker.effort"]));
+        // The effort is not set, but everything that decides the default of the harness is known.
+        assert_eq!(group["unknownParts"], json!([]));
+        assert_eq!(group["unconfirmedEfforts"], json!([]));
+        assert!(!text.contains("confirmed"), "{text}");
         assert_contains(
             &text,
             &[
                 "review cccccccccccc",
-                "unknown: nodes.worker.effort",
                 "1 high, 0 medium, 2 low; 4 high, 0 medium, 2 low",
             ],
         );

@@ -39,6 +39,7 @@ pub(crate) fn registration() -> HarnessRegistration {
         access: |provider| parsed_provider_access(provider, super::access::provider_access),
         normalize_local,
         validate_config: super::native_config::validate,
+        disables_reasoning_without_effort: |_| false,
     }
 }
 fn normalize_local(

@@ -443,12 +443,15 @@ The command prints one JSON document with the `path` and ID of the `sample` and 
 ```
 
 The version of Zeroshot or of a harness, the lessons of Active Memory and the
-[resolved models](#resolved-models) can differ. A harness version, `lessonsDigest`, `resolvedModels` or
-`effort` that is unknown on either side is listed as well, because nobody can tell whether it is the
-same. The effort is unknown when the runtime plan sets none, because the harness then uses its own
-default. If you want gradings to be confirmed as equal, set `effort` in the grader's runtime plan and
-choose a harness that [reports its model](#what-each-harness-reports). Differences do not fail the
-command.
+[resolved models](#resolved-models) can differ. A harness version, `lessonsDigest` or `resolvedModels`
+that is unknown on either side is listed as well, because nobody can tell whether it is the same. Its
+value is `null` then.
+
+An `effort` that the grader's runtime plan does not set is not `null` there but
+`{"state": "harness_default"}` or `{"state": "reasoning_not_enabled"}`. A harness default on both sides
+is listed unless the [rest of the node confirms it](#effort-that-is-not-set). If you want gradings to be
+confirmed as equal, choose a harness that [reports its model](#what-each-harness-reports) and set
+`effort` in the grader's runtime plan. Differences do not fail the command.
 
 Zeroshot does not know the versions of the programs that a check command uses, such as `npm` or
 `cargo`, so it neither records nor compares them. An empty `differences` says nothing about them. Pin
@@ -556,13 +559,13 @@ records what the measured run started with, and which models then answered its a
 | `activeMemory`    | Whether `repository` and `graph` lessons are enabled, and the `lessonsDigest` of those read |
 | `nodes`           | `harness`, `harnessVersion`, `provider`, `model`, `resolvedModels`, `effort` per agent node |
 
-`null` always means unknown, and an unknown condition never fails the run:
+`null` means unknown, except for `effort`. An unknown condition never fails the run:
 
 - `harnessVersion` is the version that the run's own check of the harness found. It is `null` when
   Zeroshot has no version check for that harness, or when the run left no record of it.
 - `resolvedModels` is `null` when it is [not known for certain](#resolved-models) which models answered.
-- `effort` is `null` when the runtime plan sets none. The harness then uses its own default, which
-  Zeroshot does not know.
+- `effort` is `null` when the runtime plan sets none. That is known, so the commands that compare
+  samples do not call it unknown. See [Effort that is not set](#effort-that-is-not-set).
 - `lessonsDigest` is `null` when Active Memory was unavailable or the run left no record. A run that
   reads no lessons has the digest of an empty list instead.
 
@@ -603,13 +606,53 @@ requested name or named no model, the resolved model is unknown.
 With a harness that does not report its model, another model behind an alias stays unnoticed. Request
 an exact model instead of an alias there, or record what you know with `--tag`.
 
+#### Effort that is not set
+
+When the runtime plan sets no `effort` for an agent node, the sample stores `null`. What the agent does
+then depends on its harness and provider. [`bench history` and `bench compare`](#compare-samples) and the
+comparison of [gradings](#compared-gradings) work it out when they read the sample, also for samples from
+before they could tell:
+
+| Shown as                | Meaning                                                                                                                         |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `harness default`       | Zeroshot passes no effort, so the harness uses its own default. Zeroshot does not know its value                                |
+| `reasoning not enabled` | Zeroshot itself turns reasoning off because no effort is set. At present this happens only with `pi` and its provider `gateway` |
+
+In JSON output the `state` is `harness_default` or `reasoning_not_enabled`.
+
+Efforts are compared for each agent node:
+
+| One side              | Other side                         | Result                                                                                                                   |
+| --------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `high`                | `low`                              | Different                                                                                                                |
+| harness default       | `high`                             | Different                                                                                                                |
+| harness default       | harness default                    | Equal if `harness`, `harnessVersion` and `resolvedModels` are known and equal. Otherwise it cannot be confirmed as equal |
+| reasoning not enabled | reasoning not enabled              | Equal, whatever the harness version and the model are                                                                    |
+| reasoning not enabled | any set effort, or harness default | Different                                                                                                                |
+
+The default can change with the harness, its version or the model, which is why these must be the same.
+For a node that the run did not reach the models are not known, so its harness default cannot be
+confirmed either. With a harness that [does not report its model](#what-each-harness-reports), a harness
+default is never confirmed as equal.
+
+!!! warning "Personal settings can change the harness default"
+
+    Your own settings of a harness can hold a default effort. Zeroshot does not read them, so a change
+    there stays unnoticed, also where a comparison shows the harness default as equal. Set `effort` in the
+    runtime plan, or record the setting with `--tag`, for example `--tag harness-effort=high`.
+
+A uniform runtime configuration (`--uniform-runtime-config`) has one `effort` for all agent nodes. For
+another effort in each node, write an exact runtime plan with an `effort` in each
+[`agent` binding](../reference/runtime-plan.md#agent) and name it as `runtimePlan` in the
+[scenario](#choose-a-graph-profile-or-runtime-plan).
+
 #### Equal conditions
 
 `fingerprint` is the SHA-256 of `conditions`, written as compact JSON with sorted keys. The digests of
 the graph and the runtime plan are computed the same way from the stored `spec` and `plan`. The
 fingerprint leaves out everything else: the scenario, which has its own digest, the host, role,
 experiment, tags, times, outcome, what really reached the remote and other measurements. An unknown
-value takes part as `null`.
+value and an [effort that is not set](#effort-that-is-not-set) take part as `null`.
 
 The [resolved models](#resolved-models) are the only part that depends on how the run went. Two runs that
 started alike therefore have different fingerprints when other models answered, when a node's models are
@@ -636,8 +679,9 @@ Zeroshot cannot detect every condition. Record these with `--tag`, for example
 `--tag build=3f9c2ab`:
 
 - Development builds of Zeroshot all report the same placeholder version.
-- Personal settings of a harness, such as its global configuration or instruction files, are not part
-  of the runtime plan and are not detected.
+- Personal settings of a harness, such as its global configuration, [default
+  effort](#effort-that-is-not-set) or instruction files, are not part of the runtime plan and are not
+  detected.
 
 !!! warning "Check a sample before you share it"
 
@@ -861,9 +905,10 @@ By default, `bench history` prints text and `bench compare` prints JSON.
 UTC, the ID, role, experiment, tags, outcome, measurements and gradings. Two kinds of change are marked
 with `~` above the first sample that has them:
 
-- **The starting conditions changed.** At least one part of the [starting conditions](#equal-conditions)
+- **The starting conditions changed.** At least one part of the [starting conditions](#starting-conditions)
   differs from its last known value, or may differ. The parts that differ are listed with both values. A
-  part whose value is unknown on one side is listed apart, because it may in fact be equal. If there are
+  part whose value is unknown on one side is listed apart, because it may in fact be equal, and so is a
+  [harness default](#effort-that-is-not-set) that may have become another one. If there are
   only such parts, the mark says that the conditions _may have_ changed. The fingerprint alone does not
   decide: it is the same for a node that was not reached and for one whose models are unknown.
 - **The task changed.** The scenario's `digest` differs from that of the sample before, so the two
@@ -873,6 +918,13 @@ Each part is compared with its last known value, also when it was unknown in bet
 from an older sample than the one that the mark names, its ID follows, as in
 `claude-opus-5 -> claude-opus-5-6 (since SAMPLE-ID)`. A value that stays unknown is listed only once, and
 the [resolved models](#resolved-models) of a node that the run did not reach are left out.
+
+An effort that stays a [harness default](#effort-that-is-not-set) is listed only at a sample where the
+`harness`, `harnessVersion` or `resolvedModels` of the same node is listed too. A changed `model` or
+`provider` lists it as well while the resolved models of the node are not known in both this sample and
+the earlier one that the mark names, even if a still older sample knew them, because the default can
+depend on the model. A change between a set effort, `harness default` and `reasoning not enabled` is
+certain.
 
 A sample whose conditions are unknown is shown as such. It is no change, and later samples are not
 measured against it. Once there are samples, the scenario file is no longer needed.
@@ -976,7 +1028,26 @@ conditions that Zeroshot cannot detect, and another machine explains other times
 answered there, so this alone is no difference and is shown only beside models that do differ.
 
 Parts whose value is unknown for some samples are listed separately, because nobody can tell whether
-they are equal. Samples whose conditions are unknown as a whole are named.
+they are equal. So are efforts that are left to the harness, unless the rest of the node
+[confirms them](#effort-that-is-not-set). Samples whose conditions are unknown as a whole are named.
+
+When the efforts of all agent nodes have the same values and the same result, they share one row in text
+output, in `bench history` as well. Here a harness that does not report its model ran a graph with three
+agent nodes, and no effort was set:
+
+```{ .text .docs-wide }
+Starting conditions
+  no known difference, but not everything is known
+  cannot be confirmed as equal, because a value is unknown or left to the harness
+    PART                             BASELINE         COMPARED
+    effort (all 3 agent nodes)       harness default  harness default
+    nodes.acceptance.resolvedModels  unknown          unknown
+    nodes.code.resolvedModels        unknown          unknown
+    nodes.worker.resolvedModels      unknown          unknown
+```
+
+Otherwise, or with only one agent node, each listed node has a row of its own, such as
+`nodes.worker.effort`. JSON output always lists each node.
 
 ### Compared gradings
 
@@ -994,8 +1065,10 @@ result. A new grading with `--like` does not always help, so prefer a reviewer w
 - Every sample counts once. If it was graded several times with one configuration, it counts with the
   median of its findings or the share of its passed gradings. All single results are listed.
 - `not_graded` is no result. It is neither a failed check nor a review without findings.
-- Parts such as a `harnessVersion`, `resolvedModels` or an `effort` that are unknown are named, because
-  an equal fingerprint cannot confirm them as equal.
+- Parts such as a `harnessVersion` or `resolvedModels` that are unknown are named, because an equal
+  fingerprint cannot confirm them as equal. Efforts that are a
+  [harness default](#effort-that-is-not-set) are named on a line of their own, unless the version of the
+  harness and the resolved models are known.
 
 Configurations with results on one side only and samples without a result are named, but not compared. To
 include such a sample, repeat the recorded configuration with
@@ -1016,19 +1089,35 @@ to keep their histories apart.
 
 `bench compare` prints one JSON document by default, `bench history` with `--json`. The document has the
 same content as the text, but with exact values in the units of the sample and with complete digests.
-Unknown values are `null`. A value marked with
+Unknown measurements are `null`. A value marked with
 [`*`](#read-the-comparison) in the text has `incomplete: true`; for single values of `bench compare`, see
 `incompleteValues`.
 
 In `bench compare`, the `values` of each measurement have the same order as the `samples` of that side.
 `warnings` holds the warnings about the two sides, and `gradings.groups[].warnings` those about a grader.
-A part of the starting conditions has a `state`: `known` with its `value`, `unknown`, `not_reached` for
-the resolved models of a node that the run did not reach, or `absent` when the part does not exist there.
+
+In both commands, a part of the starting conditions has a `state`:
+
+| `state`                 | Meaning                                                                                        |
+| ----------------------- | ---------------------------------------------------------------------------------------------- |
+| `known`                 | The part has the `value` beside it                                                             |
+| `unknown`               | Zeroshot does not know the value                                                               |
+| `not_reached`           | The run did not reach the node, so there are no resolved models                                |
+| `harness_default`       | The plan sets no effort, so the harness uses [its own default](#effort-that-is-not-set)        |
+| `reasoning_not_enabled` | The plan sets no effort, and Zeroshot therefore [turns reasoning off](#effort-that-is-not-set) |
+| `absent`                | The part does not exist there                                                                  |
+
+For a group of gradings, `unknownParts` names the parts whose value is unknown. `unconfirmedEfforts` holds
+the `part` and `state` of each effort that is left to the harness and not confirmed as equal:
+
+```json
+[{ "part": "nodes.reviewer.effort", "state": "harness_default" }]
+```
 
 In `bench history`, the `fingerprint` of a sample with unknown conditions is `null`. The parts of a
 `conditionsChange` are in `conditionsChange.differences`, or in `conditionsChange.unconfirmed` when the
-value is unknown on one side, so that they have only possibly changed. A part has a `since` of its own
-when its `earlier` value comes from an older sample than `conditionsChange.since`.
+value is unknown on one side or left to the harness, so that they have only possibly changed. A part has
+a `since` of its own when its `earlier` value comes from an older sample than `conditionsChange.since`.
 
 The exit code is 0 for every history and every comparison, whatever it shows. It is not 0 when there is
 nothing to compare: a stale baseline, no earlier baseline sample, an unknown experiment, or a scenario

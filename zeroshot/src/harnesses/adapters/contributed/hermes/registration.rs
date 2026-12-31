@@ -45,6 +45,7 @@ pub(crate) fn registration() -> HarnessRegistration {
         access,
         normalize_local,
         validate_config: super::native_config::validate,
+        disables_reasoning_without_effort: |_| false,
     }
 }
 

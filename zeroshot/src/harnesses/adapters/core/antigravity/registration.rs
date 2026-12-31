@@ -40,6 +40,7 @@ pub(crate) fn registration() -> HarnessRegistration {
         access: |_| Ok(GOOGLE),
         normalize_local: |_, _| Ok(()),
         validate_config: super::native_config::validate,
+        disables_reasoning_without_effort: |_| false,
     }
 }
 

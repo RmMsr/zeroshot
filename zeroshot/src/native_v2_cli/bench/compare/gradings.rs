@@ -1,5 +1,5 @@
 //! The quality of the results, only between gradings of the same grader configuration.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use openengine_cluster_protocol::{ScriptCommand, Sha256Digest, UnixTimestampMillis};
 use serde::Serialize;
@@ -9,8 +9,9 @@ use crate::native_v2_cli::bench::grading::{GraderKind, Grading, GradingCondition
 use crate::native_v2_cli::bench::measurements::{
     Amount, Contrast, Reading, Sides, Statistics, few_samples,
 };
-use crate::native_v2_cli::bench::parts::{parts, unknown_parts};
+use crate::native_v2_cli::bench::parts::{Agreement, PartValue, PartValues, agreement, unknown_parts};
 use crate::native_v2_cli::bench::sample::StoredSample;
+use crate::native_v2_cli::bench::text::ListedPart;
 
 const HINT: &str = "`zeroshot bench grade SAMPLE --like OTHER-SAMPLE` grades a sample with the \
                     configuration that is recorded with another one";
@@ -39,6 +40,28 @@ pub(super) struct Configuration {
     pub(super) command: Option<ScriptCommand>,
     /// Equal fingerprints cannot confirm that these were the same.
     pub(super) unknown_parts: Vec<String>,
+    /// The same for efforts that are left to the harness.
+    pub(super) unconfirmed_efforts: Vec<UnconfirmedEffort>,
+    /// Names the efforts of all agent nodes of a review.
+    #[serde(skip)]
+    pub(super) efforts: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(super) struct UnconfirmedEffort {
+    pub(super) part: String,
+    #[serde(flatten)]
+    pub(super) value: PartValue,
+}
+
+impl ListedPart for UnconfirmedEffort {
+    fn part(&self) -> &str {
+        &self.part
+    }
+
+    fn same_effort(&self, other: &Self) -> bool {
+        self.value == other.value
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -215,6 +238,11 @@ fn collect(
 
 impl Configuration {
     fn of(grading: &Grading) -> Result<Self, NativeV2CliError> {
+        let values = grading.conditions.values()?;
+        let efforts = match &grading.conditions {
+            GradingConditions::Check(_) => BTreeSet::new(),
+            GradingConditions::Review(review) => review.effort_parts(),
+        };
         Ok(Self {
             kind: grading.kind,
             fingerprint: grading.fingerprint.clone(),
@@ -222,9 +250,24 @@ impl Configuration {
                 GradingConditions::Check(check) => Some(check.command.clone()),
                 GradingConditions::Review(_) => None,
             },
-            unknown_parts: unknown_parts(&parts(&grading.conditions)?),
+            unknown_parts: unknown_parts(&values),
+            unconfirmed_efforts: unconfirmed_efforts(&efforts, &values),
+            efforts,
         })
     }
+}
+
+/// The conditions of all gradings with the same fingerprint are equal, so those of one tell.
+fn unconfirmed_efforts(efforts: &BTreeSet<String>, values: &PartValues) -> Vec<UnconfirmedEffort> {
+    let unconfirmed = efforts
+        .iter()
+        .filter(|part| agreement(&[values], part) == Agreement::Unconfirmed);
+    unconfirmed
+        .map(|part| UnconfirmedEffort {
+            part: part.clone(),
+            value: PartValue::of(Some(values), part),
+        })
+        .collect()
 }
 
 impl Group {
