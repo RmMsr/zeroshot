@@ -1,19 +1,15 @@
 ---
-started_at: 2026-12-31T03:48:31Z
-updated_at: 2026-12-31T04:35:05Z
-issue_url:
-requested_reviews:
-merge_url: https://github.com/RmMsr/zeroshot/pull/11
-runner_type: zeroshot
-runner_instance:
-runner_reference: zeroshot:01a2ca36-be5c-7d80-ad50-937a98712390
-runner_attempts: 1
-runner_seconds: 2794
-runner_stats:
-  runner: zeroshot 17.7.0
-  tokens: {input: 247, output: 159354, cache_read: 16883355, cache_creation: 1907087}
-  attempts:
-    - {seconds: 2794, tokens: {input: 247, output: 159354, cache_read: 16883355, cache_creation: 1907087}}
+started_at:        # ISO UTC timestamp of started work
+updated_at:        # ISO UTC timestamp of last action
+issue_url:         # Optional link to a source issue
+requested_reviews: # full, code-quality, end-to-end or none; empty takes the configured default
+merge_url:         # Optional link to the delivery's merge request / pull request
+runner_type:       # Runner type (e.g. zeroshot)
+runner_instance:   # Optional runner-internal identifier (never a plain host name)
+runner_reference:  # Unique identifier inside the runner
+runner_attempts:   # How often the change was handed to a runner
+runner_seconds:    # Sum of duration the runners worked from start to finish
+runner_stats:      # Runner and version, token usage in total and per attempt
 ---
 Benchmark comparisons show an effort that is not set as harness default (2/2)
 
