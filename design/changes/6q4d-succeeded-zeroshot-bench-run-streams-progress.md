@@ -3,13 +3,17 @@ started_at: 2026-12-31T11:50:52Z
 updated_at: 2026-12-31T13:01:49Z
 issue_url:
 requested_reviews:
-merge_url:
+merge_url: https://github.com/RmMsr/zeroshot/pull/13
 runner_type: zeroshot
 runner_instance:
 runner_reference: zeroshot:01a2cbf0-564f-7e62-84f0-a703657da05e
 runner_attempts: 1
 runner_seconds: 4257
 runner_stats:
+  runner: zeroshot 17.7.0
+  tokens: {input: 350, output: 230970, cache_read: 23058656, cache_creation: 2877081}
+  attempts:
+    - {seconds: 4257, tokens: {input: 350, output: 230970, cache_read: 23058656, cache_creation: 2877081}}
 ---
 `zeroshot bench run` streams its progress as NDJSON like `zeroshot run`
 
