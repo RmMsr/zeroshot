@@ -3,13 +3,17 @@ started_at: 2026-12-31T08:51:11Z
 updated_at: 2026-12-31T09:27:00Z
 issue_url:
 requested_reviews:
-merge_url:
+merge_url: https://github.com/RmMsr/zeroshot/pull/12
 runner_type: zeroshot
 runner_instance:
 runner_reference: zeroshot:01a2cb4b-d33f-7111-b07c-1996284a7be4
 runner_attempts: 1
 runner_seconds: 2149
 runner_stats:
+  runner: zeroshot 17.7.0
+  tokens: {input: 173, output: 117354, cache_read: 8996384, cache_creation: 1741178}
+  attempts:
+    - {seconds: 2149, tokens: {input: 173, output: 117354, cache_read: 8996384, cache_creation: 1741178}}
 ---
 Filter benchmark history by experiment and tag
 
