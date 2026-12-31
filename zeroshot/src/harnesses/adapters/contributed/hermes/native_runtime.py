@@ -209,19 +209,66 @@ class ResponseModels:
     fills in the model that it requested. NousResearch/hermes-agent at v0.22.5:
     agent/turn_response_intake.py (_fire_post_api_request_hook), agent/turn_context.py
     (_bind_turn_identity), agent/background_review.py (build_cache_parity_fork),
-    agent/codex_runtime.py (_CodexResponseAssembler.result) and agent/bedrock_adapter.py."""
+    agent/codex_runtime.py (_CodexResponseAssembler.result) and agent/bedrock_adapter.py.
+
+    Some responses never reach the post hook, and their model is None: one that was cut off at the
+    output limit (agent/turn_truncation.py, recover_from_truncation), a refusal, which arrives as an
+    error (handle_content_policy_refusal there), and the summary at the iteration limit, which fires
+    no hook at all (agent/chat_completion_helpers.py, handle_max_iterations). A request is therefore
+    open from the pre hook (agent/turn_api_request.py) until the post or error hook
+    (agent/api_request_hooks.py). The attempts of one call share its ID (agent/conversation_loop.py)."""
 
     STATED = ("chat_completions", "anthropic_messages")
 
-    def __init__(self, manager, emit):
-        self.emit, self.agent = emit, None
-        manager._hooks.setdefault("post_api_request", []).append(self.answered)
+    def __init__(self, manager, agent, emit):
+        self.emit, self.agent = emit, agent
+        self.open, self.lock = set(), threading.Lock()
+        observers = {"pre_api_request": self.requested, "post_api_request": self.answered,
+                     "api_request_error": self.failed}
+        for name, callback in observers.items():
+            manager._hooks.setdefault(name, []).append(callback)
+        summarize = agent._handle_max_iterations
 
-    def answered(self, *, turn_id=None, api_mode=None, response_model=None, **_):
+        @wraps(summarize)
+        def observed(*args, **kwargs):
+            self.forward(None)
+            return summarize(*args, **kwargs)
+        agent._handle_max_iterations = observed
+
+    def forward(self, model):
+        self.emit("response_model", model=model)
+
+    def own(self, turn_id):
         turn = getattr(self.agent, "_current_turn_id", None)
-        if turn and turn_id == turn:
+        return bool(turn) and turn_id == turn
+
+    def requested(self, *, turn_id=None, api_request_id=None, **_):
+        if self.own(turn_id):
+            with self.lock:
+                if api_request_id in self.open:
+                    self.forward(None)
+                self.open.add(api_request_id)
+
+    def answered(self, *, turn_id=None, api_request_id=None, api_mode=None, response_model=None, **_):
+        if self.own(turn_id):
             stated = api_mode in self.STATED and isinstance(response_model, str)
-            self.emit("response_model", model=response_model if stated else None)
+            with self.lock:
+                self.open.discard(api_request_id)
+                self.forward(response_model if stated else None)
+
+    def failed(self, *, turn_id=None, api_request_id=None, error=None, **_):
+        if self.own(turn_id):
+            with self.lock:
+                self.open.discard(api_request_id)
+                if isinstance(error, dict) and error.get("type") == "ContentPolicyBlocked":
+                    self.forward(None)
+
+    def settle(self):
+        """Forward None for each request of the turn that Hermes reported no end of."""
+        with self.lock:
+            while self.open:
+                self.open.pop()
+                self.forward(None)
 
 
 class ToolCalls:
@@ -431,7 +478,7 @@ def merge_options(config, options):
 class Runtime:
     def __init__(self, emit):
         self.emit = emit
-        self.agent = self.db = self.usage = self.costs = self.authority = self.policy = None
+        self.agent = self.db = self.usage = self.costs = self.models = self.authority = self.policy = None
         self.tool_calls = ToolCalls(emit)
         self.stop = threading.Event()
         self.turn_active = threading.Event()
@@ -475,7 +522,6 @@ class Runtime:
         self.usage = Usage(get_plugin_manager(), self.emit)
         sibling("native_memory").install(frame.get("memoryCapability"), self.tool, frame["memoryContextBytes"])
         self.costs = Costs(get_plugin_manager(), SessionDB)
-        models = ResponseModels(get_plugin_manager(), self.emit)
         self.db = SessionDB(db_path=Path(frame["dbPath"]))
         session_id = self.db.resolve_resume_session_id(frame["sessionId"])
         from gateway.session_policy import policy_scope
@@ -502,8 +548,11 @@ class Runtime:
             from tools.approval_yolo import apply_launch_yolo
             apply_launch_yolo(self.agent.session_id)
         self.usage.agent, self.usage.initialized = self.agent, True
-        models.agent = self.agent
+        self.observe_models(get_plugin_manager())
         self.emit("initialized", sessionId=frame["sessionId"])
+
+    def observe_models(self, manager):
+        self.models = ResponseModels(manager, self.agent, self.emit)
 
     def tool(self, name):
         if self.usage is not None and name == "delegate_task":
@@ -558,6 +607,7 @@ class Runtime:
                     result = self.agent.run_conversation(text, conversation_history=history)
                 finally:
                     self.tool_calls.settle()
+                    self.models.settle()
                 self.wait_for_titles()
             if self.stop.is_set():
                 result.update(interrupted=True, completed=False)

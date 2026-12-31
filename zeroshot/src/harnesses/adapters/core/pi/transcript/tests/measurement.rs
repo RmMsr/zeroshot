@@ -1,10 +1,12 @@
 //! What a Pi invocation states about its cost and its models and shows of its tool time.
+use std::collections::BTreeSet;
 use std::time::Duration;
 
+use openengine_cluster_protocol::ModelId;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::super::{PiTranscript, ProviderTranscript};
+use super::super::{PiTranscript, ProviderJsonLine, ProviderTranscript};
 
 fn push(transcript: &mut PiTranscript, event: &Value) {
     transcript.push(format!("{event}\n").as_bytes());
@@ -149,37 +151,39 @@ fn answered(api: &str, model: &str, response_model: Option<&str>) -> Value {
     message
 }
 
-fn models(requested: &str, events: &[Value]) -> Option<Vec<String>> {
-    let mut transcript = PiTranscript::new(Vec::new()).requesting(requested);
-    for event in events {
-        push(&mut transcript, event);
-    }
-    let models = transcript.models()?;
+fn names(models: Option<BTreeSet<ModelId>>) -> Option<Vec<String>> {
+    let models = models?;
     let names = models.iter().map(|model| model.as_str().to_owned());
     Some(names.collect())
 }
 
-#[test]
-fn a_model_counts_only_where_the_response_was_asked_for_it() {
-    let known = |name: &str| Some(vec![name.to_owned()]);
-    let reads = ["anthropic-messages", "openai-completions"];
-    let echoes = ["openai-responses", "azure-openai-responses", "a-later-api"];
-    for api in reads {
-        let other = answered(api, "opus", Some("opus-5-6"));
-        assert_eq!(models("opus", &[other]), known("opus-5-6"), "{api}");
-        // Without `responseModel` the response named the same model.
-        let equal = answered(api, "opus-5-6", None);
-        assert_eq!(models("opus-5-6", &[equal]), known("opus-5-6"), "{api}");
+fn models(events: &[Value]) -> Option<Vec<String>> {
+    let mut transcript = PiTranscript::new(Vec::new());
+    for event in events {
+        push(&mut transcript, event);
     }
-    for api in echoes {
-        let equal = answered(api, "gpt-5.6", None);
-        for requested in ["gpt-5.6", "openai/gpt-5.6"] {
-            let found = models(requested, std::slice::from_ref(&equal));
-            assert_eq!(found, None, "{api} {requested}");
+    names(transcript.models())
+}
+
+fn known(names: &[&str]) -> Option<Vec<String>> {
+    Some(names.iter().map(|name| (*name).to_owned()).collect())
+}
+
+#[test]
+fn only_a_model_that_the_provider_named_counts() {
+    for api in [
+        "anthropic-messages",
+        "openai-completions",
+        "openai-responses",
+        "a-later-api",
+    ] {
+        let named = answered(api, "opus", Some("opus-5-6"));
+        assert_eq!(models(&[named]), known(&["opus-5-6"]), "{api}");
+        // Pi sent this name, whether it was requested like that or chosen by Pi.
+        for sent in ["gpt-5.6", "gemini-flash-latest"] {
+            let unnamed = answered(api, sent, None);
+            assert_eq!(models(&[unnamed]), None, "{api} {sent}");
         }
-        // Pi itself resolved the requested name.
-        let resolved = models("gpt", &[equal]);
-        assert_eq!(resolved, known("gpt-5.6"), "{api}");
     }
 }
 
@@ -187,13 +191,60 @@ fn a_model_counts_only_where_the_response_was_asked_for_it() {
 fn the_models_of_a_turn_are_complete_or_unknown() {
     let first = answered("anthropic-messages", "opus", Some("opus-a"));
     let second = answered("anthropic-messages", "opus", Some("opus-b"));
-    let both = Some(vec!["opus-a".to_owned(), "opus-b".to_owned()]);
-    let mut failed = answered("anthropic-messages", "opus", None);
-    failed["message"]["stopReason"] = json!("error");
-    // A request that failed before a response names no model, and that is no gap.
-    let events = [failed.clone(), second.clone(), first.clone()];
-    assert_eq!(models("opus", &events), both);
-    assert_eq!(models("opus", &[failed]), Some(Vec::new()));
+    let events = [
+        message_start(),
+        second.clone(),
+        message_start(),
+        first.clone(),
+    ];
+    assert_eq!(models(&events), known(&["opus-a", "opus-b"]));
     let unnamed = message_end(&json!(0.25));
-    assert_eq!(models("opus", &[first, unnamed, second]), None);
+    assert_eq!(models(&[first, unnamed, second]), None);
+}
+
+#[test]
+fn a_failed_message_counts_if_a_response_had_started() {
+    let other = answered("anthropic-messages", "opus", Some("opus-b"));
+    for reason in ["error", "aborted"] {
+        let mut failed = answered("anthropic-messages", "opus", None);
+        failed["message"]["stopReason"] = json!(reason);
+        assert_eq!(models(&[failed.clone()]), known(&[]), "{reason}");
+        let retried = [failed.clone(), other.clone()];
+        assert_eq!(models(&retried), known(&["opus-b"]), "{reason}");
+
+        failed["message"]["responseId"] = json!("msg_1");
+        assert_eq!(models(&[failed.clone(), other.clone()]), None, "{reason}");
+        failed["message"]["responseModel"] = json!("opus-a");
+        let both = known(&["opus-a", "opus-b"]);
+        assert_eq!(models(&[failed, other.clone()]), both, "{reason}");
+    }
+}
+
+#[test]
+fn an_unfinished_message_leaves_the_models_unknown() {
+    let named = answered("anthropic-messages", "opus", Some("opus-a"));
+    let start = message_start();
+    let open = [start.clone(), named.clone(), start.clone()];
+    assert_eq!(models(&open), None);
+    let skipped = [start.clone(), start.clone(), named.clone()];
+    assert_eq!(models(&skipped), None);
+    // The calls of a compaction are not the agent's own.
+    let compaction = json!({"type": "compaction_start", "reason": "threshold"});
+    assert_eq!(models(&[start, named, compaction]), known(&["opus-a"]));
+}
+
+#[test]
+fn a_lost_record_leaves_the_models_unknown() {
+    let read = |lost: ProviderJsonLine| {
+        let mut transcript = PiTranscript::new(Vec::new());
+        let named = |model| answered("anthropic-messages", "opus", Some(model));
+        push(&mut transcript, &named("opus-a"));
+        transcript.accept([lost]);
+        push(&mut transcript, &named("opus-b"));
+        names(transcript.models())
+    };
+    let record = |bytes: &[u8]| ProviderJsonLine::Record(bytes.to_vec());
+    assert_eq!(read(record(b"")), known(&["opus-a", "opus-b"]));
+    assert_eq!(read(record(b"{\"type\": \"message_end\",")), None);
+    assert_eq!(read(ProviderJsonLine::Oversized), None);
 }

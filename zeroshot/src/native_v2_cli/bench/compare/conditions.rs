@@ -1,11 +1,13 @@
 //! Whether the compared samples started under the same conditions.
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::native_v2_cli::NativeV2CliError;
 use crate::native_v2_cli::bench::host::Host;
 use crate::native_v2_cli::bench::measurements::Sides;
-use crate::native_v2_cli::bench::parts::{Agreement, HOST, PartValue, Parts, agreement, names, parts};
+use crate::native_v2_cli::bench::parts::{
+    self, Agreement, HOST, PartValue, PartValues, agreement, names, part_values, parts,
+};
 use crate::native_v2_cli::bench::sample::{Sample, StoredSample};
 
 #[derive(Debug, Serialize)]
@@ -40,13 +42,13 @@ pub(super) struct CountedValue {
 /// Parts of the same origin of all samples. `None` are those of a sample with unknown conditions.
 struct Family {
     in_fingerprint: bool,
-    samples: Sides<Vec<Option<Parts>>>,
+    samples: Sides<Vec<Option<PartValues>>>,
 }
 
 impl ConditionsContrast {
     pub(super) fn of(selected: &Sides<Vec<StoredSample>>) -> Result<Self, NativeV2CliError> {
         let families = [
-            Family::of(selected, (true, conditions))?,
+            Family::of(selected, (true, parts::conditions))?,
             Family::of(selected, (false, tags))?,
             Family::of(selected, (false, host))?,
         ];
@@ -76,7 +78,7 @@ impl ConditionsContrast {
     }
 }
 
-type Read = fn(&Sample) -> Result<Option<Parts>, NativeV2CliError>;
+type Read = fn(&Sample) -> Result<Option<PartValues>, NativeV2CliError>;
 
 impl Family {
     fn of(
@@ -96,7 +98,7 @@ impl Family {
         })
     }
 
-    fn known(&self) -> impl Iterator<Item = &Parts> {
+    fn known(&self) -> impl Iterator<Item = &PartValues> {
         let Sides { baseline, compared } = &self.samples;
         baseline.iter().chain(compared).flatten()
     }
@@ -105,7 +107,7 @@ impl Family {
         for part in names(self.known()) {
             let values: Vec<_> = self
                 .known()
-                .map(|parts| PartValue::of(Some(parts), part))
+                .map(|values| PartValue::of(Some(values), part))
                 .collect();
             let list = match agreement(&values) {
                 Agreement::Equal => continue,
@@ -122,10 +124,10 @@ impl Family {
 }
 
 /// The distinct values in the order in which they first occurred.
-fn counted(side: &[Option<Parts>], part: &str) -> Vec<CountedValue> {
+fn counted(side: &[Option<PartValues>], part: &str) -> Vec<CountedValue> {
     let mut counted: Vec<CountedValue> = Vec::new();
-    for parts in side {
-        let value = PartValue::of(parts.as_ref(), part);
+    for values in side {
+        let value = PartValue::of(values.as_ref(), part);
         match counted.iter_mut().find(|counted| counted.value == value) {
             Some(counted) => counted.samples += 1,
             None => counted.push(CountedValue { value, samples: 1 }),
@@ -134,21 +136,20 @@ fn counted(side: &[Option<Parts>], part: &str) -> Vec<CountedValue> {
     counted
 }
 
-fn conditions(sample: &Sample) -> Result<Option<Parts>, NativeV2CliError> {
-    sample.conditions.as_ref().map(parts).transpose()
-}
-
-fn tags(sample: &Sample) -> Result<Option<Parts>, NativeV2CliError> {
-    parts(&json!({ "tags": sample.tags })).map(Some)
+fn tags(sample: &Sample) -> Result<Option<PartValues>, NativeV2CliError> {
+    let parts = parts(&json!({ "tags": sample.tags }))?;
+    Ok(Some(part_values(parts)))
 }
 
 /// Every value of an unrecorded host is unknown.
-fn host(sample: &Sample) -> Result<Option<Parts>, NativeV2CliError> {
+fn host(sample: &Sample) -> Result<Option<PartValues>, NativeV2CliError> {
     let unrecorded = Host::unrecorded();
     let host = sample.host.as_ref().unwrap_or(&unrecorded);
-    let mut parts = parts(&json!({ HOST: host }))?;
+    let mut values = part_values(parts(&json!({ HOST: host }))?);
     if sample.host.is_none() {
-        parts.values_mut().for_each(|value| *value = Value::Null);
+        values
+            .values_mut()
+            .for_each(|value| *value = PartValue::Unknown);
     }
-    Ok(Some(parts))
+    Ok(Some(values))
 }

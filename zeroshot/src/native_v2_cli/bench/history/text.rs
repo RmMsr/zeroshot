@@ -62,7 +62,7 @@ fn conditions_change(change: &ConditionsChange) -> String {
         unconfirmed,
     } = change;
     let since = escape(since);
-    if differences.is_empty() && !unconfirmed.is_empty() {
+    if differences.is_empty() {
         return format!(
             "~ The starting conditions may have changed since {since}: a value is unknown\n{}",
             changed_parts(unconfirmed)
@@ -86,7 +86,11 @@ fn changed_parts(parts: &[ChangedPart]) -> String {
         .iter()
         .map(|changed| {
             let values = [&changed.earlier, &changed.later].map(part_value);
-            vec![escape(&changed.part), values.join(" -> ")]
+            let mut values = values.join(" -> ");
+            if let Some(since) = &changed.since {
+                values.push_str(&format!(" (since {})", escape(since)));
+            }
+            vec![escape(&changed.part), values]
         })
         .collect();
     table(4, &rows)

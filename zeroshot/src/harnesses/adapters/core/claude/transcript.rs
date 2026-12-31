@@ -309,22 +309,20 @@ impl ClaudeTranscript {
         let ProviderJsonLine::Record(line) = record else {
             self.oversized_records = self.oversized_records.saturating_add(1);
             self.tools.lose_record();
+            self.models.add(None);
             return;
         };
         if line.iter().all(u8::is_ascii_whitespace) {
             return;
         }
         let Ok(event) = parse_provider_json(&line) else {
-            self.malformed_records = self.malformed_records.saturating_add(1);
-            return;
+            return self.lose_malformed_record();
         };
         let Some(object) = event.as_object() else {
-            self.malformed_records = self.malformed_records.saturating_add(1);
-            return;
+            return self.lose_malformed_record();
         };
         let Some(event_type) = object.get("type").and_then(Value::as_str) else {
-            self.malformed_records = self.malformed_records.saturating_add(1);
-            return;
+            return self.lose_malformed_record();
         };
         if event_type == "user" && object.get("isReplay").and_then(Value::as_bool) == Some(true) {
             // Replay acknowledges stdin delivery; ordinary user records contain native tool results.
@@ -345,6 +343,12 @@ impl ClaudeTranscript {
             }
         }
         self.dispatch_event(event_type, object, emissions);
+    }
+
+    /// The record can have named the model of a response.
+    fn lose_malformed_record(&mut self) {
+        self.malformed_records = self.malformed_records.saturating_add(1);
+        self.models.add(None);
     }
 
     fn dispatch_event(

@@ -2,7 +2,7 @@ use openengine_cluster_testkit::assertions::{AssertError as _, AssertValue as _}
 use serde_json::{Value, json};
 
 use super::super::test_support::samples::{
-    DAY, NOW, check, failed_check, id, not_graded, passed, review, sample,
+    DAY, NOW, check, executed, failed_check, id, not_graded, passed, review, sample,
 };
 use super::*;
 
@@ -487,6 +487,45 @@ mod starting_conditions {
             );
             assert!(!text.contains("nothing differs"), "{text}");
         }
+    }
+
+    #[test]
+    fn a_node_that_was_not_reached_is_no_difference() {
+        const PART: &str = "nodes.worker.resolvedModels";
+        let answered = |models: Value| json!({RESOLVED: models, "/nodes": executed(1)});
+        let unreached = || json!({RESOLVED: null, "/nodes": executed(0)});
+        let samples = vec![
+            sample(1, answered(json!(["opus-a"]))),
+            experiment(2, unreached()),
+        ];
+        assert_ne!(samples[0].sample.fingerprint, samples[1].sample.fingerprint);
+        let (document, _) = compared(EXPERIMENT, samples);
+        for list in ["differences", "unconfirmed"] {
+            assert_eq!(document["conditions"][list], json!([]), "{list}");
+        }
+
+        // It ran, but nobody knows which model answered.
+        let samples = vec![
+            sample(1, answered(json!(["opus-a"]))),
+            experiment(2, answered(Value::Null)),
+        ];
+        let (document, _) = compared(EXPERIMENT, samples);
+        assert_eq!(document["conditions"]["differences"], json!([]));
+        assert!(part(&document["conditions"]["unconfirmed"], PART).is_some());
+
+        // Other samples do differ.
+        let samples = vec![
+            sample(1, answered(json!(["opus-a"]))),
+            sample(2, unreached()),
+            experiment(3, answered(json!(["opus-b"]))),
+        ];
+        let (document, text) = compared(EXPERIMENT, samples);
+        let difference = part(&document["conditions"]["differences"], PART).assert_value();
+        assert_eq!(
+            difference["baseline"],
+            json!([known(json!(["opus-a"]), 1), state("not_reached", 1)])
+        );
+        assert_contains(&text, &["opus-a (1 of 2), not reached (1 of 2)  opus-b\n"]);
     }
 
     #[test]

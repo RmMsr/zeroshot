@@ -1,4 +1,5 @@
 """Offline contracts for Hermes framing, usage completeness, and startup custody."""
+from contextlib import nullcontext
 import importlib.util
 import io
 import json
@@ -312,34 +313,69 @@ def native_costs_proof():
 
 def native_models_proof():
     sys.path.insert(0, os.environ["HERMES_SOURCE"])
+    from agent.api_request_hooks import ApiRequestHooksMixin
+    from agent.turn_api_request import _fire_pre_api_request_hook
     from agent.turn_context import _bind_turn_identity
     from agent.turn_response_intake import _fire_post_api_request_hook
     from hermes_cli.plugins import get_plugin_manager
+    from run_agent import AIAgent
     events = []
-    models = runtime.ResponseModels(get_plugin_manager(), lambda kind, **fields: events.append((kind, fields)))
 
     def agent(mode):
         return SimpleNamespace(
             session_id="worker", platform="cli", model="requested", provider="custom",
-            base_url="https://example.invalid", api_mode=mode,
+            base_url="https://example.invalid", api_mode=mode, tools=[], max_tokens=None,
+            _handle_max_iterations=lambda *_: "summary",
+            _api_request_payload_for_hook=lambda *_, **__: {},
             _api_response_payload_for_hook=lambda *_, **__: {},
             _usage_summary_for_api_request_hook=lambda _response: {})
 
+    def request(who, turn):
+        _fire_pre_api_request_hook(
+            who, {}, [], [], messages=[], original_user_message="text", approx_tokens=1, total_chars=1,
+            retry_count=0, api_call_count=1, api_request_id="request", api_start_time=1.0,
+            effective_task_id="task", turn_id=turn)
+
     def respond(who, model):
         task, turn = _bind_turn_identity(who, None, None, None, None, None)
+        request(who, turn)
         _fire_post_api_request_hook(
             who, SimpleNamespace(model=model), SimpleNamespace(content="text", tool_calls=None),
             "stop", api_messages=[], api_call_count=1, api_duration=0.1, api_start_time=1.0,
             api_request_id="request", effective_task_id=task, turn_id=turn)
 
-    own = models.agent = agent("chat_completions")
+    def fail(who, kind):
+        turn = _bind_turn_identity(who, None, None, None, None, None)[1]
+        request(who, turn)
+        ApiRequestHooksMixin._invoke_api_request_error_hook(
+            who, task_id="task", turn_id=turn, api_request_id="request", api_call_count=1,
+            api_start_time=1.0, api_kwargs={}, error_type=kind, error_message="failed")
+
+    own = agent("chat_completions")
+    bridge = runtime.Runtime(lambda kind, **fields: events.append((kind, fields)))
+    bridge.agent = own
+    bridge.observe_models(get_plugin_manager())
     respond(own, "model-a")
     # A delegated agent and the background review are agents of their own, here even with its session.
     respond(agent("chat_completions"), "model-b")
     own.api_mode = "codex_responses"
     respond(own, "requested")
-    expected = [("response_model", {"model": "model-a"}), ("response_model", {"model": None})]
-    assert events == expected, events
+    bridge.models.settle()
+    models = ["model-a", None]
+    assert events == [("response_model", {"model": model}) for model in models], events
+    events.clear()
+    fail(own, "APIConnectionError")
+    bridge.models.settle()
+    assert events == [], events
+    fail(own, "ContentPolicyBlocked")
+    assert events == [("response_model", {"model": None})], events
+    # A response that was cut off reaches no hook.
+    request(own, own._current_turn_id)
+    request(own, own._current_turn_id)
+    bridge.models.settle()
+    assert events == [("response_model", {"model": None})] * 3, events
+    # The turn finalizer calls it on the agent, so an attribute of the agent replaces it.
+    assert callable(AIAgent._handle_max_iterations)
     print("native response models observed")
 
 
@@ -481,6 +517,18 @@ def native_remote_kernel_proof(scenario):
         process.wait(timeout=5)
         if descendant:
             os.waitpid(descendant, 0)
+
+
+def converse(bridge, conversation):
+    """Run one turn of the bridge with this native conversation."""
+    policy = ModuleType("gateway.session_policy")
+    policy.policy_scope = lambda _policy: nullcontext()
+    bridge.usage = SimpleNamespace(begin=lambda _agent: None, result=lambda _result: None)
+    bridge.authority = SimpleNamespace(auxiliary_scope=lambda _agent: nullcontext())
+    bridge.db = SimpleNamespace(get_messages_as_conversation=lambda _session: [])
+    bridge.agent.session_id, bridge.agent.run_conversation = "worker", conversation
+    with patch.dict("sys.modules", {"gateway": ModuleType("gateway"), "gateway.session_policy": policy}):
+        bridge.prompt("text")
 
 
 class UsageTests(unittest.TestCase):
@@ -655,14 +703,28 @@ class CostTests(unittest.TestCase):
 class ResponseModelTests(unittest.TestCase):
     def setUp(self):
         self.manager, self.events = SimpleNamespace(_hooks={}), []
-        models = runtime.ResponseModels(
-            self.manager, lambda kind, **fields: self.events.append((kind, fields)))
-        self.agent = models.agent = SimpleNamespace(_current_turn_id="worker:task:1")
+        self.bridge = runtime.Runtime(lambda kind, **fields: self.events.append((kind, fields)))
+        self.agent = self.bridge.agent = SimpleNamespace(
+            _current_turn_id="worker:task:1", _handle_max_iterations=self.summarize)
+        self.bridge.observe_models(self.manager)
 
-    def respond(self, model, turn="worker:task:1", mode="chat_completions"):
-        for callback in self.manager._hooks["post_api_request"]:
-            callback(session_id="worker", turn_id=turn, api_mode=mode, model="requested",
-                     response_model=model)
+    def summarize(self, messages, api_call_count):
+        self.assertEqual(self.models(), [None])
+        return f"summary of {messages} after {api_call_count}"
+
+    def fire(self, hook, turn, call, **event):
+        for callback in self.manager._hooks[hook]:
+            callback(session_id="worker", turn_id=turn, api_request_id=f"{turn}:api:{call}",
+                     model="requested", **event)
+
+    def request(self, call=1, turn="worker:task:1"):
+        self.fire("pre_api_request", turn, call)
+
+    def respond(self, model, turn="worker:task:1", mode="chat_completions", call=1):
+        self.fire("post_api_request", turn, call, api_mode=mode, response_model=model)
+
+    def fail(self, kind, call=1, turn="worker:task:1"):
+        self.fire("api_request_error", turn, call, error={"type": kind, "message": "failed"})
 
     def models(self):
         self.assertEqual({kind for kind, _ in self.events}, {"response_model"})
@@ -688,6 +750,70 @@ class ResponseModelTests(unittest.TestCase):
         self.respond(None)
         self.assertEqual(self.models(), [None] * 5)
 
+    def test_a_response_that_was_cut_off_is_unknown_when_the_same_call_goes_on(self):
+        self.request()
+        self.request()
+        self.respond("model-b")
+        self.bridge.models.settle()
+        self.assertEqual(self.models(), [None, "model-b"])
+
+    def test_a_response_that_was_cut_off_is_unknown_when_another_call_goes_on(self):
+        self.request(call=1)
+        self.request(call=2)
+        self.respond("model-b", call=2)
+        self.assertEqual(self.models(), ["model-b"])
+        self.bridge.models.settle()
+        self.bridge.models.settle()
+        self.assertEqual(self.models(), ["model-b", None])
+
+    def test_a_request_that_failed_has_no_model(self):
+        self.request()
+        self.fail("APIConnectionError")
+        self.request()
+        self.respond("model-a")
+        self.bridge.models.settle()
+        self.assertEqual(self.models(), ["model-a"])
+
+    def test_a_refusal_is_a_response_without_a_known_model(self):
+        self.request()
+        self.fail("ContentPolicyBlocked")
+        self.bridge.models.settle()
+        self.assertEqual(self.models(), [None])
+
+    def test_the_summary_at_the_iteration_limit_is_unknown_and_still_made(self):
+        summary = self.agent._handle_max_iterations(["message"], 3)
+        self.assertEqual(summary, "summary of ['message'] after 3")
+        self.assertEqual(self.models(), [None])
+
+    def test_requests_of_other_turns_are_ignored(self):
+        for turn in ("worker:task:other", None):
+            self.request(turn=turn)
+            self.request(turn=turn)
+            self.fail("ContentPolicyBlocked", turn=turn)
+            self.request(turn=turn)
+            self.respond("model-b", turn=turn)
+        self.bridge.models.settle()
+        self.assertEqual(self.events, [])
+
+    def test_a_turn_ends_its_open_requests_before_its_result(self):
+        def conversation(*_, **__):
+            self.request()
+            if self.failing:
+                raise RuntimeError("native turn failed")
+            return {"final_response": "text", "completed": True}
+        self.bridge.wait_for_titles = lambda: None
+        for self.failing in (False, True):
+            with self.subTest(failing=self.failing):
+                self.events.clear()
+                if self.failing:
+                    with self.assertRaises(RuntimeError):
+                        converse(self.bridge, conversation)
+                else:
+                    converse(self.bridge, conversation)
+                kinds = ["response_model"] if self.failing else ["response_model", "result"]
+                self.assertEqual([kind for kind, _ in self.events], kinds)
+                self.assertEqual(self.events[0], ("response_model", {"model": None}))
+
 
 class ToolCallTests(unittest.TestCase):
     def setUp(self):
@@ -702,19 +828,13 @@ class ToolCallTests(unittest.TestCase):
                                        ("tool_call", {"id": "call_1", "completed": True})])
 
     def test_call_without_a_reported_completion_ends_with_its_turn(self):
-        from contextlib import nullcontext
-        policy = ModuleType("gateway.session_policy")
-        policy.policy_scope = lambda _policy: nullcontext()
         def conversation(*_, **__):
             self.bridge.tool_calls.started("call_1", "terminal", {})
             raise RuntimeError("native turn failed")
-        self.bridge.usage = SimpleNamespace(begin=lambda _agent: None)
-        self.bridge.authority = SimpleNamespace(auxiliary_scope=lambda _agent: nullcontext())
-        self.bridge.db = SimpleNamespace(get_messages_as_conversation=lambda _session: [])
-        self.bridge.agent = SimpleNamespace(session_id="worker", run_conversation=conversation)
-        with patch.dict("sys.modules", {"gateway": ModuleType("gateway"), "gateway.session_policy": policy}):
-            with self.assertRaises(RuntimeError):
-                self.bridge.prompt("text")
+        self.bridge.agent = SimpleNamespace()
+        self.bridge.models = SimpleNamespace(settle=lambda: None)
+        with self.assertRaises(RuntimeError):
+            converse(self.bridge, conversation)
         self.assertEqual(self.events[-1], ("tool_call", {"id": "call_1", "completed": True}))
 
 

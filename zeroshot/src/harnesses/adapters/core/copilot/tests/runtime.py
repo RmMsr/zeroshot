@@ -262,6 +262,10 @@ while (message := read()) is not None:
                     "type": "assistant.usage", **call, "data": {**usage, **call["data"]}}}})
         else:
             event("assistant.usage", usage)
+        if "LAST_BYTES" in os.environ:
+            sys.stdout.buffer.write(os.environ["LAST_BYTES"].encode())
+            sys.stdout.buffer.flush()
+            break
         if mode.startswith("memory_handoff"):
             import fcntl
             fcntl.fcntl(0, fcntl.F_SETPIPE_SZ, 4096)

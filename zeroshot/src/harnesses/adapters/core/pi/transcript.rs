@@ -51,8 +51,6 @@ pub(crate) struct PiTranscript {
     usage_invalid: bool,
     /// Sum of the costs Pi states on the assistant messages and compactions that have ended.
     cost: StatedCost,
-    /// The model that Zeroshot passed. Without it a repeated request cannot be told from a report.
-    requested_model: Option<String>,
     models: StatedModels,
     /// An assistant message has started and not ended, so its cost is not stated yet.
     message_open: bool,
@@ -75,7 +73,6 @@ impl PiTranscript {
             current_usage: None,
             usage_invalid: false,
             cost: StatedCost::default(),
-            requested_model: None,
             models: StatedModels::default(),
             message_open: false,
             compaction_open: false,
@@ -83,11 +80,6 @@ impl PiTranscript {
             tools: ToolActivity::default(),
             user_messages: None,
         }
-    }
-
-    pub(super) fn requesting(mut self, model: &str) -> Self {
-        self.requested_model = Some(model.to_owned());
-        self
     }
 
     pub(super) fn reporting_user_messages(
@@ -136,7 +128,7 @@ impl ProviderTranscript for PiTranscript {
     }
 
     fn models(&self) -> Option<BTreeSet<ModelId>> {
-        self.models.all()
+        self.models.all().filter(|_| !self.message_open)
     }
 
     /// True only when the provider reported a usable answer. A failed or aborted model response is
@@ -223,6 +215,7 @@ impl PiTranscript {
             let ProviderJsonLine::Record(bytes) = record else {
                 // Drop the oversized record; a later valid terminal message can still settle the turn.
                 self.tools.lose_record();
+                self.models.add(None);
                 continue;
             };
             if bytes.iter().all(u8::is_ascii_whitespace) {
@@ -230,7 +223,9 @@ impl PiTranscript {
             }
             let Ok(value) = parse_provider_json(&bytes) else {
                 // A malformed record never fails the turn on its own: Pi may interleave records a
-                // future version adds. A turn with no terminal event still settles as a failure.
+                // future version adds. A turn with no terminal event still settles as a failure. The
+                // record can have named a model, though.
+                self.models.add(None);
                 continue;
             };
             self.accept_record(&value, &mut emissions);
@@ -260,6 +255,7 @@ impl PiTranscript {
                     self.commit_usage();
                     if std::mem::replace(&mut self.message_open, true) {
                         self.cost.add(None);
+                        self.models.add(None);
                     }
                     // Pi may reuse native tool IDs in a later model step.
                     self.tools.forget_ids();
@@ -388,35 +384,20 @@ impl PiTranscript {
         }
     }
 
-    /// Pi writes the model it asked for in `model`. Two of its APIs set `responseModel` whenever the
-    /// provider names another one, so without it these two confirm `model`. The others read no model
-    /// from the response, and there `model` tells something only when Pi resolved the requested name
-    /// to another one. See earendil-works/pi at v1.4.0 and v1.12.0: packages/ai/src/types.ts
-    /// (`AssistantMessage`), packages/ai/src/api/anthropic-messages.ts and openai-completions.ts.
+    /// `model` is only the name that Pi sent. Pi sets `responseModel` when the provider names another
+    /// one. It leaves it out both when the provider names the same one and when it names none, so
+    /// without it the model is unknown. A failed request that never got a response has no
+    /// `responseId` either, and no model answered it. See earendil-works/pi at v1.4.0 and v1.12.0:
+    /// packages/ai/src/types.ts (`AssistantMessage`), packages/ai/src/api/anthropic-messages.ts and
+    /// openai-completions.ts.
     fn record_model(&mut self, message: &Value) {
         let text = |field| message.get(field).and_then(Value::as_str);
-        let answered = !matches!(text("stopReason"), Some("error" | "aborted"));
-        let model = text("responseModel").or_else(|| {
-            let confirmed = matches!(
-                text("api"),
-                Some("anthropic-messages" | "openai-completions")
-            );
-            text("model").filter(|model| confirmed || self.resolves_request(model))
-        });
-        if answered || text("responseModel").is_some() {
-            self.models.add(model);
+        let model = text("responseModel");
+        let failed = matches!(text("stopReason"), Some("error" | "aborted"));
+        if failed && model.is_none() && text("responseId").is_none() {
+            return;
         }
-    }
-
-    /// Whether Pi chose `model` for another requested name. Pi takes `provider/model` as well, which
-    /// names the same model.
-    fn resolves_request(&self, model: &str) -> bool {
-        self.requested_model.as_deref().is_some_and(|requested| {
-            let repeated = requested
-                .strip_suffix(model)
-                .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('/'));
-            !repeated
-        })
+        self.models.add(model);
     }
 
     fn record_delta(&self, value: &Value) -> Option<String> {

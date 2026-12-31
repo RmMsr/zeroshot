@@ -75,8 +75,8 @@ fn stream_start(model: &str) -> Value {
 }
 
 fn answered(events: &[Value]) -> Option<Vec<String>> {
-    // The requested model of the turn, an alias, and the one that Claude Code expects.
     let mut transcript = ClaudeTranscript::new(Vec::new());
+    // The model that Claude Code is going to ask for, which is no response.
     push(
         &mut transcript,
         json!({"type": "system", "subtype": "init", "session_id": "session",
@@ -85,9 +85,31 @@ fn answered(events: &[Value]) -> Option<Vec<String>> {
     for event in events {
         push(&mut transcript, event.clone());
     }
+    names(&transcript)
+}
+
+fn names(transcript: &ClaudeTranscript) -> Option<Vec<String>> {
     let models = transcript.models()?;
     let names = models.iter().map(|model| model.as_str().to_owned());
     Some(names.collect())
+}
+
+#[test]
+fn a_lost_record_leaves_the_models_unknown() {
+    let read = |lost: ProviderJsonLine| {
+        let mut transcript = ClaudeTranscript::new(Vec::new());
+        push(&mut transcript, answer(json!("claude-a")));
+        transcript.accept_records([lost]);
+        push(&mut transcript, answer(json!("claude-b")));
+        names(&transcript)
+    };
+    let both = vec!["claude-a".to_owned(), "claude-b".to_owned()];
+    let record = |text: &str| ProviderJsonLine::Record(text.as_bytes().to_vec());
+    assert_eq!(read(record("")), Some(both));
+    for malformed in ["{\"type\": \"assistant\",", "[]", "{}"] {
+        assert_eq!(read(record(malformed)), None, "{malformed}");
+    }
+    assert_eq!(read(ProviderJsonLine::Oversized), None);
 }
 
 #[test]

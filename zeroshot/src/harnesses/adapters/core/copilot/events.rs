@@ -169,7 +169,7 @@ fn require_session(rpc: &CopilotRpc<'_>, params: &Value) -> Result<(), NodeRunne
 
 async fn usage(rpc: &mut CopilotRpc<'_>, event: &Value) -> Result<(), NodeRunnerError> {
     if is_own_call(event) {
-        let model = response_model(&event["data"], rpc.own_provider_model());
+        let model = response_model(&event["data"], rpc.github_request());
         rpc.models.add(model);
     }
     rpc.control
@@ -180,27 +180,34 @@ async fn usage(rpc: &mut CopilotRpc<'_>, event: &Value) -> Result<(), NodeRunner
 /// Whether the main agent made the model call, and neither a subagent nor Copilot for itself.
 /// https://github.com/github/copilot-sdk/blob/540dc4e1ccd4aa174e7602465099a2aa93fab176/nodejs/src/generated/session-events.ts
 /// (AssistantUsageEvent and AssistantUsageData)
+///
+/// That reference says that `initiator` is absent for calls that the user started. The CLI (1.0.60 and
+/// 1.0.70) fills it for the main agent too, with `user` or `agent` from its `X-Initiator` header.
+/// Other work has values such as `sub-agent`, `sidekick` and `mcp-sampling`.
 fn is_own_call(event: &Value) -> bool {
     const OTHER_WORK: [&str; 4] = ["subagent", "sampling", "background", "compaction"];
     let data = &event["data"];
+    let main_agent = match &data["initiator"] {
+        Value::Null => true,
+        initiator => matches!(initiator.as_str(), Some("user" | "agent")),
+    };
     let other_work = data["interactionType"]
         .as_str()
         .is_some_and(|kind| OTHER_WORK.iter().any(|work| kind.ends_with(work)));
-    event["agentId"].is_null()
-        && data["parentToolCallId"].is_null()
-        && data["initiator"].is_null()
-        && !other_work
+    event["agentId"].is_null() && data["parentToolCallId"].is_null() && main_agent && !other_work
 }
 
 /// The same reference: `responseModel` is what the provider returned, and `model` the identifier that
-/// Copilot used for the call. GitHub's own models are resolved there. With the user's own provider
-/// nothing shows that `model` is more than the configured name, so one that equals the session's
-/// model counts as not reported.
-fn response_model<'a>(data: &'a Value, own_provider_model: Option<&str>) -> Option<&'a str> {
+/// Copilot used for the call. The CLI fills `model` from its own configuration and not from the
+/// response (1.0.60 and 1.0.70, which have no `responseModel` yet). With GitHub's models it tells
+/// something only when Copilot chose another model than the requested one, as for `auto`. With the
+/// user's own provider it can be any of the configured names, so there it never counts.
+fn response_model<'a>(data: &'a Value, github_request: Option<&str>) -> Option<&'a str> {
     data["responseModel"].as_str().or_else(|| {
+        let requested = github_request?;
         data["model"]
             .as_str()
-            .filter(|model| Some(*model) != own_provider_model)
+            .filter(|model| !model.eq_ignore_ascii_case(requested))
     })
 }
 

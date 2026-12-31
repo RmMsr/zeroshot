@@ -182,12 +182,16 @@ impl<'a> CopilotRpc<'a> {
         }
     }
 
-    /// The model of a session that uses the user's own provider and key instead of GitHub's models.
-    pub(super) fn own_provider_model(&self) -> Option<&str> {
-        let provider = self.provider?;
-        command::agent_model(self.invocation)
-            .ok()
-            .map(|model| provider.session_model(model))
+    /// The model that the session requests from GitHub. `None` when it uses the user's own provider
+    /// instead. A provider registry without the requested model leaves the session with GitHub.
+    pub(super) fn github_request(&self) -> Option<&str> {
+        if self
+            .provider
+            .is_some_and(provider::LocalProvider::bypasses_github_auth)
+        {
+            return None;
+        }
+        command::agent_model(self.invocation).ok()
     }
 
     pub(super) fn with_active_memory(

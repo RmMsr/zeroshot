@@ -100,6 +100,15 @@ pub(in crate::native_v2_cli::bench) fn sample(number: u64, changes: Value) -> St
     }
 }
 
+/// The breakdown of a run whose only node, the worker, had this many executions.
+pub(in crate::native_v2_cli::bench) fn executed(executions: u64) -> Value {
+    json!([{
+        "kind": "step", "node": "worker", "executions": executions, "attemptRetries": 0,
+        "time": {"totalMs": null, "agentMs": null, "toolMs": null, "waitingMs": null},
+        "tokenUsage": null,
+    }])
+}
+
 /// A grading with a fingerprint that consists of `configuration`.
 pub(in crate::native_v2_cli::bench) fn check(configuration: char, result: Value) -> Value {
     json!({

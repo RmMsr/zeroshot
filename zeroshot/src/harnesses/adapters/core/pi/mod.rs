@@ -509,11 +509,8 @@ impl PiAdapter {
                 .or_insert_with(|| value.clone());
         }
         let (shown, mut user_messages) = tokio::sync::mpsc::unbounded_channel();
-        let mut transcript = PiTranscript::new(self.redactions(&turn.invocation.environment))
+        let transcript = PiTranscript::new(self.redactions(&turn.invocation.environment))
             .reporting_user_messages(shown);
-        if let NodeRuntimeBinding::Agent { model, .. } = &turn.invocation.node.binding {
-            transcript = transcript.requesting(model.as_str());
-        }
         let mut process = match turn_process::open(files, command, turn.control).await? {
             PiProcessStart::Ready(process) => process,
             PiProcessStart::Failed(attempt) => return Ok(attempt),

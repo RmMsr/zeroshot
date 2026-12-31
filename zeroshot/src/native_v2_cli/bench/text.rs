@@ -97,6 +97,7 @@ pub(super) fn grading_result(result: &GradingResult) -> String {
 pub(super) fn part_value(value: &PartValue) -> String {
     match value {
         PartValue::Unknown => UNKNOWN.to_owned(),
+        PartValue::NotReached => "not reached".to_owned(),
         PartValue::Absent => "not present".to_owned(),
         PartValue::Known(Value::String(text)) if is_digest(text) => short_digest(text),
         PartValue::Known(Value::String(text)) if !text.is_empty() => escape(text),

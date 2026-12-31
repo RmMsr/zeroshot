@@ -72,6 +72,7 @@ fn digests_are_shortened_and_other_values_are_not() {
     assert_eq!(part_value(&models), "opus-a + opus-b");
     assert_eq!(part_value(&PartValue::Unknown), "unknown");
     assert_eq!(part_value(&PartValue::Absent), "not present");
+    assert_eq!(part_value(&PartValue::NotReached), "not reached");
 }
 
 #[test]

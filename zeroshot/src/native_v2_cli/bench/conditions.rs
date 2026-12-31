@@ -21,9 +21,10 @@ use crate::native_v2_portable_controller::ControllerConditions;
 /// The only place where benchmarks run.
 pub(super) const TARGET: &str = "local";
 
-/// Nothing in here may differ between two runs under equal conditions, because all of it is part of
-/// the fingerprint. Null means unknown. Most of it is fixed before the run starts, but which model
-/// answers shows only while it runs, see [`NodeConditions::resolved_models`].
+/// All of this is part of the fingerprint, so a value that says nothing about the conditions does not
+/// belong here. Null means unknown. Most of it is fixed before the run starts and is equal for runs
+/// that start alike. Which models answer shows only while the run goes on, see
+/// [`NodeConditions::resolved_models`]: runs that started alike can differ there.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Conditions {
@@ -72,8 +73,8 @@ struct NodeConditions {
     /// As the plan requests it, which can be an alias.
     model: ModelId,
     /// The models that answered the node's own agent, as its harness reported them. Null when that
-    /// is not known for all of its executions, and in records from before this field. The requested
-    /// model never stands in for it, and it is never empty.
+    /// is not known for all of its executions, when the run did not reach the node, and in records from
+    /// before this field. The requested model never stands in for it, and it is never empty.
     #[serde(default)]
     resolved_models: Option<BTreeSet<ModelId>>,
     /// Null when the plan sets none: the harness then uses a default that Zeroshot does not know.
@@ -155,6 +156,11 @@ impl Conditions {
         self
     }
 
+    /// The path of fields of [`NodeConditions::resolved_models`].
+    pub(super) fn resolved_models_part(node: &NodeName) -> String {
+        format!("nodes.{node}.resolvedModels")
+    }
+
     /// Whether null in the part with this path of fields means that Zeroshot does not know the
     /// value. That holds for all that [`Self::observed`] and [`Self::resolved`] add, when nobody
     /// reported it, and for an effort that the plan leaves to the harness, see
@@ -173,7 +179,9 @@ impl Conditions {
         (&self.graph.spec, &self.runtime_plan.plan)
     }
 
-    /// Two runs under equal conditions have the same fingerprint. Unknown values take part as null.
+    /// Equal for runs that started alike and whose agents were answered by the same models. Unknown
+    /// values take part as null. Runs that started alike therefore have different fingerprints when a
+    /// node was not reached in one of them, or when its models are unknown there.
     pub(super) fn fingerprint(&self) -> Result<Sha256Digest, NativeV2CliError> {
         sorted_digest(self)
     }

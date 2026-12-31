@@ -384,7 +384,9 @@ async fn finish_rpc(
     let (completion, drained) = tokio::join!(process.release(), connection.drain());
     let ended = tokio::time::Instant::now();
     if drained.is_err() {
+        // The lost output can have held the end of a tool call or the model of a response.
         connection.tools.lose_record();
+        connection.models.add(None);
     }
     // Usage is recorded for each model call, the measurement once for the process. Copilot's `cost`
     // is a premium request multiplier and no amount of money.
