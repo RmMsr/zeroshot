@@ -3,13 +3,19 @@ started_at: 2026-12-31T03:48:31Z
 updated_at: 2026-12-31T06:50:07Z
 issue_url:
 requested_reviews:
-merge_url:
+merge_url: https://github.com/RmMsr/zeroshot/pull/11
 runner_type: zeroshot
 runner_instance:
 runner_reference: zeroshot:01a2cab7-b6a6-7c20-a064-6ee2b8e354b8
 runner_attempts: 3
 runner_seconds: 10875
 runner_stats:
+  runner: zeroshot 17.7.0
+  tokens: {input: 1165, output: 703512, cache_read: 66542135, cache_creation: 9041307}
+  attempts:
+    - {seconds: 3782, tokens: {input: 247, output: 159354, cache_read: 16883355, cache_creation: 1907087}}
+    - {seconds: 4649, tokens: {input: 660, output: 370701, cache_read: 32794612, cache_creation: 4638298}}
+    - {seconds: 2444, after: "review findings: 0 high, 3 medium", tokens: {input: 258, output: 173457, cache_read: 16864168, cache_creation: 2495922}}
 ---
 Benchmark comparisons show an effort that is not set as harness default (2/2)
 
