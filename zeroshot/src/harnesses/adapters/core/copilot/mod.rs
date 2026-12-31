@@ -388,6 +388,15 @@ async fn finish_rpc(
         connection.tools.lose_record();
         connection.models.add(None);
     }
+    let grammar_rate_limited = matches!(
+        &outcome,
+        Err(NodeRunnerError::DriverDetail(detail))
+            if rpc::is_grammar_compilation_rate_limit(detail)
+    );
+    // Copilot does not reply to a prompt with this rate limit, but no model answered it either.
+    if connection.prompt_unanswered && !grammar_rate_limited {
+        connection.models.add(None);
+    }
     // Usage is recorded for each model call, the measurement once for the process. Copilot's `cost`
     // is a premium request multiplier and no amount of money.
     let report = HarnessReport {
@@ -405,11 +414,7 @@ async fn finish_rpc(
             .harness_config()
             .is_none())
         && drained.is_ok()
-        && matches!(
-            &outcome,
-            Err(NodeRunnerError::DriverDetail(detail))
-                if rpc::is_grammar_compilation_rate_limit(detail)
-        );
+        && grammar_rate_limited;
     let outcome = match drained {
         Ok(()) => outcome,
         Err(error) => Err(error),

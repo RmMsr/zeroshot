@@ -814,10 +814,11 @@ By default, `bench history` prints text and `bench compare` prints JSON.
 UTC, the ID, role, experiment, tags, outcome, measurements and gradings. Two kinds of change are marked
 with `~` above the first sample that has them:
 
-- **The starting conditions changed.** The [fingerprint](#equal-conditions) differs from that of the
-  closest earlier sample with known conditions, and at least one part explains it. The parts that differ
-  are listed with both values. A part whose value is unknown on one side is listed apart, because it may in
-  fact be equal. If there are only such parts, the mark says that the conditions _may have_ changed.
+- **The starting conditions changed.** At least one part of the [starting conditions](#equal-conditions)
+  differs from its last known value, or may differ. The parts that differ are listed with both values. A
+  part whose value is unknown on one side is listed apart, because it may in fact be equal. If there are
+  only such parts, the mark says that the conditions _may have_ changed. The fingerprint alone does not
+  decide: it is the same for a node that was not reached and for one whose models are unknown.
 - **The task changed.** The scenario's `digest` differs from that of the sample before, so the two
   solved different tasks. Do not compare their measurements.
 

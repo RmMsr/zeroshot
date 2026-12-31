@@ -127,6 +127,9 @@ pub(super) struct CopilotRpc<'a> {
     pub(super) redactions: Vec<String>,
     pub(super) tools: ToolActivity,
     pub(super) models: StatedModels,
+    /// Whether a prompt was sent and Copilot has not replied to it, so that a model may have
+    /// answered without being named.
+    pub(super) prompt_unanswered: bool,
     authentication: auth::CopilotAuthentication<'a>,
     provider: Option<&'a provider::LocalProvider>,
     active_memory: Option<Arc<crate::active_memory::hooks::ActiveMemoryHooks>>,
@@ -175,6 +178,7 @@ impl<'a> CopilotRpc<'a> {
             redactions,
             tools: ToolActivity::default(),
             models: StatedModels::default(),
+            prompt_unanswered: false,
             authentication: native.authentication,
             provider: native.provider,
             active_memory: None,
@@ -298,13 +302,16 @@ impl<'a> CopilotRpc<'a> {
                 }
                 None => state.prompt().to_owned(),
             };
-            self.request("session.send", json!({
+            self.prompt_unanswered = true;
+            let reply = self.request_reply("session.send", json!({
                 "sessionId":self.session_id, "prompt":prompt, "wait":true,
                 "responseFormat":{"type":"json_schema", "jsonSchema":{
                     "name":"zeroshot_response", "strict":true,
                     "schema":self.invocation.response.provider_schema(ProviderSchemaDialect::OpenAiStrict),
                 }},
             })).await?;
+            self.prompt_unanswered = reply == RpcReply::Ended;
+            reply.into_value("session.send")?;
             let text = self
                 .response
                 .take()

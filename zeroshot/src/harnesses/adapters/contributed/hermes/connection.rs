@@ -291,7 +291,9 @@ impl<'a> HermesConnection<'a> {
                     }
                 };
                 if event.is_err() {
+                    // The lost event can have held the end of a tool call or the model of a response.
                     self.tools.lose_record();
+                    self.models.add(None);
                 }
                 return event;
             }
@@ -365,6 +367,8 @@ impl<'a> HermesConnection<'a> {
         if !native_clean {
             process.retain_execution_files();
             kill.send_replace(true);
+            // The bridge can have ended before it named the model of a response.
+            self.models.add(None);
         }
         let completion = if !self.activated {
             // No native resources were initialized. Release the process and drain remaining

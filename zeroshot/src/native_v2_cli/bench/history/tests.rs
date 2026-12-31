@@ -243,6 +243,71 @@ fn a_new_node_is_one_change_even_if_a_later_run_is_the_first_to_reach_it() {
     assert_eq!(changes[2], Json::Null);
 }
 
+#[test]
+fn a_new_node_with_an_unknown_value_is_certainly_new_only_once() {
+    let unknown = json!({"state": "unknown"});
+    for (field, known) in [
+        ("resolvedModels", json!(["opus-a"])),
+        ("harnessVersion", json!("0.156.0")),
+    ] {
+        let path = format!("/conditions/nodes/worker/{field}");
+        let changes = changes(&history(vec![
+            sample(1, json!({"/conditions/nodes": {}, "/nodes": []})),
+            sample(2, json!({path.as_str(): null, "/nodes": executed(1)})),
+            sample(3, json!({path.as_str(): known, "/nodes": executed(1)})),
+        ]));
+        let part = |earlier: Json, later: Json| json!({"part": format!("nodes.worker.{field}"), "earlier": earlier, "later": later});
+        let added = changes[1]["differences"].as_array().assert_value();
+        let new = part(json!({"state": "absent"}), unknown.clone());
+        assert!(added.contains(&new), "{added:?}");
+        let later = part(unknown.clone(), json!({"state": "known", "value": known}));
+        assert_eq!(
+            changes[2],
+            json!({"since": id(2), "differences": [], "unconfirmed": [later]})
+        );
+    }
+}
+
+#[test]
+fn a_node_that_is_not_reached_after_unknown_models_is_not_listed() {
+    let mut samples = answered(&[Some(Json::Null), None]);
+    samples.push(sample(
+        3,
+        json!({RESOLVED: null, "/nodes": executed(0), VERSION: "0.156.0"}),
+    ));
+    let changes = changes(&history(samples));
+    assert_eq!(changes[1], Json::Null);
+    assert_eq!(
+        changes[2],
+        json!({"since": id(2), "differences": [{
+            "part": "nodes.worker.harnessVersion",
+            "earlier": {"state": "known", "value": "0.155.0"},
+            "later": {"state": "known", "value": "0.156.0"},
+        }], "unconfirmed": []})
+    );
+}
+
+#[test]
+fn models_that_are_unknown_after_an_unreached_run_may_have_changed() {
+    let history = history(answered(&[
+        Some(json!(["opus-a"])),
+        None,
+        Some(Json::Null),
+        Some(Json::Null),
+    ]));
+    let entries = document(&history);
+    // Both are stored as `null`.
+    let fingerprints = [1, 2].map(|index| &entries["samples"][index]["fingerprint"]);
+    assert_eq!(fingerprints[0], fingerprints[1]);
+    let mut changed = models_changed(known_model("opus-a"), json!({"state": "unknown"}));
+    changed["since"] = json!(id(1));
+    let possible = json!({"since": id(2), "differences": [], "unconfirmed": [changed]});
+    assert_eq!(
+        changes(&history),
+        [Json::Null, Json::Null, possible, Json::Null]
+    );
+}
+
 /// As stored before resolved models were recorded, with the fingerprint of that time.
 fn unrecorded(number: u64) -> StoredSample {
     let mut earlier = sample(number, json!({RESOLVED: null, "/nodes": executed(1)}));

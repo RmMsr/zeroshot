@@ -17,15 +17,27 @@ async fn answered(fixture: Fixture) -> Option<Vec<String>> {
 
 /// The models in the only measurement.
 fn recorded(events: &[DurableNodeEvent]) -> Option<Vec<String>> {
-    let mut measurements = events.iter().filter_map(|event| match event {
+    let mut models = recorded_each(events);
+    assert_eq!(models.len(), 1);
+    models.remove(0)
+}
+
+/// The models in the measurement of each process.
+fn recorded_each(events: &[DurableNodeEvent]) -> Vec<Option<Vec<String>>> {
+    let measurements = events.iter().filter_map(|event| match event {
         DurableNodeEvent::InvocationMeasured(measurement) => Some(measurement),
         _ => None,
     });
-    let measurement = measurements.next().assert_value().as_ref();
-    assert!(measurements.next().is_none());
-    let models = measurement.assert_value().models.as_ref()?;
-    let names = models.iter().map(|model| model.as_str().to_owned());
-    Some(names.collect())
+    let models = measurements.map(|measurement| {
+        let models = measurement.as_ref().assert_value().models.as_ref()?;
+        Some(
+            models
+                .iter()
+                .map(|model| model.as_str().to_owned())
+                .collect(),
+        )
+    });
+    models.collect()
 }
 
 fn known(names: &[&str]) -> Option<Vec<String>> {
@@ -134,20 +146,57 @@ async fn on_the_users_own_provider_only_the_model_of_the_response_counts() {
     }
 }
 
+/// One own response that names its model.
+fn one_named() -> BTreeMap<String, String> {
+    reporting(json!([{"data": {"responseModel": "gpt-5.6"}}]))
+}
+
 #[tokio::test]
-async fn output_that_is_cut_off_or_malformed_leaves_the_models_unknown() {
-    let named = json!([{"data": {"responseModel": "gpt-5.6"}}]);
-    for (last_bytes, complete_output) in [
-        ("", true),
-        ("Content-Length: 100\r\n\r\n{", false),
-        ("Content-Length: 1\r\n\r\n{", false),
+async fn a_process_that_ends_before_its_reply_leaves_the_models_unknown() {
+    for last_bytes in [
+        "",
+        "Content-Length: 100\r\n\r\n{",
+        "Content-Length: 1\r\n\r\n{",
     ] {
-        let mut values = reporting(named.clone());
+        let mut values = one_named();
         values.insert("LAST_BYTES".to_owned(), last_bytes.to_owned());
         let fixture = Fixture::with_values("success", values).await;
         let (events, outcome) = complete(fixture.start(1).await).await;
         assert!(outcome.is_err(), "{last_bytes:?}");
-        let expected = known(&["gpt-5.6"]).filter(|_| complete_output);
-        assert_eq!(recorded(&events), expected, "{last_bytes:?}");
+        assert_eq!(recorded(&events), None, "{last_bytes:?}");
     }
+}
+
+#[tokio::test]
+async fn output_that_is_cut_off_after_the_reply_leaves_the_models_unknown() {
+    for (mode, expected) in [
+        ("closed_input_exit", known(&["gpt-5.6"])),
+        ("closed_input_truncated", None),
+    ] {
+        let fixture = Fixture::with_values(mode, one_named()).await;
+        let (events, outcome) = complete(fixture.start(1).await).await;
+        assert_eq!(outcome.is_ok(), expected.is_some(), "{mode}: {outcome:?}");
+        assert_eq!(recorded(&events), expected, "{mode}");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_is_cancelled_in_its_turn_leaves_the_models_unknown() {
+    let fixture = Fixture::with_values("cancel", one_named()).await;
+    let mut handle = fixture.start(1).await;
+    let mut output = handle.take_initial_output().assert_value();
+    output.recv_usage().await.assert_value().assert_value();
+    assert_cancelled(&mut handle).await;
+    let mut events = Vec::new();
+    while let Ok(event) = output.recv().await {
+        events.push(event);
+    }
+    assert_eq!(recorded(&events), None);
+}
+
+#[tokio::test]
+async fn a_grammar_rate_limit_does_not_make_the_models_unknown() {
+    let fixture = Fixture::with_values("grammar_rate_limit_once", one_named()).await;
+    let events = verified_events(&fixture).await;
+    assert_eq!(recorded_each(&events), [known(&[]), known(&["gpt-5.6"])]);
 }

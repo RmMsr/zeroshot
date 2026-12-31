@@ -136,7 +136,6 @@ struct Known {
 struct Past {
     /// Of the closest one.
     id: String,
-    fingerprint: Sha256Digest,
     /// Every part that one of them has.
     tracks: BTreeMap<String, Track>,
 }
@@ -218,14 +217,13 @@ impl Past {
         }
         Self {
             id: first.id,
-            fingerprint: first.fingerprint,
             tracks,
         }
     }
 
-    /// Adds the next sample and answers what changed with it. Equal fingerprints are no change, and
-    /// neither are different ones that no part explains: a value that is unknown on both sides, or
-    /// a node that was not reached.
+    /// Adds the next sample and answers what changed with it. Only the parts decide. The fingerprint
+    /// is equal for a node that was not reached and one whose models are unknown, and it can differ
+    /// although no part explains it.
     fn add(&mut self, later: Known) -> Option<ConditionsChange> {
         let mut change = ConditionsChange {
             since: self.id.clone(),
@@ -258,19 +256,19 @@ impl Past {
             }
             track.record(&later.id, value);
         }
-        let same = self.fingerprint == later.fingerprint;
         self.id = later.id;
-        self.fingerprint = later.fingerprint;
         let explained = !change.differences.is_empty() || !change.unconfirmed.is_empty();
-        (!same && explained).then_some(change)
+        explained.then_some(change)
     }
 }
 
 impl Track {
     /// The earlier value to compare with, and the ID of its sample if it is certain. `None` when
-    /// there is none, or when the value was unknown before and still is.
+    /// there is none, when the value was unknown before and still is, or when the node was not
+    /// reached this time.
     fn reference(&self, later: &PartValue) -> Option<(Option<String>, PartValue)> {
-        if self.unknown && *later == PartValue::Unknown {
+        let still_unknown = self.unknown && *later == PartValue::Unknown;
+        if still_unknown || *later == PartValue::NotReached {
             return None;
         }
         match &self.certain {
@@ -281,9 +279,9 @@ impl Track {
 
     fn record(&mut self, id: &str, value: PartValue) {
         match value {
-            PartValue::Unknown => self.unknown = true,
-            // The node exists, so its absence before is no value to compare the next one with.
-            PartValue::NotReached => {
+            // The part exists, so its absence before is no value to compare the next one with.
+            PartValue::Unknown | PartValue::NotReached => {
+                self.unknown |= value == PartValue::Unknown;
                 self.certain
                     .take_if(|(_, certain)| *certain == PartValue::Absent);
             }
