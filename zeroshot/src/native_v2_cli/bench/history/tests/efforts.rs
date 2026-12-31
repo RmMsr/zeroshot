@@ -143,6 +143,67 @@ fn another_request_makes_the_default_uncertain_when_a_node_was_not_reached() {
     }
 }
 
+/// Three samples whose first and last know the same models. The one between them does not, because
+/// it did not report them or did not reach the node.
+fn models_known_around(executions: u64, workers: [Json; 3]) -> Vec<StoredSample> {
+    let models = [
+        (json!(["opus-a"]), 1),
+        (Json::Null, executions),
+        (json!(["opus-a"]), 1),
+    ];
+    let samples = workers.into_iter().zip(models).zip(1..);
+    samples
+        .map(|((changes, (models, executions)), number)| {
+            let mut worker = node(changes);
+            worker["resolvedModels"] = models;
+            sample(
+                number,
+                json!({"/conditions/nodes": {"worker": worker}, "/nodes": executed(executions)}),
+            )
+        })
+        .collect()
+}
+
+/// The last of three samples goes back to an earlier request, and only the first one had an effort.
+fn assert_another_request_makes_the_default_uncertain(executions: u64) {
+    for (field, before) in [("model", "auto"), ("provider", "openai")] {
+        let history = history(models_known_around(
+            executions,
+            [
+                json!({field: before, "effort": "high"}),
+                json!({ field: "fixed" }),
+                json!({ field: before }),
+            ],
+        ));
+        let part = format!("nodes.worker.{field}");
+        assert_eq!(
+            changes(&history)[2],
+            json!({"since": id(2),
+                "differences": [changed(&part, known("fixed"), known(before))],
+                "unconfirmed": [effort_changed(default(), default())]})
+        );
+    }
+}
+
+#[test]
+fn models_unknown_in_the_closest_sample_leave_the_default_uncertain() {
+    assert_another_request_makes_the_default_uncertain(1);
+}
+
+#[test]
+fn a_closest_sample_that_did_not_reach_the_node_leaves_the_default_uncertain() {
+    assert_another_request_makes_the_default_uncertain(0);
+}
+
+#[test]
+fn models_that_only_an_older_sample_knew_mark_nothing_without_another_request() {
+    for executions in [1, 0] {
+        let same = || json!({"model": "auto"});
+        let history = history(models_known_around(executions, [same(), same(), same()]));
+        assert_eq!(changes(&history)[2], Json::Null, "{executions} executions");
+    }
+}
+
 #[test]
 fn a_changed_node_leaves_the_default_of_another_one_unlisted() {
     for (field, before) in [("harnessVersion", "0.155.0"), ("model", "gpt-5.6")] {

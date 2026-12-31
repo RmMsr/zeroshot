@@ -873,10 +873,11 @@ from an older sample than the one that the mark names, its ID follows, as in
 the [resolved models](#resolved-models) of a node that the run did not reach are left out.
 
 An effort that stays a [harness default](#effort-that-is-not-set) is listed only at a sample where the
-`harness`, `harnessVersion` or `resolvedModels` of the same node is listed too. While the resolved models
-of the node are not known on both sides, a changed `model` or `provider` lists it as well, because the
-default can depend on the model. A change between a set effort, `harness default` and
-`reasoning not enabled` is certain.
+`harness`, `harnessVersion` or `resolvedModels` of the same node is listed too. A changed `model` or
+`provider` lists it as well while the resolved models of the node are not known in both this sample and
+the earlier one that the mark names, even if a still older sample knew them, because the default can
+depend on the model. A change between a set effort, `harness default` and `reasoning not enabled` is
+certain.
 
 A sample whose conditions are unknown is shown as such. It is no change, and later samples are not
 measured against it. Once there are samples, the scenario file is no longer needed.

@@ -253,7 +253,7 @@ impl Past {
         }
         for (part, track) in &mut self.tracks {
             let value = PartValue::of(Some(&later.values), part);
-            if track.known_on_both_sides(&value) {
+            if track.known_on_both_sides(&self.id, &value) {
                 known.insert(part.clone());
             }
             if let Some((since, earlier)) = track.reference(&value) {
@@ -288,8 +288,8 @@ impl ConditionsChange {
     /// Adds the efforts that were and are left to the harness. Such a default can only have changed
     /// where something listed here decides it. Without that, a harness that never names its model would
     /// mark every sample. The requested model and its provider decide nothing by themselves, but while
-    /// the resolved models are not in `known`, the parts with a known value on both sides, a change of
-    /// the request is the only hint that another model answered.
+    /// the resolved models are not in `known`, the parts with a known value in both this sample and the
+    /// closest earlier one, a change of the request is the only hint that another model answered.
     fn add_defaults(&mut self, defaults: Vec<ChangedPart>, known: &BTreeSet<String>) {
         let listed = |part: &String| {
             let mut changed = self.differences.iter().chain(&self.unconfirmed);
@@ -336,13 +336,11 @@ impl Track {
         }
     }
 
-    /// Whether the last certain value and the later one are both known. Unknown and not reached are not.
-    fn known_on_both_sides(&self, later: &PartValue) -> bool {
-        let earlier = self.certain.as_ref().map(|(_, value)| value);
-        matches!(
-            (earlier, later),
-            (Some(PartValue::Known(_)), PartValue::Known(_))
-        )
+    /// Whether the value is known in both the closest earlier sample, which has the ID `closest`, and
+    /// the later one. Unknown and not reached are not, even if a still older sample has a known value.
+    fn known_on_both_sides(&self, closest: &str, later: &PartValue) -> bool {
+        let earlier = matches!(&self.certain, Some((id, PartValue::Known(_))) if id == closest);
+        earlier && matches!(later, PartValue::Known(_))
     }
 
     fn record(&mut self, id: &str, value: PartValue) {
