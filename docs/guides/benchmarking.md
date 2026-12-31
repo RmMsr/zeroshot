@@ -117,18 +117,18 @@ The command starts a local run of the scenario, waits for its end and stores one
 the sample and its folder as one JSON document when it is done. Progress goes to stderr, including
 the run ID, so you can follow the run with `zeroshot watch RUN_ID` in another terminal.
 
-| Option                          | Effect                                                                                              |
-| ------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `--experiment NAME`             | Records the sample as part of this experiment. Without it, the sample is a baseline                 |
-| `--tag KEY=VALUE`               | Stores a label with the sample. Repeat it for several labels; each key may occur once               |
-| `--profile NAME`                | Runs this [saved local profile](#try-another-profile-or-runtime) instead of the scenario's workflow |
-| `--runtime-config FILE`         | Runs with this [exact runtime plan](#try-another-profile-or-runtime)                                |
-| `--uniform-runtime-config FILE` | Gives all agent nodes this [one configuration](#uniform-runtime-configuration)                      |
-| `--warmup`                      | First runs the scenario once without measuring it, for example to fill dependency caches            |
-| `--push`                        | Pushes the result branch of the measured run to your Git remote                                     |
-| `--allow-pr`                    | Pushes the result branch and opens a draft pull request for it                                      |
-| `--source-provider`             | With `--allow-pr`: selects the [forge of the remote](#remote-and-login)                             |
-| `--source-base-url`             | With `--source-provider`: the base URL of that forge                                                |
+| Option                          | Effect                                                                                                                    |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `--experiment NAME`             | Records the sample as part of this experiment. Without it, the sample is a baseline                                       |
+| `--tag KEY=VALUE`               | Stores a label with the sample. Repeat it for several labels; each key may occur once                                     |
+| `--profile NAME`                | Runs this [saved local profile](#try-another-profile-or-runtime) instead of the scenario's workflow. Needs `--experiment` |
+| `--runtime-config FILE`         | Runs with this [exact runtime plan](#try-another-profile-or-runtime). Needs `--experiment`                                |
+| `--uniform-runtime-config FILE` | Gives all agent nodes this [one configuration](#uniform-runtime-configuration). Needs `--experiment`                      |
+| `--warmup`                      | First runs the scenario once without measuring it, for example to fill dependency caches                                  |
+| `--push`                        | Pushes the result branch of the measured run to your Git remote                                                           |
+| `--allow-pr`                    | Pushes the result branch and opens a draft pull request for it                                                            |
+| `--source-provider`             | With `--allow-pr`: selects the [forge of the remote](#remote-and-login)                                                   |
+| `--source-base-url`             | With `--source-provider`: the base URL of that forge                                                                      |
 
 To measure a change to your workflow, run the scenario once without `--experiment` and once with it,
 then [compare the samples](#compare-samples). One sample on each side is already useful. Agents solve
@@ -154,7 +154,11 @@ profiles, as `NAME` or `local:NAME`. The paths are relative to the folder in whi
 command and may lie outside the checkout, unlike the paths in the scenario. Everything is checked
 before anything starts, and a warm-up uses the same workflow as the measured run.
 
-An option wins over the field of the scenario that it replaces:
+All three options need `--experiment NAME`. Without it, the command is refused before anything starts,
+because the sample would count as normal behavior of your project in later comparisons. If the change is
+your new normal workflow, change the scenario or your default profile instead.
+
+An option wins over the field of the scenario that it replaces. The table shows each option on its own:
 
 | Scenario fields                          | `--profile NAME`           | `--runtime-config FILE`                           | `--uniform-runtime-config FILE`                                        |
 | ---------------------------------------- | -------------------------- | ------------------------------------------------- | ---------------------------------------------------------------------- |
@@ -165,26 +169,27 @@ An option wins over the field of the scenario that it replaces:
 
 These rules apply when you combine options:
 
-- `--profile NAME --runtime-config FILE` runs that profile with exactly this plan, whatever the scenario
-  names.
-- `--profile NAME --uniform-runtime-config FILE` applies the file to the plan saved with that profile.
-  The scenario's plan is not used.
+- `--profile NAME --runtime-config FILE` runs that profile with this plan, whatever the scenario names.
+- `--profile NAME --uniform-runtime-config FILE` applies the file to the plan saved with that profile. If
+  the scenario has a `runtimePlan` without a `graph`, this is rejected as ambiguous, like `--profile`
+  alone.
 - `--runtime-config` and `--uniform-runtime-config` exclude each other.
 
-`--profile` alone is ambiguous when the scenario has a `runtimePlan` without a `graph`: you could mean
-that plan or the one saved with the profile. Add `--runtime-config` with the plan to use. To use the
-saved one, store the `runtime` that `zeroshot profile show NAME` prints in a file.
+The plan in `--runtime-config` names only the nodes of the graph as you wrote it. If that graph imports
+other profiles, their nodes keep the runtime saved with them. To change those agents as well, use
+`--uniform-runtime-config`.
+
+`--profile` is ambiguous when the scenario has a `runtimePlan` without a `graph`, also when it names the
+scenario's own profile: you could mean that plan or the one saved with the profile. Only
+`--runtime-config` with the full plan to use resolves this. To use the saved one, store the `runtime`
+that `zeroshot profile show NAME` prints in a file. `--uniform-runtime-config` does not resolve it,
+because it changes only the agents of a plan and does not say which plan. Put the agent settings into a
+copy of the plan that you mean, and pass that copy with `--runtime-config`.
 
 The sample records the graph and the runtime plan that were really used in its
 [starting conditions](#starting-conditions). The scenario's digest does not depend on them, so
 `bench compare` can compare the sample with the baseline and lists what differs. A
 [grader](#grade-the-result) keeps its own graph and runtime plan.
-
-!!! note "Without `--experiment`, the sample is a baseline"
-
-    The command does not refuse that, but it points it out before the first run. Later comparisons
-    then use the sample as normal behavior of your project. Add `--experiment NAME` unless you want
-    that.
 
 #### Uniform runtime configuration
 
@@ -219,14 +224,15 @@ The workflow of a benchmark must not publish anything itself; only the
 [options of the command](#push-the-result-or-open-a-pull-request) do that. A graph with a node that
 delivers to a repository, comment or issue is refused before anything starts, also when it comes from
 your default profile and also with `--push` or `--allow-pr`. Select a workflow without delivery: name
-another `profile` in the scenario or with `--profile`, or a `graph` with its `runtimePlan` in the
-scenario. Save such a profile with [`zeroshot profile set`](../zeroshot-cli.md#zeroshot-profile-set).
+another `profile`, or a `graph` with its `runtimePlan`, in the scenario. For an experiment, you can also
+name the profile with `--profile` and `--experiment`. Save such a profile with
+[`zeroshot profile set`](../zeroshot-cli.md#zeroshot-profile-set).
 
 A script that declares an external
 [`effect`](../reference/runtime-plan.md#durable-script-effects) is refused for the same reason. A
 benchmark would really perform the action, and later runs would find it in your effect journal and
-skip their own. Select a `graph`, `profile` or `runtimePlan` without the effect, or use `--profile` or
-`--runtime-config`.
+skip their own. Select a `graph`, `profile` or `runtimePlan` without the effect in the scenario. For an
+experiment, you can also use `--profile` or `--runtime-config`, together with `--experiment`.
 
 ### What the run sees
 

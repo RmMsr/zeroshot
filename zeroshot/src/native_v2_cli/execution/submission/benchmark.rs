@@ -80,20 +80,6 @@ impl WorkflowSource {
     }
 }
 
-impl BenchmarkWorkflow {
-    /// Whether the plan that belongs to the graph or profile itself does not run as it is.
-    fn replaces_runtime(&self) -> bool {
-        let replaces_saved_plan = matches!(
-            self.source,
-            WorkflowSource::Profile {
-                runtime_plan: Some(_),
-                ..
-            }
-        );
-        replaces_saved_plan || self.uniform_runtime.is_some()
-    }
-}
-
 impl BenchmarkWork {
     fn selection(&self) -> RunSelection {
         match self {
@@ -136,10 +122,8 @@ pub(in crate::native_v2_cli) async fn prepare_benchmark<B: NativeV2CliBackend>(
         require_local(reference.as_ref())?;
     }
     let mut resolved = match &submission.work {
-        BenchmarkWork::Scenario(workflow) if workflow.replaces_runtime() => {
-            replaced_runtime(workflow).await?
-        }
-        _ => resolve_run_profile(&run, context.backend).await?,
+        BenchmarkWork::Scenario(workflow) => resolve_workflow(workflow).await?,
+        BenchmarkWork::Grader { .. } => resolve_run_profile(&run, context.backend).await?,
     };
     refuse_delivery(&resolved, &submission.work)?;
     refuse_script_effect(&resolved, &submission.work)?;
@@ -173,16 +157,17 @@ pub(in crate::native_v2_cli) fn require_local(
             name,
         }) => Err(NativeV2CliError::Usage(format!(
             "benchmark runs are local and cannot use the target profile {name}; name a local \
-             profile in the scenario's `profile` or with --profile"
+             profile in the scenario's `profile`, or with --profile and --experiment"
         ))),
         _ => Ok(()),
     }
 }
 
+/// The graph and the plan that the measured task runs with, whether or not options replace anything.
 /// An exact plan names the nodes of the authored graph, so it is exchanged before imports are
 /// expanded. A uniform configuration also covers the agents of imported profiles, so it is applied
-/// afterwards. Only the resulting plan is validated, as the replaced settings do not matter.
-async fn replaced_runtime(
+/// afterwards. Only the resulting plan is validated, as replaced settings do not matter.
+async fn resolve_workflow(
     workflow: &BenchmarkWorkflow,
 ) -> Result<ResolvedRunProfile, NativeV2CliError> {
     let uniform = workflow
@@ -245,7 +230,7 @@ fn refuse_delivery(
         BenchmarkWork::Scenario(_) => (
             "a benchmark run",
             "select a profile or a graph without delivery with `profile` or `graph` in the \
-             scenario, or such a profile with --profile",
+             scenario, or, for an experiment, such a profile with --profile and --experiment",
         ),
         BenchmarkWork::Grader { .. } => ("a grader", "give the grader a `graph` without delivery"),
     };
@@ -278,8 +263,8 @@ fn refuse_script_effect(
     let (who, remedy) = match work {
         BenchmarkWork::Scenario(_) => (
             "a repeated benchmark run",
-            "select a `graph`, `profile` or `runtimePlan` without it in the scenario, or use \
-             --profile or --runtime-config",
+            "select a `graph`, `profile` or `runtimePlan` without it in the scenario, or, for an \
+             experiment, use --profile or --runtime-config, together with --experiment",
         ),
         BenchmarkWork::Grader { .. } => ("a grader", "give the grader a `runtimePlan` without it"),
     };

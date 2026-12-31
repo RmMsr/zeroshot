@@ -41,23 +41,29 @@ pub struct BenchRunArgs {
     /// Name of the scenario in .zeroshot/benchmarks, as `bench list` shows it.
     #[arg(value_name = "SCENARIO", value_parser = scenario::parse_name)]
     pub scenario: String,
-    /// Records the sample as part of this experiment. Without it the sample is a baseline.
+    /// Records the sample as part of this experiment. Without it the sample is a baseline. Required
+    /// with --profile, --runtime-config and --uniform-runtime-config.
     #[arg(long, value_name = "NAME", value_parser = parse_experiment)]
     pub experiment: Option<String>,
     /// Label to store with the sample. Repeat for several; each key may occur once.
     #[arg(long = "tag", value_name = "KEY=VALUE", value_parser = parse_tag)]
     pub tags: Vec<(String, String)>,
     /// Use this saved local profile, as NAME or local:NAME, instead of the scenario's graph or
-    /// profile. It runs with its saved runtime plan unless a runtime option is given.
+    /// profile. It runs with its saved runtime plan unless a runtime option is given. Needs
+    /// --experiment.
     #[arg(long, value_name = "NAME", value_parser = parse_profile)]
     pub profile: Option<ProfileReference>,
     /// Use the exact runtime plan of this JSON file instead of the one in the scenario or the
-    /// profile. The path is relative to the current folder and may lie outside the checkout.
+    /// profile. The path is relative to the current folder and may lie outside the checkout. The
+    /// plan names only the nodes of the graph as written: imported profiles keep their saved
+    /// runtime, and --uniform-runtime-config reaches their agents. Needs --experiment.
     #[arg(long, value_name = "FILE", conflicts_with = "uniform_runtime_config")]
     pub runtime_config: Option<PathBuf>,
     /// Use the one agent configuration of this JSON file for every agent node. Other nodes keep
     /// their bindings, and agent nodes their session scope if the file states none. Settings of the
-    /// whole run, such as workspaceCheckpoints, come from the file or its defaults.
+    /// whole run, such as workspaceCheckpoints, come from the file or its defaults. The file does not
+    /// say which plan it changes, so it does not make an ambiguous --profile clear. Needs
+    /// --experiment.
     #[arg(long, value_name = "FILE")]
     pub uniform_runtime_config: Option<PathBuf>,
     /// First run the scenario once without measuring it, for example to fill caches.
@@ -137,6 +143,20 @@ impl BenchRunArgs {
         }
     }
 
+    /// Comparisons take a baseline sample for the normal behavior of the project, so a run of another
+    /// workflow must not become one.
+    fn refuse_overridden_baseline(&self) -> Result<(), NativeV2CliError> {
+        if self.experiment.is_some() || !self.overrides().are_given() {
+            return Ok(());
+        }
+        Err(invalid(
+            "--profile, --runtime-config and --uniform-runtime-config need --experiment NAME; \
+             without it, later comparisons would take the sample for the normal behavior of the \
+             project. Add --experiment NAME, or change the scenario or your default profile if this \
+             is the new normal workflow",
+        ))
+    }
+
     fn source_forge(&self) -> Option<RunSourceForge> {
         let provider = self.source_provider.clone()?;
         let base_url = self.source_base_url.clone()?;
@@ -197,14 +217,9 @@ where
     W: Write,
 {
     let tags = arguments.unique_tags()?;
+    arguments.refuse_overridden_baseline()?;
     let mut session = Session::new(context.backend, Interrupt::new(signal, NO_SAMPLE));
     let benchmark = session.interrupt.or(prepare(&arguments, context)).await?;
-    if arguments.experiment.is_none() && arguments.overrides().are_given() {
-        eprintln!(
-            "zeroshot: note: the sample will be stored as a baseline although options override \
-             the scenario; --experiment NAME records it as an experiment"
-        );
-    }
     if arguments.warmup {
         eprintln!("zeroshot: warm-up run, not measured");
         benchmark.warm_up(&mut session).await?;

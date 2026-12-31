@@ -4,7 +4,8 @@ use openengine_cluster_testkit::assertions::{AssertError as _, AssertValue as _}
 use super::*;
 use crate::native_v2_cli::parser::parse_profile_reference;
 
-const SCENARIO_PLAN: &str = "/checkout/plan.json";
+/// The space needs quotes in a command that the user can copy.
+const SCENARIO_PLAN: &str = "/my checkout/plan.json";
 
 fn reference(name: &str) -> ProfileReference {
     parse_profile_reference(name.to_owned()).assert_value()
@@ -32,7 +33,7 @@ fn overrides(profile: Option<&str>, runtime: Option<RuntimeOverride>) -> Overrid
 }
 
 /// The scenario's own workflow, then the same with the plan `exact.json`, and whether a named
-/// profile is ambiguous.
+/// profile without an exact plan is ambiguous.
 fn shapes() -> [(WorkflowSource, WorkflowSource, bool); 5] {
     let exact = Some("exact.json");
     let plan = Some(SCENARIO_PLAN);
@@ -92,39 +93,66 @@ fn without_a_named_profile_the_scenario_keeps_its_graph_or_profile() {
 }
 
 #[test]
-fn a_named_profile_with_a_runtime_option_uses_nothing_of_the_scenario() {
-    let saved = profile(Some("local:other"), None);
+fn a_named_profile_with_an_exact_plan_uses_nothing_of_the_scenario() {
     let replaced = profile(Some("local:other"), Some("exact.json"));
     for (scenario, ..) in shapes() {
-        let name = Some("local:other");
-        assert_selected(&scenario, overrides(name, exact()), (&replaced, false));
-        assert_selected(&scenario, overrides(name, uniform()), (&saved, true));
+        let options = overrides(Some("local:other"), exact());
+        assert_selected(&scenario, options, (&replaced, false));
     }
 }
 
 #[test]
-fn a_named_profile_alone_is_ambiguous_if_the_scenario_has_a_plan_without_a_graph() {
-    let mut rejected = 0;
+fn a_named_profile_uses_its_saved_plan_unless_that_is_ambiguous() {
+    let saved = profile(Some("local:other"), None);
     for (scenario, _, is_ambiguous) in shapes() {
-        let options = overrides(Some("other"), None);
-        if !is_ambiguous {
-            assert_selected(&scenario, options, (&profile(Some("other"), None), false));
-            continue;
+        for runtime in [None, uniform()] {
+            let is_uniform = runtime.is_some();
+            let options = overrides(Some("local:other"), runtime);
+            if is_ambiguous {
+                assert_ambiguous(&scenario, options);
+            } else {
+                assert_selected(&scenario, options, (&saved, is_uniform));
+            }
         }
-        let error = options.applied_to(scenario).assert_error();
-        assert!(matches!(error, NativeV2CliError::Usage(_)), "{error:?}");
-        let error = error.to_string();
-        for part in [
-            "ambiguous",
-            "`runtimePlan`",
-            "--runtime-config /checkout/plan.json",
-            "zeroshot profile show other",
-        ] {
+    }
+}
+
+/// Also when it names the profile of the scenario itself.
+#[test]
+fn the_ambiguity_message_gives_a_remedy_that_fits_the_options() {
+    let quote = if cfg!(windows) { '"' } else { '\'' };
+    let path = format!("{quote}{SCENARIO_PLAN}{quote}");
+    let keep = format!("`--runtime-config {path}`");
+    let copy = format!("either {path} or");
+    for (runtime, parts, absent) in [
+        (None, [keep.as_str(), "store the `runtime`"], &copy),
+        (
+            uniform(),
+            [
+                copy.as_str(),
+                "replace --uniform-runtime-config with --runtime-config",
+            ],
+            &keep,
+        ),
+    ] {
+        let options = overrides(Some("own"), runtime);
+        let error = assert_ambiguous(&profile(Some("own"), Some(SCENARIO_PLAN)), options);
+        for part in parts {
             assert!(error.contains(part), "missing {part:?} in: {error}");
         }
-        rejected += 1;
+        assert!(!error.contains(absent.as_str()), "{error}");
+        assert!(error.contains("zeroshot profile show own"), "{error}");
     }
-    assert_eq!(rejected, 2);
+}
+
+fn assert_ambiguous(scenario: &WorkflowSource, options: Overrides) -> String {
+    let error = options.applied_to(scenario.clone()).assert_error();
+    assert!(matches!(error, NativeV2CliError::Usage(_)), "{error:?}");
+    let error = error.to_string();
+    for part in ["is ambiguous", "`runtimePlan` without a `graph`"] {
+        assert!(error.contains(part), "missing {part:?} in: {error}");
+    }
+    error
 }
 
 /// Resolving the ambiguity would not help, so it is not what the message is about.

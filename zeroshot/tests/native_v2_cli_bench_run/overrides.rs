@@ -11,7 +11,17 @@ use super::refusals::{
     assert_contains, delivering_graph, save_profile, script_graph, set_default_profile,
 };
 
-const NOTE: &str = "stored as a baseline";
+/// Every sample of an overridden run belongs to an experiment.
+const EXPERIMENT: [&str; 2] = ["--experiment", "override"];
+
+/// The runtime options with the files of `save_overrides`, and the model and effort in them.
+const EXACT: (&str, &str, &str, &str) = ("--runtime-config", "exact.json", "exact-model", "high");
+const UNIFORM: (&str, &str, &str, &str) = (
+    "--uniform-runtime-config",
+    "uniform.json",
+    "uniform-model",
+    "low",
+);
 
 /// The fixture's exact plan with another model.
 fn plan(model: &str) -> Value {
@@ -41,6 +51,34 @@ fn saved_graph(fixture: &Fixture) -> Value {
     graph
 }
 
+/// The plan saved with the profile `other`. Its session scope differs from the fixture's plan.
+fn saved_plan() -> Value {
+    let mut plan = plan("saved-model");
+    plan["nodes"]["worker"]["sessionScope"] = json!("node_instance");
+    plan
+}
+
+fn with_overrides() -> Fixture {
+    let fixture = Fixture::new();
+    save_overrides(&fixture);
+    fixture
+}
+
+/// The saved profile `other` and the files `exact.json` and `uniform.json`.
+fn save_overrides(fixture: &Fixture) {
+    save_profile(fixture, "other", (&saved_graph(fixture), &saved_plan()));
+    fixture.write("exact.json", &plan("exact-model"));
+    fixture.write("uniform.json", &uniform("uniform-model"));
+}
+
+fn overridden(fixture: &Fixture, options: &[&str]) -> Stored {
+    fixture.sampled(&[options, &EXPERIMENT].concat())
+}
+
+fn refused(fixture: &Fixture, options: &[&str]) -> String {
+    fixture.refused(&[&["fix", "--warmup"], options, &EXPERIMENT].concat())
+}
+
 /// The last run used this configuration for the agent node `node`, and its sample says so.
 fn assert_ran_with(fixture: &Fixture, stored: &Stored, (node, model, effort): (&str, &str, &str)) {
     let Stored { sample, errors, .. } = stored;
@@ -59,14 +97,19 @@ fn instructions(stored: &Stored) -> &Value {
     &stored.sample["conditions"]["graph"]["spec"]["root"]["children"][0]["instructions"]
 }
 
+fn recorded_plan(stored: &Stored) -> &Value {
+    &stored.sample["conditions"]["runtimePlan"]["plan"]
+}
+
+/// A plan leaves out the default scope.
+fn session_scope(stored: &Stored) -> &str {
+    let scope = &recorded_plan(stored)["nodes"]["worker"]["sessionScope"];
+    scope.as_str().unwrap_or("execution")
+}
+
 #[test]
 fn a_profile_replaces_graph_and_plan_but_not_the_scenario() {
-    let fixture = Fixture::new();
-    save_profile(
-        &fixture,
-        "other",
-        (&saved_graph(&fixture), &plan("saved-model")),
-    );
+    let fixture = with_overrides();
     let file = fixture.repository.join(".zeroshot/benchmarks/fix.json");
     let scenario = fs::read(&file).assert_value();
     let baseline = fixture.sampled(&[]);
@@ -85,69 +128,46 @@ fn a_profile_replaces_graph_and_plan_but_not_the_scenario() {
 
 #[test]
 fn a_runtime_option_keeps_the_graph_that_the_scenario_selects() {
-    let fixture = Fixture::new();
-    save_profile(
-        &fixture,
-        "saved",
-        (&saved_graph(&fixture), &plan("saved-model")),
-    );
-    set_default_profile(&fixture, "saved");
-    fixture.write("exact.json", &plan("exact-model"));
-    fixture.write("uniform.json", &uniform("uniform-model"));
-    let exact = ("--runtime-config", "exact.json", "exact-model", "high");
-    let uniform = (
-        "--uniform-runtime-config",
-        "uniform.json",
-        "uniform-model",
-        "low",
-    );
-    let own = "Exercise the local worker.";
+    let fixture = with_overrides();
+    set_default_profile(&fixture, "other");
+    let own = ("Exercise the local worker.", "execution");
     let saved = "Exercise the saved worker.";
     let without_graph = json!({"graph": null, "runtimePlan": null});
-    for (fields, instruction) in [
+    let own_profile = json!({"graph": null, "runtimePlan": null, "profile": "other"});
+    for (fields, (instruction, scope)) in [
         (json!({}), own),
-        (without_graph, saved),
-        (
-            json!({"graph": null, "runtimePlan": null, "profile": "saved"}),
-            saved,
-        ),
-        // The plan of the scenario would replace the saved one.
-        (json!({"graph": null}), saved),
+        (without_graph, (saved, "node_instance")),
+        (own_profile, (saved, "node_instance")),
+        // The plan of the scenario replaces the saved one, also below a uniform configuration.
+        (json!({"graph": null}), (saved, "execution")),
     ] {
         fixture.scenario("fix", fields.clone());
-        for (option, file, model, effort) in [exact, uniform] {
-            let stored = fixture.sampled(&[option, file]);
+        for ((option, file, model, effort), scope) in [(EXACT, "execution"), (UNIFORM, scope)] {
+            let stored = overridden(&fixture, &[option, file]);
             assert_ran_with(&fixture, &stored, ("worker", model, effort));
             assert_eq!(instructions(&stored), instruction, "{fields} {option}");
+            assert_eq!(session_scope(&stored), scope, "{fields} {option}");
         }
     }
 }
 
 #[test]
 fn a_profile_and_a_runtime_option_are_used_together() {
-    let fixture = Fixture::new();
-    save_profile(
-        &fixture,
-        "other",
-        (&saved_graph(&fixture), &plan("saved-model")),
-    );
-    fixture.write("exact.json", &plan("exact-model"));
-    fixture.write("uniform.json", &uniform("uniform-model"));
-    // Without a runtime option, --profile would be ambiguous for the second scenario.
-    for fields in [json!({}), json!({"graph": null})] {
+    let fixture = with_overrides();
+    // Only an exact plan says what replaces the plan of the second scenario.
+    for (fields, runtime_options) in [
+        (
+            json!({}),
+            &[(EXACT, "execution"), (UNIFORM, "node_instance")][..],
+        ),
+        (json!({"graph": null}), &[(EXACT, "execution")]),
+    ] {
         fixture.scenario("fix", fields);
-        for (option, file, model, effort) in [
-            ("--runtime-config", "exact.json", "exact-model", "high"),
-            (
-                "--uniform-runtime-config",
-                "uniform.json",
-                "uniform-model",
-                "low",
-            ),
-        ] {
-            let stored = fixture.sampled(&["--profile", "other", option, file]);
+        for ((option, file, model, effort), scope) in runtime_options {
+            let stored = overridden(&fixture, &["--profile", "other", option, file]);
             assert_ran_with(&fixture, &stored, ("worker", model, effort));
             assert_eq!(instructions(&stored), "Exercise the saved worker.");
+            assert_eq!(session_scope(&stored), *scope, "{option}");
         }
     }
 }
@@ -161,13 +181,13 @@ fn a_uniform_config_replaces_settings_that_could_not_run() {
     fixture.write("uniform.json", &uniform("uniform-model"));
     assert_contains(&fixture.refused(&["fix"]), &["absent"]);
 
-    let stored = fixture.sampled(&["--uniform-runtime-config", "uniform.json"]);
+    let stored = overridden(&fixture, &["--uniform-runtime-config", "uniform.json"]);
 
     assert_ran_with(&fixture, &stored, ("worker", "uniform-model", "low"));
 }
 
 #[test]
-fn a_uniform_config_reaches_the_agents_of_imported_profiles() {
+fn only_a_uniform_config_reaches_the_agents_of_imported_profiles() {
     let fixture = Fixture::new();
     save_profile(
         &fixture,
@@ -185,10 +205,19 @@ fn a_uniform_config_reaches_the_agents_of_imported_profiles() {
     fixture.write("graph.json", &importing);
     fixture.write("runtime.json", &own_nodes);
     fixture.write("uniform.json", &uniform("uniform-model"));
+    let mut exact = own_nodes;
+    exact["maxConcurrency"] = json!(3);
+    fixture.write("exact.json", &exact);
     for profile in [&[][..], &["--profile", "importing"]] {
         let options = [&["--uniform-runtime-config", "uniform.json"], profile].concat();
-        let stored = fixture.sampled(&options);
+        let stored = overridden(&fixture, &options);
         assert_ran_with(&fixture, &stored, ("call.worker", "uniform-model", "low"));
+
+        // An exact plan names the nodes of the authored graph, so the import keeps its own.
+        let options = [&["--runtime-config", "exact.json"], profile].concat();
+        let stored = overridden(&fixture, &options);
+        assert_ran_with(&fixture, &stored, ("call.worker", "saved-model", "high"));
+        assert_eq!(recorded_plan(&stored)["maxConcurrency"], 3);
     }
 }
 
@@ -212,7 +241,7 @@ fn option_paths_are_relative_to_the_current_folder_and_may_leave_the_checkout() 
         ("--uniform-runtime-config", outside, "outside-model"),
     ] {
         let output = fixture
-            .command(&["bench", "run", "fix", option, file])
+            .command(&[&["bench", "run", "fix", option, file][..], &EXPERIMENT].concat())
             .current_dir(&folder)
             .output()
             .assert_value();
@@ -235,7 +264,8 @@ fn the_warm_up_uses_the_overrides_too() {
         config.display()
     ));
 
-    let stored = fixture.sampled(&["--warmup", "--uniform-runtime-config", "uniform.json"]);
+    let options = ["--warmup", "--uniform-runtime-config", "uniform.json"];
+    let stored = overridden(&fixture, &options);
 
     assert!(!config.exists());
     assert_eq!(fixture.turns(), 2);
@@ -244,21 +274,31 @@ fn the_warm_up_uses_the_overrides_too() {
 }
 
 #[test]
-fn an_overridden_baseline_is_pointed_out() {
-    let fixture = Fixture::new();
-    fixture.write("exact.json", &plan("exact-model"));
-    let option = ["--runtime-config", "exact.json"];
+fn overrides_need_an_experiment() {
+    let fixture = with_overrides();
+    let options = [
+        ["--profile", "other"],
+        [EXACT.0, EXACT.1],
+        [UNIFORM.0, UNIFORM.1],
+    ];
+    for option in options {
+        for warm_up in [&[][..], &["--warmup"]] {
+            let problem = fixture.refused(&[&["fix"], &option[..], warm_up].concat());
+            let parts = [
+                "--experiment NAME",
+                "later comparisons",
+                "the scenario or your default profile",
+            ];
+            assert_contains(&problem, &parts);
+        }
+    }
 
-    let stored = fixture.sampled(&option);
-    assert_eq!(stored.sample["role"], "baseline");
-    assert_eq!(stored.errors.matches(NOTE).count(), 1, "{}", stored.errors);
-    let (before, _) = stored.errors.split_once("measured run").assert_value();
-    assert_contains(before, &[NOTE, "--experiment NAME"]);
-
-    let stored = fixture.sampled(&[&option[..], &["--experiment", "exact"]].concat());
-    assert_eq!(stored.sample["role"], "experiment");
-    assert!(!stored.errors.contains(NOTE), "{}", stored.errors);
-    assert!(!fixture.sampled(&[]).errors.contains(NOTE));
+    for option in options {
+        let sample = overridden(&fixture, &option).sample;
+        assert_eq!(sample["role"], "experiment", "{option:?}");
+        assert_eq!(sample["experiment"], EXPERIMENT[1]);
+    }
+    assert_eq!(fixture.sampled(&[]).sample["role"], "baseline");
 }
 
 #[test]
@@ -267,22 +307,13 @@ fn a_review_grader_keeps_its_own_graph_and_runtime() {
     reviewed(&fixture);
     let own = fixture.sampled(&[]).sample["gradings"][0]["conditions"].clone();
     assert_eq!(own["nodes"]["reviewer"]["model"], "gpt-6.1-sol");
-    save_profile(
-        &fixture,
-        "other",
-        (&saved_graph(&fixture), &plan("saved-model")),
-    );
-    fixture.write("exact.json", &plan("exact-model"));
-    fixture.write("uniform.json", &uniform("uniform-model"));
+    save_overrides(&fixture);
     for (options, model) in [
         (["--profile", "other"], "saved-model"),
-        (["--runtime-config", "exact.json"], "exact-model"),
-        (
-            ["--uniform-runtime-config", "uniform.json"],
-            "uniform-model",
-        ),
+        ([EXACT.0, EXACT.1], EXACT.2),
+        ([UNIFORM.0, UNIFORM.1], UNIFORM.2),
     ] {
-        let sample = fixture.sampled(&options).sample;
+        let sample = overridden(&fixture, &options).sample;
         assert_eq!(sample["conditions"]["nodes"]["worker"]["model"], model);
         assert_eq!(sample["gradings"][0]["conditions"], own, "{options:?}");
     }
@@ -290,30 +321,30 @@ fn a_review_grader_keeps_its_own_graph_and_runtime() {
 
 #[test]
 fn a_profile_against_the_plan_of_the_scenario_is_ambiguous() {
-    let fixture = Fixture::new();
-    save_profile(
-        &fixture,
-        "other",
-        (&fixture.read("graph.json"), &plan("saved-model")),
-    );
+    let fixture = with_overrides();
     let kept = fixture.repository.join("runtime.json");
-    let kept = format!("--runtime-config {}", kept.display());
+    let kept = format!("'{}'", kept.display());
+    let keep = format!("--runtime-config {kept}");
+    let profile = ["--profile", "other"];
     for fields in [
         json!({"graph": null}),
         json!({"graph": null, "profile": "other"}),
     ] {
         fixture.scenario("fix", fields);
-        let problem = fixture.refused(&["fix", "--warmup", "--profile", "other"]);
-        let parts = ["`runtimePlan`", &kept, "zeroshot profile show other"];
-        assert_contains(&problem, &parts);
+        let shared = ["ambiguous", "`runtimePlan`", "zeroshot profile show other"];
+        let problem = refused(&fixture, &profile);
+        assert_contains(&problem, &[&shared[..], &[&keep]].concat());
+
+        // The file changes only the agents of a plan, so it does not say which plan is meant.
+        let problem = refused(&fixture, &[profile, [UNIFORM.0, UNIFORM.1]].concat());
+        let replace = "replace --uniform-runtime-config with --runtime-config";
+        assert_contains(&problem, &[&shared[..], &[&kept, replace]].concat());
     }
 }
 
 #[test]
 fn unusable_overrides_are_refused_before_anything_starts() {
-    let fixture = Fixture::new();
-    fixture.write("exact.json", &plan("exact-model"));
-    fixture.write("uniform.json", &uniform("uniform-model"));
+    let fixture = with_overrides();
     fs::write(fixture.repository.join("broken.json"), "{").assert_value();
     for (options, parts) in [
         (&["--profile", "absent"][..], &["absent", "not found"][..]),
@@ -360,8 +391,7 @@ fn unusable_overrides_are_refused_before_anything_starts() {
             ],
         ),
     ] {
-        let problem = fixture.refused(&[&["fix", "--warmup"], options].concat());
-        assert_contains(&problem, parts);
+        assert_contains(&refused(&fixture, options), parts);
     }
 }
 
@@ -377,13 +407,11 @@ fn overrides_that_would_act_outside_the_run_are_refused() {
     );
     fixture.write("uniform.json", &uniform("uniform-model"));
     let uniform = ["--uniform-runtime-config", "uniform.json"];
-    let profile = ["fix", "--profile", "delivering"];
-    for options in [profile.to_vec(), [&profile[..], &uniform].concat()] {
-        let problem = fixture.refused(&options);
-        assert_contains(
-            &problem,
-            &["\"deliver\"", "profile delivering", "--profile"],
-        );
+    let profile = ["--profile", "delivering"];
+    let remedy = "--profile and --experiment";
+    for options in [profile.to_vec(), [profile, uniform].concat()] {
+        let problem = refused(&fixture, &options);
+        assert_contains(&problem, &["\"deliver\"", "profile delivering", remedy]);
     }
 
     let script = json!({"kind": "script", "command": ["sh", "-c", "cat > added.txt; echo null"]});
@@ -396,17 +424,12 @@ fn overrides_that_would_act_outside_the_run_are_refused() {
     }
     fixture.write("graph.json", &script_graph(&fixture));
     fixture.scenario("fix", json!({"input": {"invoiceId": "invoice-42"}}));
-    let problem = fixture.refused(&["fix", "--runtime-config", "effect.json"]);
-    let parts = [
-        "\"worker\"",
-        "external `effect`",
-        "--profile",
-        "--runtime-config",
-    ];
-    assert_contains(&problem, &parts);
+    let problem = refused(&fixture, &["--runtime-config", "effect.json"]);
+    let remedy = "--profile or --runtime-config, together with --experiment";
+    assert_contains(&problem, &["\"worker\"", "external `effect`", remedy]);
 
     // The uniform configuration is for agents only and leaves the script as it is.
-    let stored = fixture.sampled(&uniform);
+    let stored = overridden(&fixture, &uniform);
     assert_eq!(stored.sample["outcome"]["status"], "succeeded");
     assert_eq!(stored.sample["conditions"]["nodes"], json!({}));
     assert_eq!(fixture.turns(), 0);
