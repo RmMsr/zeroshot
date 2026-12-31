@@ -5,8 +5,8 @@ use super::{Comparison, ListedSample, Mode, OutcomeContrast, Outcomes};
 use crate::native_v2_cli::bench::grading::GraderKind;
 use crate::native_v2_cli::bench::measurements::{Contrast, Sides, Statistics, Unit};
 use crate::native_v2_cli::bench::text::{
-    INCOMPLETE, UNKNOWN, amount, count, escape, grading_result, outcome, part_value, percent,
-    percentage_points, quoted, short_digest, signed, table, time,
+    INCOMPLETE, UNCERTAIN, UNKNOWN, amount, count, escape, grading_result, outcome, part_rows,
+    part_value, percent, percentage_points, quoted, short_digest, signed, table, time,
 };
 
 const NOT_AVAILABLE: &str = "n/a";
@@ -215,14 +215,12 @@ impl ConditionsContrast {
         if self.differences.is_empty() {
             text.push_str("  no known difference, but not everything is known\n");
         }
+        let unconfirmed = format!("cannot be confirmed as equal, because {UNCERTAIN}");
         for (parts, heading) in [
             (&self.differences, "different"),
-            (
-                &self.unconfirmed,
-                "cannot be confirmed as equal, because a value is unknown",
-            ),
+            (&self.unconfirmed, &unconfirmed),
         ] {
-            text.push_str(&part_tables(parts, heading));
+            text.push_str(&part_tables(&part_rows(parts, &self.efforts), heading));
         }
         for (side, ids) in self.unknown_samples.named() {
             if !ids.is_empty() {
@@ -239,7 +237,7 @@ impl ConditionsContrast {
 }
 
 /// Tags and the host come after the parts of the fingerprint.
-fn part_tables(parts: &[PartContrast], heading: &str) -> String {
+fn part_tables(parts: &[(String, &PartContrast)], heading: &str) -> String {
     let mut text = String::new();
     for (in_fingerprint, origin) in [
         (true, ""),
@@ -248,10 +246,10 @@ fn part_tables(parts: &[PartContrast], heading: &str) -> String {
         let mut rows = vec![header(&["part", "baseline", "compared"])];
         let listed = parts
             .iter()
-            .filter(|contrast| contrast.in_fingerprint == in_fingerprint);
-        rows.extend(listed.map(|contrast| {
+            .filter(|(_, contrast)| contrast.in_fingerprint == in_fingerprint);
+        rows.extend(listed.map(|(name, contrast)| {
             let Sides { baseline, compared } = contrast.values.map(|values| counted(values));
-            vec![escape(&contrast.part), baseline, compared]
+            vec![name.clone(), baseline, compared]
         }));
         if rows.len() > 1 {
             text.push_str(&format!("  {heading}{origin}\n{}", table(4, &rows)));
@@ -333,6 +331,19 @@ impl Group {
             text.push_str(&format!(
                 "    cannot be confirmed as equal, because the value is unknown: {}\n",
                 unknown.join(", ")
+            ));
+        }
+        let efforts = part_rows(
+            &self.configuration.unconfirmed_efforts,
+            &self.configuration.efforts,
+        );
+        if !efforts.is_empty() {
+            let efforts = efforts
+                .iter()
+                .map(|(name, effort)| format!("{name} is {}", part_value(&effort.value)));
+            text.push_str(&format!(
+                "    cannot be confirmed as equal: {}\n",
+                efforts.collect::<Vec<_>>().join(", ")
             ));
         }
         match &self.quality {

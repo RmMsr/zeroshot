@@ -162,9 +162,10 @@ pub enum BenchCommand {
     ///
     /// Marks each point where the starting conditions differ from those of the closest earlier sample
     /// whose conditions are known, with the parts that changed, and each point where the scenario
-    /// itself became another task. A part whose value is unknown on one side is listed apart, because
-    /// it may be equal; if there are only such parts, the conditions may have changed. A sample from
-    /// an earlier version of Zeroshot can have unknown conditions, which is no change.
+    /// itself became another task. A part whose value is unknown on one side, or an effort that is left
+    /// to a harness that may have changed, is listed apart, because it may be equal; if there are only
+    /// such parts, the conditions may have changed. A sample from an earlier version of Zeroshot can
+    /// have unknown conditions, which is no change.
     ///
     /// Prints text, or with --json one JSON document with the exact values. The scenario file is needed
     /// only when there is no sample. A record that this version cannot read is skipped: it is named on

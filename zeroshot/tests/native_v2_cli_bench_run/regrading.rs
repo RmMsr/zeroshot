@@ -209,11 +209,12 @@ fn another_model_behind_the_alias_of_a_reviewer_is_named() {
     let worker = &stored.sample["conditions"]["nodes"]["worker"];
     assert_eq!(worker["resolvedModels"], Value::Null);
     let id = stored.text("id");
-    // The plan sets no effort, so the harness uses a default that nobody knows.
-    let effort = json!({"part": "nodes.reviewer.effort", "recorded": null, "used": null});
+    // The plan sets no effort, so the harness uses its default, which can differ between models.
+    let default = json!({"state": "harness_default"});
+    let effort = json!({"part": "nodes.reviewer.effort", "recorded": default, "used": default});
 
     let same = graded(&fixture, &[id, "--like", id]);
-    assert_eq!(same["differences"], json!([effort]));
+    assert_eq!(same["differences"], json!([]));
     assert_eq!(same["grading"]["fingerprint"], recorded["fingerprint"]);
 
     fixture.claude_model("claude-opus-5-7");

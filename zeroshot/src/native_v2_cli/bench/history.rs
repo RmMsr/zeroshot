@@ -1,5 +1,5 @@
 //! `bench history`: all samples of a scenario over time.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::pin::Pin;
 
@@ -7,12 +7,14 @@ use openengine_cluster_protocol::{Sha256Digest, UnixTimestampMillis};
 use serde::Serialize;
 
 use super::Answer;
+use super::conditions::Conditions;
 use super::grading::{GraderKind, GradingResult};
 use super::measurements::{Amount, MEASUREMENTS};
-use super::parts::{self, Agreement, PartValue, PartValues, agreement};
+use super::parts::{self, Agreement, PartValue, PartValues, value_agreement};
 use super::place::Place;
 use super::sample::{Outcome, Role, Sample, StoredSample, StoredSamples, Unreadable};
 use super::scenario;
+use super::text::ListedPart;
 use crate::native_v2_cli::NativeV2CliError;
 use crate::native_v2_cli::support::default_local_state_root;
 
@@ -100,8 +102,11 @@ struct ConditionsChange {
     since: String,
     /// This and `unconfirmed` are never both empty.
     differences: Vec<ChangedPart>,
-    /// Parts that may be equal or not, because one of the two values is unknown.
+    /// Parts that may be equal or not, because one of the two values is unknown or left to the harness.
     unconfirmed: Vec<ChangedPart>,
+    /// Names the efforts of all agent nodes before or after the change, also of those that are equal.
+    #[serde(skip)]
+    efforts: BTreeSet<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -130,12 +135,15 @@ struct Known {
     id: String,
     fingerprint: Sha256Digest,
     values: PartValues,
+    efforts: BTreeSet<String>,
 }
 
 /// The samples with known conditions before another one.
 struct Past {
     /// Of the closest one.
     id: String,
+    /// Names the efforts of the agent nodes of the closest one.
+    efforts: BTreeSet<String>,
     /// Every part that one of them has.
     tracks: BTreeMap<String, Track>,
 }
@@ -143,7 +151,7 @@ struct Past {
 /// What the samples so far say about one part. Those in which the node was not reached say nothing.
 #[derive(Default)]
 struct Track {
-    /// The last value that is known or certainly not there, and the ID of its sample.
+    /// The last value that is known, not set or certainly not there, and the ID of its sample.
     certain: Option<(String, PartValue)>,
     /// Whether the value was unknown after that.
     unknown: bool,
@@ -200,10 +208,12 @@ impl History {
 fn known_conditions(sample: &Sample) -> Result<Option<Known>, NativeV2CliError> {
     let values = parts::conditions(sample)?;
     let known = values.zip(sample.fingerprint.clone());
+    let conditions = sample.conditions.as_ref();
     Ok(known.map(|(values, fingerprint)| Known {
         id: sample.id.clone(),
         fingerprint,
         values,
+        efforts: conditions.map(Conditions::effort_parts).unwrap_or_default(),
     }))
 }
 
@@ -217,6 +227,7 @@ impl Past {
         }
         Self {
             id: first.id,
+            efforts: first.efforts,
             tracks,
         }
     }
@@ -229,7 +240,9 @@ impl Past {
             since: self.id.clone(),
             differences: Vec::new(),
             unconfirmed: Vec::new(),
+            efforts: self.efforts.union(&later.efforts).cloned().collect(),
         };
+        let mut defaults = Vec::new();
         for part in later.values.keys() {
             if !self.tracks.contains_key(part) {
                 let mut track = Track::default();
@@ -240,9 +253,12 @@ impl Past {
         for (part, track) in &mut self.tracks {
             let value = PartValue::of(Some(&later.values), part);
             if let Some((since, earlier)) = track.reference(&value) {
-                let list = match agreement(&[earlier.clone(), value.clone()]) {
+                let list = match value_agreement(&[earlier.clone(), value.clone()]) {
                     Agreement::Equal => None,
                     Agreement::Differs => Some(&mut change.differences),
+                    Agreement::Unconfirmed if earlier == PartValue::HarnessDefault => {
+                        Some(&mut defaults)
+                    }
                     Agreement::Unconfirmed => Some(&mut change.unconfirmed),
                 };
                 if let Some(list) = list {
@@ -257,8 +273,43 @@ impl Past {
             track.record(&later.id, value);
         }
         self.id = later.id;
+        self.efforts = later.efforts;
+        change.add_defaults(defaults);
         let explained = !change.differences.is_empty() || !change.unconfirmed.is_empty();
         explained.then_some(change)
+    }
+}
+
+impl ConditionsChange {
+    /// Adds the efforts that were and are left to the harness. Such a default can only have changed
+    /// where something listed here decides it. Without that, a harness that never names its model would
+    /// mark every sample.
+    fn add_defaults(&mut self, defaults: Vec<ChangedPart>) {
+        let listed = |part: &String| {
+            let mut changed = self.differences.iter().chain(&self.unconfirmed);
+            changed.any(|changed| changed.part == *part)
+        };
+        let mut possible = defaults;
+        possible.retain(|effort| {
+            Conditions::parts_behind_default_effort(&effort.part)
+                .iter()
+                .any(listed)
+        });
+        self.unconfirmed.extend(possible);
+        self.unconfirmed
+            .sort_by(|one, other| one.part.cmp(&other.part));
+    }
+}
+
+impl ListedPart for ChangedPart {
+    fn part(&self) -> &str {
+        &self.part
+    }
+
+    fn same_effort(&self, other: &Self) -> bool {
+        let values = |changed: &Self| (changed.earlier.clone(), changed.later.clone());
+        let missing = [&self.earlier, &self.later].contains(&&PartValue::Absent);
+        !missing && values(self) == values(other) && self.since == other.since
     }
 }
 
@@ -285,7 +336,10 @@ impl Track {
                 self.certain
                     .take_if(|(_, certain)| *certain == PartValue::Absent);
             }
-            PartValue::Known(_) | PartValue::Absent => {
+            PartValue::Known(_)
+            | PartValue::HarnessDefault
+            | PartValue::ReasoningNotEnabled
+            | PartValue::Absent => {
                 self.certain = Some((id.to_owned(), value));
                 self.unknown = false;
             }

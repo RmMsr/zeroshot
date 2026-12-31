@@ -661,6 +661,7 @@ async fn host_selected_harness_registry_controls_profiles_intents_and_run_admiss
             access: |_| panic!("pure admission must not resolve provider credentials"),
             normalize_local: |_, _| panic!("pure admission must not inspect local configuration"),
             validate_config: |_| Ok(()),
+            disables_reasoning_without_effort: |_| false,
         })
         .assert_value();
     let mut request = submission(

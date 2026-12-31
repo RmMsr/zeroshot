@@ -382,6 +382,12 @@ impl PiAdapter {
     }
 }
 
+/// Only the gateway lane registers a model entry of its own. [`PiAdapter::configure_provider`] states
+/// there that the model does not reason when the binding sets no effort.
+fn disables_reasoning_without_effort(provider: &str) -> bool {
+    matches!(provider.parse(), Ok(PiProvider::Gateway))
+}
+
 // Seed native OAuth with the caller's user token; Pi owns exchange and refresh. The private
 // agent directory prevents declared authority from replacing a user's stored native login.
 fn install_github_auth(

@@ -251,3 +251,58 @@ fn coverage_contract_pi_endpoint_launch_requires_an_agent_binding() {
     );
     assert!(outcome.is_err(), "a delivery binding is not an agent turn");
 }
+
+#[test]
+fn the_registry_states_on_which_pi_lanes_a_missing_effort_disables_reasoning() {
+    let registry = crate::harnesses::HarnessRegistry::core();
+    let lanes = registry.lanes();
+    let lanes: Vec<_> = lanes
+        .iter()
+        .filter(|lane| lane.harness_name() == "pi")
+        .collect();
+    assert!(!lanes.is_empty());
+    for lane in lanes {
+        let provider: PiProvider = lane.provider_name().parse().assert_value();
+        let connection: &[(&str, &str)] = match provider {
+            PiProvider::Github => &[("COPILOT_GITHUB_TOKEN", "declared")],
+            PiProvider::Anthropic => &[
+                ("ANTHROPIC_API_KEY", "declared"),
+                ("ANTHROPIC_BASE_URL", "https://proxy.example"),
+            ],
+            PiProvider::OpenAi => &[
+                ("OPENAI_API_KEY", "declared"),
+                ("OPENAI_BASE_URL", "https://proxy.example/v1"),
+            ],
+            PiProvider::OpenRouter => &[("OPENROUTER_API_KEY", "declared")],
+            PiProvider::Gateway => &[
+                ("GATEWAY_BASE_URL", "https://gateway.example/v1"),
+                ("GATEWAY_API_KEY", "declared"),
+                ("GATEWAY_API", "openai-completions"),
+            ],
+            PiProvider::Bedrock => &[
+                ("AWS_BEARER_TOKEN_BEDROCK", "declared"),
+                ("AWS_REGION", "us-east-1"),
+            ],
+            PiProvider::Google => &[("GEMINI_API_KEY", "declared")],
+        };
+        let fields: Vec<_> = connection.iter().map(|(name, _)| *name).collect();
+        let directory = TestDirectory::new("pi-missing-effort");
+        let files = files(&directory);
+        let adapter = local_adapter(provider, BTreeMap::new());
+        let command =
+            endpoint_command(&adapter, &files, &fields, connection).assert_value_with("launch");
+        assert_eq!(value(&command.argv, "--thinking"), None, "{lane:?}");
+
+        let document = std::fs::read(files.home().join(MODELS_FILE));
+        let disabled = document.is_ok_and(|document| {
+            let document: Value = serde_json::from_slice(&document).assert_value();
+            let mut providers = document["providers"].as_object().assert_value().values();
+            providers.any(|provider| provider["models"][0]["reasoning"] == false)
+        });
+        assert_eq!(
+            registry.disables_reasoning_without_effort(lane),
+            disabled,
+            "{lane:?}"
+        );
+    }
+}
