@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use super::super::test_support::{Answer, Closed, RUN};
 use super::*;
+use crate::native_v2_cli::execution::write_json;
 
 fn receipt() -> RunSubmitResult {
     serde_json::from_value(json!({"runId": RUN})).assert_value()
@@ -90,7 +91,52 @@ fn the_first_write_error_ends_writing_and_then_the_command() {
     assert!(error.to_string().contains("not graded"), "{error}");
     let error = progress.finish(Ok(())).assert_error().to_string();
     assert!(error.contains("nobody reads"), "{error}");
+    assert!(error.contains("the sample is stored in folder"), "{error}");
     assert_eq!(closed.attempts, 1);
+}
+
+/// Takes every line, and tells only when it is flushed that nobody reads them.
+#[derive(Default)]
+struct LateFailure {
+    flushes: usize,
+}
+
+impl Write for LateFailure {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flushes += 1;
+        Err(std::io::Error::other("nobody reads"))
+    }
+}
+
+#[test]
+fn an_error_that_shows_only_at_the_final_flush_ends_the_command() {
+    let mut output = LateFailure::default();
+    let mut progress = Progress::stream(&mut output);
+    progress.started(&Stage::Measured);
+    progress.sample(Path::new("folder"), &Value::Null);
+
+    let error = progress.finish(Ok(())).assert_error().to_string();
+
+    assert!(error.contains("nobody reads"), "{error}");
+    assert!(error.contains("the sample is stored in folder"), "{error}");
+    assert_eq!(output.flushes, 1);
+}
+
+#[test]
+fn a_failed_benchmark_flushes_its_lines_too() {
+    let mut output = LateFailure::default();
+    let mut progress = Progress::stream(&mut output);
+    progress.started(&Stage::Measured);
+
+    let problem = NativeV2CliError::Local("not graded".to_owned());
+    let error = progress.finish::<()>(Err(problem)).assert_error();
+
+    assert!(error.to_string().contains("not graded"), "{error}");
+    assert_eq!(output.flushes, 1);
 }
 
 #[test]

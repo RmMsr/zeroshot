@@ -1,6 +1,7 @@
 //! A temporary repository, a private state folder and a fake Codex for `zeroshot bench run`.
 use std::fs;
 use std::io::{Read as _, Write as _};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -13,6 +14,8 @@ use serde_json::{Value, json};
 mod local_graph;
 
 pub(super) const DEADLINE: Duration = Duration::from_secs(120);
+/// Well below the time limit of the agent, whose end would bring lines that were held back.
+const LINE_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Only the source repository knows this text, so finding it in a run proves a leak.
 pub(super) const LATER_WORK: &str = "only in later commits";
@@ -248,6 +251,12 @@ impl Fixture {
         entries(&self.path("state/benchmarks/fix"))
     }
 
+    /// The record of the only stored sample.
+    pub(super) fn only_sample(&self) -> Value {
+        let [folder] = self.stored().try_into().assert_value();
+        stored_sample(&folder)
+    }
+
     pub(super) fn result_branches(&self) -> Vec<String> {
         let pattern = "refs/heads/zeroshot-bench/";
         self.git(&["for-each-ref", "--format=%(refname:short)", pattern])
@@ -263,9 +272,14 @@ impl Fixture {
 
     /// The same for any command.
     pub(super) fn waiting(&self, arguments: &[&str], marker: &str) -> Started {
+        self.writing_to(Stdio::piped(), arguments, marker)
+    }
+
+    /// The same with a stdout of the test's own.
+    pub(super) fn writing_to(&self, stdout: Stdio, arguments: &[&str], marker: &str) -> Started {
         let child = self
             .command(arguments)
-            .stdout(Stdio::piped())
+            .stdout(stdout)
             .stderr(Stdio::piped())
             .spawn()
             .assert_value();
@@ -325,14 +339,19 @@ pub(super) struct Started {
 
 impl Started {
     pub(super) fn wait_for(&mut self, path: &Path) {
+        self.wait_until(&path.display().to_string(), || path.exists());
+    }
+
+    /// Waits for something that must appear while the command still works.
+    pub(super) fn wait_until(&mut self, what: &str, appeared: impl Fn() -> bool) {
         let deadline = Instant::now() + DEADLINE;
-        while !path.exists() {
+        while !appeared() {
             if self.child.try_wait().assert_value().is_some() || Instant::now() > deadline {
                 let _ = self.child.kill();
                 let mut errors = String::new();
                 let stderr = self.child.stderr.as_mut().assert_value();
                 stderr.read_to_string(&mut errors).assert_value();
-                panic!("{} never appeared: {errors}", path.display());
+                panic!("{what} never appeared: {errors}");
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -348,11 +367,17 @@ impl Started {
 
     /// The next line of stdout, which must come while the command still works.
     pub(super) fn line(&mut self) -> Value {
+        let deadline = Instant::now() + LINE_DEADLINE;
         let mut line = Vec::new();
         let stdout = self.child.stdout.as_mut().assert_value();
         // Byte by byte, because a buffer would keep what the next reader needs.
         let mut byte = [0];
         while byte != *b"\n" {
+            assert!(
+                readable(stdout, deadline),
+                "no complete line on stdout within {LINE_DEADLINE:?}, only {:?}",
+                String::from_utf8_lossy(&line)
+            );
             stdout.read_exact(&mut byte).assert_value();
             line.extend(byte);
         }
@@ -369,6 +394,21 @@ impl Started {
     }
 }
 
+/// Whether something, or the end, can be read before the deadline.
+fn readable(source: &impl AsRawFd, deadline: Instant) -> bool {
+    let left = deadline.saturating_duration_since(Instant::now());
+    let left = i32::try_from(left.as_millis()).assert_value();
+    let mut request = libc::pollfd {
+        fd: source.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: the pointer is valid for the one entry that the call is told about.
+    let ready = unsafe { libc::poll(&raw mut request, 1, left) };
+    assert!(ready >= 0, "{}", std::io::Error::last_os_error());
+    ready > 0
+}
+
 /// The lines that `bench run` wrote. Each is one JSON object.
 pub(super) fn lines(output: &Output) -> Vec<Value> {
     let text = std::str::from_utf8(&output.stdout).assert_value();
@@ -380,6 +420,11 @@ pub(super) fn lines(output: &Output) -> Vec<Value> {
             line
         })
         .collect()
+}
+
+fn stored_sample(folder: &Path) -> Value {
+    let record = fs::read(folder.join("sample.json")).assert_value();
+    serde_json::from_slice(&record).assert_value()
 }
 
 fn is_document(line: &Value) -> bool {
@@ -421,8 +466,7 @@ impl Stored {
         let printed = events.pop().assert_value_with(&errors);
         assert!(!events.iter().any(is_document), "{events:?}");
         let folder = PathBuf::from(printed["path"].as_str().assert_value());
-        let record = fs::read(folder.join("sample.json")).assert_value();
-        let sample: Value = serde_json::from_slice(&record).assert_value();
+        let sample = stored_sample(&folder);
         assert_eq!(printed, json!({"path": folder, "sample": sample}));
         Self {
             events,

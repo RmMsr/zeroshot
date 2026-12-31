@@ -145,6 +145,9 @@ struct Benchmark {
 
 /// Creates the large future in a frame of its own. In the dispatcher it would take native stack from
 /// every other command.
+///
+/// Writing to `output` must not wait for a reader, as with `QueuedOutput`: the same task follows and
+/// times the runs and stops them on Ctrl-C. Only flushing may wait, which happens once at the end.
 pub(in crate::native_v2_cli) fn run<'a, B, S, W>(
     arguments: BenchRunArgs,
     context: &'a CliExecutionContext<'_, B>,

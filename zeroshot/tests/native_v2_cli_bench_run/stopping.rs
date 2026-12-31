@@ -8,7 +8,7 @@ use super::breakdown::{assert_no_cost, assert_totals_are_sums, node};
 use super::fixture::{Fixture, Stored, only_events, signal};
 
 /// The agent waits for ever, together with a child process of its own.
-const HOLD: &str = "
+pub(super) const HOLD: &str = "
 echo partial > added.txt
 sleep 600 &
 echo $! > \"$RECORD/child-$TURN\"

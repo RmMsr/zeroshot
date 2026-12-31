@@ -13,8 +13,8 @@ use zeroshot_engine::native_v2_cli::oecp::NamedTargetCliBackend;
 use zeroshot_engine::native_v2_cli::{
     execute_native_v2_cli, parse_native_v2_args, try_execute_native_v2_preflight, serve_local_acp,
     try_execute_native_v2_static_with_terminal, AcpServeError, CtrlCDetachSignal,
-    NativeV2CliBackend, NativeV2CliCommand, NativeV2CliDiagnostic, NativeV2CliError,
-    ERROR_FORMAT_ENV, JSON_ERROR_FORMAT,
+    NativeV2CliBackend, NativeV2CliCommand, NativeV2CliDiagnostic, NativeV2CliError, BenchCommand,
+    QueuedOutput, ERROR_FORMAT_ENV, JSON_ERROR_FORMAT,
 };
 use zeroshot_engine::native_v2_portable_controller::{
     PortableControllerError, guard_controller_process, record_unloaded_startup_failure,
@@ -89,8 +89,13 @@ async fn run_private_controller(arguments: &[std::ffi::OsString]) -> Result<bool
 
 async fn run_public_command(command: NativeV2CliCommand) -> Result<(), ProcessError> {
     let stdout = std::io::stdout();
-    let mut output = stdout.lock();
-    execute_public_command(command, &mut output, stdout.is_terminal()).await
+    let is_terminal = stdout.is_terminal();
+    let mut output: Box<dyn Write> = match command {
+        // Its thread needs stdout for itself, so nobody else may hold the lock.
+        NativeV2CliCommand::Bench(BenchCommand::Run(_)) => Box::new(QueuedOutput::new(stdout)?),
+        _ => Box::new(stdout.lock()),
+    };
+    execute_public_command(command, &mut output, is_terminal).await
 }
 
 async fn execute_public_command(

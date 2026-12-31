@@ -1,12 +1,12 @@
 //! What `bench run` and `bench grade` tell while they work.
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use openengine_cluster_protocol::{RunId, RunSubmitResult};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::native_v2_cli::execution::{RunObserver, write_json};
+use crate::native_v2_cli::execution::RunObserver;
 use crate::native_v2_cli::{CliRunWatchEventNotification, NativeV2CliError};
 
 /// A part of the work that is told when it starts.
@@ -60,9 +60,12 @@ struct RunLine<'a, T> {
 enum Output<'a> {
     /// `bench run`: one JSON object per line.
     Stream {
+        /// Must not wait for its reader before it is flushed.
         writer: &'a mut (dyn Write + 'a),
         /// Nothing is written after it.
-        failure: Option<NativeV2CliError>,
+        failure: Option<std::io::Error>,
+        /// The folder of the stored sample, once its line was due.
+        stored: Option<PathBuf>,
     },
     /// `bench grade`: text on stderr, because stdout holds only its answer.
     Text,
@@ -80,6 +83,7 @@ impl<'a> Progress<'a> {
         Self::new(Output::Stream {
             writer,
             failure: None,
+            stored: None,
         })
     }
 
@@ -121,20 +125,37 @@ impl<'a> Progress<'a> {
 
     /// The last line of `bench run`.
     pub(super) fn sample(&mut self, folder: &Path, record: &Value) {
+        if let Output::Stream { stored, .. } = &mut self.output {
+            *stored = Some(folder.to_owned());
+        }
         self.write(&json!({ "path": folder, "sample": record }));
     }
 
-    /// Ends the command with the first write error, unless it has a problem of its own. The write
-    /// error is on stderr in any case.
+    /// Waits until everything is written. Ends the command with the first write error, unless it has a
+    /// problem of its own. The write error is on stderr in any case.
     pub(super) fn finish<T>(
         &mut self,
         result: Result<T, NativeV2CliError>,
     ) -> Result<T, NativeV2CliError> {
+        self.try_stream(|writer| writer.flush());
         let value = result?;
-        match &mut self.output {
-            Output::Stream { failure, .. } => failure.take().map_or(Ok(value), Err),
-            Output::Text => Ok(value),
-        }
+        let Output::Stream {
+            failure, stored, ..
+        } = &mut self.output
+        else {
+            return Ok(value);
+        };
+        let Some(error) = failure.take() else {
+            return Ok(value);
+        };
+        let error = match stored {
+            Some(folder) => std::io::Error::new(
+                error.kind(),
+                format!("{error}; the sample is stored in {}", folder.display()),
+            ),
+            None => error,
+        };
+        Err(error.into())
     }
 
     fn write_run_line(&mut self, line: &impl Serialize) {
@@ -142,14 +163,27 @@ impl<'a> Progress<'a> {
         self.write(&RunLine { line, stage });
     }
 
+    /// Hands on the whole line at once, without a flush that would wait for the reader.
     fn write(&mut self, line: &impl Serialize) {
-        let Output::Stream { writer, failure } = &mut self.output else {
+        self.try_stream(|writer| {
+            let mut bytes = serde_json::to_vec(line)?;
+            bytes.push(b'\n');
+            writer.write_all(&bytes)
+        });
+    }
+
+    /// Does nothing after the first error, which it tells and keeps.
+    fn try_stream(&mut self, step: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) {
+        let Output::Stream {
+            writer, failure, ..
+        } = &mut self.output
+        else {
             return;
         };
         if failure.is_some() {
             return;
         }
-        if let Err(error) = write_json(writer, line) {
+        if let Err(error) = step(writer) {
             eprintln!(
                 "zeroshot: could not write to stdout: {error}; nothing more is written there, but \
                  the benchmark is not affected"

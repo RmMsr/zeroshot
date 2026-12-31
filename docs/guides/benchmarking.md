@@ -177,7 +177,11 @@ zeroshot bench run status-json | tail -n 1
 A pipeline has the exit code of its last command. In Bash, set `set -o pipefail` first to see that the
 benchmark failed. Then check that the line has a `sample`, because without one it is only the last event.
 
-Keep reading stdout until it ends: while nobody reads it, the command waits as soon as the pipe is full.
+Ctrl-C in a terminal also ends `tail`, before the last line arrives. The sample of the stopped run is then
+only in the [state folder](#read-a-sample), and the exit code of `bench run` is not 0.
+
+A slow reader affects neither the benchmark nor its measurements nor Ctrl-C. The command ends only when its
+last lines have been read or the pipe is closed.
 
 ### Workflows that deliver
 

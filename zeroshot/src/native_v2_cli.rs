@@ -84,6 +84,10 @@ use support::{absolute_user_path, nonempty_environment};
 pub(crate) use support::default_local_state_root;
 pub use support::VERSION;
 
+#[path = "native_v2_cli/queued_output.rs"]
+mod queued_output;
+pub use queued_output::QueuedOutput;
+
 #[path = "native_v2_cli/update.rs"]
 mod update;
 

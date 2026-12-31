@@ -466,9 +466,7 @@ until [ -e released ] || [ $waited = 100 ]; do sleep 0.1; waited=$((waited + 1))
         assert!(!output.status.success(), "{output:?}");
         let events = only_events(&output);
         let last = events.last().assert_value();
-        let [folder] = fixture.stored().try_into().assert_value();
-        let sample = fs::read(folder.join("sample.json")).assert_value();
-        let sample: Value = serde_json::from_slice(&sample).assert_value();
+        let sample = fixture.only_sample();
         assert_eq!(sample["outcome"]["status"], "succeeded", "{sample}");
         let undelivered = json!({"remoteBranch": null, "pullRequest": null, "timeMs": 0});
         assert_eq!(sample["delivery"], undelivered);
