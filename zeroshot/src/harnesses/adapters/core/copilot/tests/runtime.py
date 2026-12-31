@@ -48,9 +48,9 @@ def send(message):
     sys.stdout.buffer.write(frame(message))
     sys.stdout.buffer.flush()
 
-def event(kind, data):
+def event(kind, data, **envelope):
     send({"method": "session.event", "params": {
-        "sessionId": session, "event": {"type": kind, "data": data}}})
+        "sessionId": session, "event": {"type": kind, **envelope, "data": data}}})
 
 def read():
     length = None
@@ -395,6 +395,10 @@ while (message := read()) is not None:
                 padding = "x" * (8192 - 3 - len(prefix) - 7)
             response[padding + "gho_fake-secret"] = True
         event("assistant.message", {"content": json.dumps(response)})
+        if mode == "subagent_message":
+            # A valid answer after the real one, which only the envelope tells apart.
+            event("assistant.message", {"content": json.dumps({"response": {"answer": 7}})},
+                  agentId="agent-1")
         result = {"messageId": "message"}
     elif method == "session.detach":
         invalid = {
