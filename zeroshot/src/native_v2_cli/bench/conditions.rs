@@ -181,8 +181,18 @@ impl Conditions {
 
     /// The parts of the same node that decide which effort its harness chooses by default.
     pub(super) fn parts_behind_default_effort(effort_part: &str) -> [String; 3] {
-        let node = effort_part.strip_suffix(EFFORT).unwrap_or(effort_part);
-        ["harness", "harnessVersion", "resolvedModels"].map(|field| format!("{node}{field}"))
+        ["harness", "harnessVersion", "resolvedModels"].map(|field| beside(effort_part, field))
+    }
+
+    /// The parts of the same node that request its model. They say something about the default effort
+    /// only while the models that answered are not known.
+    pub(super) fn parts_requesting_model(effort_part: &str) -> [String; 2] {
+        ["model", "provider"].map(|field| beside(effort_part, field))
+    }
+
+    /// The path of fields of [`NodeConditions::resolved_models`] of the same node.
+    pub(super) fn resolved_models_beside(effort_part: &str) -> String {
+        beside(effort_part, "resolvedModels")
     }
 
     /// Whether null in the part with this path of fields means that Zeroshot does not know the
@@ -214,6 +224,12 @@ const EFFORT: &str = "effort";
 
 fn effort_part(node: &NodeName) -> String {
     format!("nodes.{node}.{EFFORT}")
+}
+
+/// The path of another field of the node that has this effort.
+fn beside(effort_part: &str, field: &str) -> String {
+    let node = effort_part.strip_suffix(EFFORT).unwrap_or(effort_part);
+    format!("{node}{field}")
 }
 
 /// Reads the conditions of a stored sample. An earlier version recorded only the requested delivery,

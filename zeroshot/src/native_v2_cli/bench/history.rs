@@ -243,6 +243,7 @@ impl Past {
             efforts: self.efforts.union(&later.efforts).cloned().collect(),
         };
         let mut defaults = Vec::new();
+        let mut known = BTreeSet::new();
         for part in later.values.keys() {
             if !self.tracks.contains_key(part) {
                 let mut track = Track::default();
@@ -252,6 +253,9 @@ impl Past {
         }
         for (part, track) in &mut self.tracks {
             let value = PartValue::of(Some(&later.values), part);
+            if track.known_on_both_sides(&value) {
+                known.insert(part.clone());
+            }
             if let Some((since, earlier)) = track.reference(&value) {
                 let list = match value_agreement(&[earlier.clone(), value.clone()]) {
                     Agreement::Equal => None,
@@ -274,7 +278,7 @@ impl Past {
         }
         self.id = later.id;
         self.efforts = later.efforts;
-        change.add_defaults(defaults);
+        change.add_defaults(defaults, &known);
         let explained = !change.differences.is_empty() || !change.unconfirmed.is_empty();
         explained.then_some(change)
     }
@@ -283,17 +287,21 @@ impl Past {
 impl ConditionsChange {
     /// Adds the efforts that were and are left to the harness. Such a default can only have changed
     /// where something listed here decides it. Without that, a harness that never names its model would
-    /// mark every sample.
-    fn add_defaults(&mut self, defaults: Vec<ChangedPart>) {
+    /// mark every sample. The requested model and its provider decide nothing by themselves, but while
+    /// the resolved models are not in `known`, the parts with a known value on both sides, a change of
+    /// the request is the only hint that another model answered.
+    fn add_defaults(&mut self, defaults: Vec<ChangedPart>, known: &BTreeSet<String>) {
         let listed = |part: &String| {
             let mut changed = self.differences.iter().chain(&self.unconfirmed);
             changed.any(|changed| changed.part == *part)
         };
         let mut possible = defaults;
         possible.retain(|effort| {
-            Conditions::parts_behind_default_effort(&effort.part)
-                .iter()
-                .any(listed)
+            let effort = &effort.part;
+            let models_known = known.contains(&Conditions::resolved_models_beside(effort));
+            let behind = Conditions::parts_behind_default_effort(effort);
+            let requesting = Conditions::parts_requesting_model(effort);
+            behind.iter().any(listed) || (!models_known && requesting.iter().any(listed))
         });
         self.unconfirmed.extend(possible);
         self.unconfirmed
@@ -326,6 +334,15 @@ impl Track {
             Some((id, value)) => Some((Some(id.clone()), value.clone())),
             None => self.unknown.then_some((None, PartValue::Unknown)),
         }
+    }
+
+    /// Whether the last certain value and the later one are both known. Unknown and not reached are not.
+    fn known_on_both_sides(&self, later: &PartValue) -> bool {
+        let earlier = self.certain.as_ref().map(|(_, value)| value);
+        matches!(
+            (earlier, later),
+            (Some(PartValue::Known(_)), PartValue::Known(_))
+        )
     }
 
     fn record(&mut self, id: &str, value: PartValue) {

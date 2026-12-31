@@ -89,9 +89,77 @@ fn another_harness_or_model_makes_the_default_uncertain() {
         let effort = effort_changed(default(), default());
         assert!(unconfirmed.contains(&effort), "{field}: {change}");
     }
-    // Neither of these decides which default the harness has.
-    let history = history(workers(&[json!({}), json!({"model": "other"})]));
-    assert_eq!(changes(&history)[1]["unconfirmed"], json!([]));
+    // Another request does not matter while the resolved models are known and equal.
+    for field in ["model", "provider"] {
+        let history = history(workers(&[json!({}), json!({ field: "other" })]));
+        let change = &changes(&history)[1];
+        assert_eq!(change["differences"].as_array().map(Vec::len), Some(1));
+        assert_eq!(change["unconfirmed"], json!([]), "{field}");
+    }
+}
+
+#[test]
+fn another_request_makes_the_default_uncertain_while_the_models_are_unknown() {
+    for (field, before) in [("model", "gpt-5.6"), ("provider", "openai")] {
+        let unknown = || json!({"resolvedModels": null});
+        let other = || json!({"resolvedModels": null, field: "other"});
+        let history = history(workers(&[unknown(), other(), other()]));
+        let part = format!("nodes.worker.{field}");
+        assert_eq!(
+            changes(&history),
+            [
+                Json::Null,
+                json!({"since": id(1),
+                    "differences": [changed(&part, known(before), known("other"))],
+                    "unconfirmed": [effort_changed(default(), default())]}),
+                Json::Null,
+            ]
+        );
+    }
+}
+
+#[test]
+fn another_request_makes_the_default_uncertain_when_a_node_was_not_reached() {
+    let reached = || (json!(["opus-a"]), 1);
+    let unreached = || (Json::Null, 0);
+    for (earlier, later) in [(reached(), unreached()), (unreached(), reached())] {
+        let requesting = |number, model: &str, (models, executions): (Json, u64)| {
+            let worker = node(json!({"model": model, "resolvedModels": models}));
+            sample(
+                number,
+                json!({"/conditions/nodes": {"worker": worker}, "/nodes": executed(executions)}),
+            )
+        };
+        let history = history(vec![
+            requesting(1, "opus", earlier),
+            requesting(2, "other", later),
+        ]);
+        assert_eq!(
+            changes(&history)[1],
+            json!({"since": id(1),
+                "differences": [changed("nodes.worker.model", known("opus"), known("other"))],
+                "unconfirmed": [effort_changed(default(), default())]})
+        );
+    }
+}
+
+#[test]
+fn a_changed_node_leaves_the_default_of_another_one_unlisted() {
+    for (field, before) in [("harnessVersion", "0.155.0"), ("model", "gpt-5.6")] {
+        let unknown = || node(json!({"resolvedModels": null}));
+        let other = node(json!({"resolvedModels": null, field: "other"}));
+        let history = history(with_nodes([
+            json!({"code": unknown(), "worker": unknown()}),
+            json!({"code": unknown(), "worker": other}),
+        ]));
+        let part = format!("nodes.worker.{field}");
+        assert_eq!(
+            changes(&history)[1],
+            json!({"since": id(1),
+                "differences": [changed(&part, known(before), known("other"))],
+                "unconfirmed": [effort_changed(default(), default())]})
+        );
+    }
 }
 
 #[test]
