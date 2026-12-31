@@ -1,15 +1,15 @@
 ---
-started_at:        # ISO UTC timestamp of started work
-updated_at:        # ISO UTC timestamp of last action
-issue_url:         # Optional link to a source issue
-requested_reviews: # full, code-quality, end-to-end or none; empty takes the configured default
-merge_url:         # Optional link to the delivery's merge request / pull request
-runner_type:       # Runner type (e.g. zeroshot)
-runner_instance:   # Optional runner-internal identifier (never a plain host name)
-runner_reference:  # Unique identifier inside the runner
-runner_attempts:   # How often the change was handed to a runner
-runner_seconds:    # Sum of duration the runners worked from start to finish
-runner_stats:      # Runner and version, token usage in total and per attempt
+started_at: 2026-12-30T21:21:26Z
+updated_at: 2026-12-31T02:49:42Z
+issue_url:
+requested_reviews:
+merge_url:
+runner_type: zeroshot
+runner_instance:
+runner_reference: zeroshot:01a2c9df-f85c-79d0-a762-87ea308e1c48
+runner_attempts: 5
+runner_seconds: 19656
+runner_stats:
 ---
 Benchmark samples record the model that really ran (1/2)
 
@@ -22,3 +22,13 @@ A runtime plan can name a model alias such as `default`. The sample records only
 - Samples and gradings stored before this change stay readable and keep their stored fingerprint. Their resolved model is unknown.
 - The benchmarking guide describes the resolved model and names the harnesses that report it.
 - Tests cover an alias that resolves to different models in two samples, a node that ran on two models, a harness that reports no model and a sample stored without the field.
+
+<!-- intent-factory:runner-feedback -->
+## Runner feedback
+
+Unexpected errors and edge cases:
+
+- Review found cases where a resolved model looked certain although it was not: malformed, oversized or unclosed Hermes bridges, and Copilot `session.send` calls that were cancelled or got no reply. Both now make the models unknown.
+- Bench history mishandled mixes of absent, unknown and not reached samples, and equal fingerprints hid a possible model change. Both are fixed and tested.
+- Six engine tests in `native_v2_cli::local::inspection` (`steer_and_suspend_leave_a_lost_run_as_recorded` and five `steer_tests` cases) failed during acceptance. They are known to fail inside a Zeroshot node and this change does not touch steering; they still need a rerun outside a run.
+- Not checked on the final commit: macOS and Windows builds, and any real harness with a live model.
