@@ -140,15 +140,15 @@ and a [review as grader](#grade-the-result), the stream looks like this, shorten
 ```{ .text .docs-wide }
 {"event":"stage_started","stage":"warmup"}
 {"runId":"0199f3…01","stage":"warmup"}
-{"subscriptionId":"…","runId":"0199f3…01","cursor":"…","status":{"phase":"running",…},…,"stage":"warmup"}
+{"recordedAt":…,"subscriptionId":"…","runId":"0199f3…01",…,"cursor":"…","status":{"phase":"running",…},"stage":"warmup"}
 {"event":"stage_started","stage":"measured"}
 {"runId":"0199f3…02"}
-{"subscriptionId":"…","runId":"0199f3…02","cursor":"…","status":{"phase":"running",…},…}
-{"subscriptionId":"…","runId":"0199f3…02","cursor":"…","status":{"phase":"finished",…},…}
+{"recordedAt":…,"subscriptionId":"…","runId":"0199f3…02",…,"cursor":"…","status":{"phase":"running",…}}
+{"recordedAt":…,"subscriptionId":"…","runId":"0199f3…02",…,"cursor":"…","status":{"phase":"finished",…}}
 {"event":"stage_started","stage":"delivery","sampleId":"0199f4…03","branch":"zeroshot-bench/…","remote":"https://…"}
 {"event":"stage_started","stage":"grading","sampleId":"0199f4…03"}
 {"runId":"0199f4…04","stage":"grading"}
-{"subscriptionId":"…","runId":"0199f4…04","cursor":"…","status":{"phase":"finished",…},…,"stage":"grading"}
+{"recordedAt":…,"subscriptionId":"…","runId":"0199f4…04",…,"cursor":"…","status":{"phase":"finished",…},"stage":"grading"}
 {"path":"…/benchmarks/status-json/0199f4…03","sample":{…}}
 ```
 

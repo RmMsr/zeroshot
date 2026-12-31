@@ -184,11 +184,9 @@ async fn measure<B: NativeV2CliBackend>(
     let tags = arguments.unique_tags()?;
     let benchmark = session.interrupt.or(prepare(&arguments, context)).await?;
     if arguments.warmup {
-        session.progress.started(&Stage::Warmup);
         benchmark.warm_up(session).await?;
     }
-    session.progress.started(&Stage::Measured);
-    let run = benchmark.perform(session).await?;
+    let run = benchmark.perform(&Stage::Measured, session).await?;
     let conditions = session
         .conditions(&benchmark.planned, &run.run_id, run.end.breakdown.as_ref())
         .await;
@@ -340,9 +338,11 @@ impl From<NativeV2CliError> for Ungraded {
 
 impl Benchmark {
     /// Runs the scenario once in a checkout of its own. An error means that certainly no run was
-    /// admitted, and then the checkout is gone.
+    /// admitted, and then the checkout is gone. The stage starts when the checkout is ready, so a
+    /// repository that cannot give one is refused without any event.
     async fn perform<B: NativeV2CliBackend>(
         &self,
+        stage: &Stage<'_>,
         session: &mut Session<'_, B>,
     ) -> Result<EndedRun, NativeV2CliError> {
         let checkout = Checkout::reserve(&self.place.checkouts)?;
@@ -351,6 +351,7 @@ impl Benchmark {
             remove(&checkout);
             return Err(error);
         }
+        session.progress.started(stage);
         session.perform(&self.request, checkout).await
     }
 
@@ -360,7 +361,7 @@ impl Benchmark {
         &self,
         session: &mut Session<'_, B>,
     ) -> Result<(), NativeV2CliError> {
-        let run = self.perform(session).await;
+        let run = self.perform(&Stage::Warmup, session).await;
         match &run {
             Ok(run) => {
                 if let Outcome::Failed { reason } = &run.end.outcome {

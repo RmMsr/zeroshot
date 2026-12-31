@@ -113,7 +113,7 @@ impl Prepared {
     async fn perform(&self, backend: &ScriptedBackend) -> Result<EndedRun, NativeV2CliError> {
         let mut signal = NeverDetach;
         let mut session = session(backend, &mut signal);
-        self.benchmark.perform(&mut session).await
+        self.benchmark.perform(&Stage::Measured, &mut session).await
     }
 
     /// Of a run whose result is not measured here any further.
@@ -281,7 +281,10 @@ async fn the_wait_for_the_last_event_is_not_measured() {
     let interrupt = Interrupt::new(&mut signal, NO_SAMPLE);
     let mut session = Session::new(&backend, interrupt, Progress::stream(&mut printed));
 
-    let run = prepared.benchmark.perform(&mut session).await;
+    let run = prepared
+        .benchmark
+        .perform(&Stage::Measured, &mut session)
+        .await;
 
     let wall_time = run.assert_value().wall_time;
     assert!(
@@ -289,7 +292,8 @@ async fn the_wait_for_the_last_event_is_not_measured() {
         "{wall_time:?}"
     );
     drop(session);
-    let event: Value = serde_json::from_slice(&printed).assert_value();
+    let last = printed.split(|byte| *byte == b'\n').rev().nth(1);
+    let event: Value = serde_json::from_slice(last.assert_value()).assert_value();
     assert_eq!(event["status"]["phase"], "finished", "{event}");
 }
 
@@ -306,15 +310,20 @@ async fn a_closed_stdout_costs_the_exit_code_and_not_the_sample() {
     let interrupt = Interrupt::new(&mut signal, NO_SAMPLE);
     let mut session = Session::new(&backend, interrupt, Progress::stream(&mut closed));
 
-    let run = prepared.benchmark.perform(&mut session).await;
+    let run = prepared
+        .benchmark
+        .perform(&Stage::Measured, &mut session)
+        .await;
     let run = run.assert_value();
     assert_eq!(run.end.outcome, Outcome::Succeeded {});
+    // Git takes real time to collect the result.
+    tokio::time::resume();
     let measured = MeasuredRun {
         sample: prepared.sample(&run),
         run,
     };
     let concluded = prepared.benchmark.conclude(measured, &mut session).await;
-    concluded.assert_value();
+    concluded.assert_value_with("the sample is stored");
 
     let error = session.progress.finish(Ok(())).assert_error().to_string();
     assert!(error.contains("nobody reads"), "{error}");
