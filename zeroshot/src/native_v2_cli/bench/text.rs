@@ -1,4 +1,5 @@
 //! How values are written for people. JSON output never goes through here.
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use openengine_cluster_protocol::UnixTimestampMillis;
@@ -16,6 +17,8 @@ pub(super) const UNKNOWN: &str = "unknown";
 /// Explains the mark of incomplete values.
 pub(super) const INCOMPLETE: &str = "* incomplete: a part of the work reported no value, so this is \
                                      only the known part";
+/// Why nobody can tell whether listed parts are equal.
+pub(super) const UNCERTAIN: &str = "a value is unknown or left to the harness";
 const DIGEST_LENGTH: usize = 64;
 const SHORT_DIGEST_LENGTH: usize = 12;
 const MILLIS_PER_SECOND: u64 = 1_000;
@@ -98,6 +101,8 @@ pub(super) fn part_value(value: &PartValue) -> String {
     match value {
         PartValue::Unknown => UNKNOWN.to_owned(),
         PartValue::NotReached => "not reached".to_owned(),
+        PartValue::HarnessDefault => "harness default".to_owned(),
+        PartValue::ReasoningNotEnabled => "reasoning not enabled".to_owned(),
         PartValue::Absent => "not present".to_owned(),
         PartValue::Known(Value::String(text)) if is_digest(text) => short_digest(text),
         PartValue::Known(Value::String(text)) if !text.is_empty() => escape(text),
@@ -111,6 +116,34 @@ pub(super) fn part_value(value: &PartValue) -> String {
         }
         PartValue::Known(value) => escape(&value.to_string()),
     }
+}
+
+/// An entry of a list of parts.
+pub(super) trait ListedPart {
+    fn part(&self) -> &str;
+    /// Whether one row can stand for both nodes, whose efforts these are.
+    fn same_effort(&self, other: &Self) -> bool;
+}
+
+/// The name and the entry of each row. A single row stands for the efforts of all agent nodes when all
+/// of them are listed alike. `efforts` names those parts.
+pub(super) fn part_rows<'a, T: ListedPart>(
+    listed: &'a [T],
+    efforts: &BTreeSet<String>,
+) -> Vec<(String, &'a T)> {
+    let is_effort = |entry: &&T| efforts.contains(entry.part());
+    let first = listed.iter().find(is_effort);
+    let alike = first.map_or(0, |first| {
+        let alike = listed.iter().filter(is_effort);
+        alike.filter(|entry| first.same_effort(entry)).count()
+    });
+    let first = first.filter(|_| alike > 1 && alike == efforts.len());
+    let rows = listed.iter().filter_map(|entry| match first {
+        Some(first) if efforts.contains(entry.part()) => (first.part() == entry.part())
+            .then(|| (format!("effort (all {alike} agent nodes)"), entry)),
+        _ => Some((escape(entry.part()), entry)),
+    });
+    rows.collect()
 }
 
 fn is_digest(text: &str) -> bool {

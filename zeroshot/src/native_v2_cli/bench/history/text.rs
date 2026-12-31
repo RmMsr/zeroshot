@@ -6,8 +6,8 @@ use crate::native_v2_cli::bench::grading::GraderKind;
 use crate::native_v2_cli::bench::measurements::MEASUREMENTS;
 use crate::native_v2_cli::bench::sample::Role;
 use crate::native_v2_cli::bench::text::{
-    INCOMPLETE, UNKNOWN, amount, count, escape, grading_result, outcome, padded, part_value,
-    quoted, short_digest, table, time,
+    INCOMPLETE, UNCERTAIN, UNKNOWN, amount, count, escape, grading_result, outcome, padded,
+    part_rows, part_value, quoted, short_digest, table, time,
 };
 
 /// Measurements of these groups have a line of their own, headed by the name of the group.
@@ -60,37 +60,38 @@ fn conditions_change(change: &ConditionsChange) -> String {
         since,
         differences,
         unconfirmed,
+        efforts,
     } = change;
     let since = escape(since);
     if differences.is_empty() {
         return format!(
-            "~ The starting conditions may have changed since {since}: a value is unknown\n{}",
-            changed_parts(unconfirmed)
+            "~ The starting conditions may have changed since {since}: {UNCERTAIN}\n{}",
+            changed_parts(&part_rows(unconfirmed, efforts))
         );
     }
     let mut text = format!(
         "~ The starting conditions changed since {since}\n{}",
-        changed_parts(differences)
+        changed_parts(&part_rows(differences, efforts))
     );
     if !unconfirmed.is_empty() {
         text.push_str(&format!(
-            "  these may be equal or not, because a value is unknown\n{}",
-            changed_parts(unconfirmed)
+            "  these may be equal or not, because {UNCERTAIN}\n{}",
+            changed_parts(&part_rows(unconfirmed, efforts))
         ));
     }
     text
 }
 
-fn changed_parts(parts: &[ChangedPart]) -> String {
+fn changed_parts(parts: &[(String, &ChangedPart)]) -> String {
     let rows: Vec<_> = parts
         .iter()
-        .map(|changed| {
+        .map(|(name, changed)| {
             let values = [&changed.earlier, &changed.later].map(part_value);
             let mut values = values.join(" -> ");
             if let Some(since) = &changed.since {
                 values.push_str(&format!(" (since {})", escape(since)));
             }
-            vec![escape(&changed.part), values]
+            vec![name.clone(), values]
         })
         .collect();
     table(4, &rows)

@@ -20,7 +20,7 @@ pub(super) async fn receive(
     let data = &event["data"];
     match kind {
         "assistant.usage" => usage(rpc, event).await,
-        "assistant.message" => assistant_message(rpc, data).await,
+        "assistant.message" => assistant_message(rpc, event).await,
         "user.message" => {
             if let Some(content) = data["content"].as_str() {
                 rpc.user_message_shown(content).await;
@@ -119,14 +119,11 @@ fn known_event(kind: &str) -> bool {
     )
 }
 
-async fn assistant_message(rpc: &mut CopilotRpc<'_>, data: &Value) -> Result<(), NodeRunnerError> {
-    if data
-        .get("parentToolCallId")
-        .is_some_and(|value| !value.is_null())
-    {
+async fn assistant_message(rpc: &mut CopilotRpc<'_>, event: &Value) -> Result<(), NodeRunnerError> {
+    if from_subagent(event) {
         return Ok(());
     }
-    let content = data["content"]
+    let content = event["data"]["content"]
         .as_str()
         .ok_or_else(|| failure("Copilot assistant content is invalid"))?;
     emit(rpc, LiveOutputStream::Output, content).await?;
@@ -177,6 +174,16 @@ async fn usage(rpc: &mut CopilotRpc<'_>, event: &Value) -> Result<(), NodeRunner
         .await
 }
 
+/// Whether a subagent sent the event, and not the main agent.
+/// https://github.com/github/copilot-sdk/blob/540dc4e1ccd4aa174e7602465099a2aa93fab176/nodejs/src/generated/session-events.ts
+/// (AssistantMessageEvent and AssistantMessageData, AssistantUsageEvent and AssistantUsageData)
+///
+/// `agentId` is absent for events from the main agent. `parentToolCallId` is its deprecated
+/// predecessor.
+fn from_subagent(event: &Value) -> bool {
+    !event["agentId"].is_null() || !event["data"]["parentToolCallId"].is_null()
+}
+
 /// Whether the main agent made the model call, and neither a subagent nor Copilot for itself.
 /// https://github.com/github/copilot-sdk/blob/540dc4e1ccd4aa174e7602465099a2aa93fab176/nodejs/src/generated/session-events.ts
 /// (AssistantUsageEvent and AssistantUsageData)
@@ -194,7 +201,7 @@ fn is_own_call(event: &Value) -> bool {
     let other_work = data["interactionType"]
         .as_str()
         .is_some_and(|kind| OTHER_WORK.iter().any(|work| kind.ends_with(work)));
-    event["agentId"].is_null() && data["parentToolCallId"].is_null() && main_agent && !other_work
+    !from_subagent(event) && main_agent && !other_work
 }
 
 /// The same reference: `responseModel` is what the provider returned, and `model` the identifier that

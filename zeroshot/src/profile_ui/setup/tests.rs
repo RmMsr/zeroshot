@@ -174,6 +174,7 @@ fn setup_materializes_access_through_the_selected_custom_registry() {
             },
             normalize_local: |_, _| Ok(()),
             validate_config: |_| Ok(()),
+            disables_reasoning_without_effort: |_| false,
         })
         .assert_value();
     let request = json!({"runtime": {

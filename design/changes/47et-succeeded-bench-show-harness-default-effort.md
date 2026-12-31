@@ -1,15 +1,24 @@
 ---
-started_at:        # ISO UTC timestamp of started work
-updated_at:        # ISO UTC timestamp of last action
-issue_url:         # Optional link to a source issue
-requested_reviews: # full, code-quality, end-to-end or none; empty takes the configured default
-merge_url:         # Optional link to the delivery's merge request / pull request
-runner_type:       # Runner type (e.g. zeroshot)
-runner_instance:   # Optional runner-internal identifier (never a plain host name)
-runner_reference:  # Unique identifier inside the runner
-runner_attempts:   # How often the change was handed to a runner
-runner_seconds:    # Sum of duration the runners worked from start to finish
-runner_stats:      # Runner and version, token usage in total and per attempt
+started_at: 2026-12-31T03:48:31Z
+updated_at: 2026-12-31T10:54:51Z
+issue_url:
+requested_reviews:
+merge_url: https://github.com/RmMsr/zeroshot/pull/11
+runner_type: zeroshot
+runner_instance:
+runner_reference: zeroshot:01a2cba2-9b18-7650-a526-b1d32ce16d5b
+runner_attempts: 6
+runner_seconds: 19853
+runner_stats:
+  runner: zeroshot 17.7.0
+  tokens: {input: 1717, output: 1056672, cache_read: 96424248, cache_creation: 14188991}
+  attempts:
+    - {seconds: 3782, tokens: {input: 247, output: 159354, cache_read: 16883355, cache_creation: 1907087}}
+    - {seconds: 4649, tokens: {input: 660, output: 370701, cache_read: 32794612, cache_creation: 4638298}}
+    - {seconds: 3500, after: "review findings: 0 high, 3 medium", tokens: {input: 258, output: 173457, cache_read: 16864168, cache_creation: 2495922}}
+    - {seconds: 1799, tokens: {input: 146, output: 86092, cache_read: 6014293, cache_creation: 1159259}}
+    - {seconds: 4388, after: "review findings: 0 high, 1 medium", tokens: {input: 211, output: 131930, cache_read: 12887828, cache_creation: 1948420}}
+    - {seconds: 1735, after: delivery_failed, tokens: {input: 195, output: 135138, cache_read: 10979992, cache_creation: 2040005}}
 ---
 Benchmark comparisons show an effort that is not set as harness default (2/2)
 
