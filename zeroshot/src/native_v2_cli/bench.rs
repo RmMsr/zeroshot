@@ -52,6 +52,8 @@ mod scenario;
 mod test_support;
 #[path = "bench/text.rs"]
 mod text;
+#[path = "bench/workflow.rs"]
+mod workflow;
 
 pub use compare::BenchCompareArgs;
 pub use grade::BenchGradeArgs;
@@ -102,6 +104,14 @@ pub enum BenchCommand {
     /// file of your repository. Your files, index, current branch and Git configuration stay
     /// unchanged. A graph that delivers to a repository, comment or issue, or a script with a
     /// declared external effect, is refused before anything starts.
+    ///
+    /// --profile, --runtime-config and --uniform-runtime-config select another workflow for this
+    /// command only. An option wins over the scenario's field that it replaces. --profile replaces
+    /// graph and runtime plan together, a runtime option only the plan, also that of --profile.
+    /// --profile alone is rejected if the scenario names a runtime plan without a graph, because it is
+    /// unclear which plan is meant; add --runtime-config with the plan to use. The two runtime options
+    /// exclude each other. Without --experiment, the sample of an overridden scenario is still stored
+    /// as a baseline, and a note says so. The grader keeps its own graph and runtime plan.
     ///
     /// The final files become one commit on the start commit, on the new local branch
     /// zeroshot-bench/SCENARIO/SAMPLE-ID. The sample and a patch of the same change are stored in

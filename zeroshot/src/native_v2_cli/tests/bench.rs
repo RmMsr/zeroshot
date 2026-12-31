@@ -92,6 +92,9 @@ fn bench_run_takes_a_scenario_and_optional_labels() {
             scenario: "fix".to_owned(),
             experiment: None,
             tags: Vec::new(),
+            profile: None,
+            runtime_config: None,
+            uniform_runtime_config: None,
             warmup: false,
             push: false,
             allow_pr: false,
@@ -118,6 +121,9 @@ fn bench_run_takes_a_scenario_and_optional_labels() {
                 ("model".to_owned(), "a=b".to_owned()),
                 ("empty".to_owned(), String::new()),
             ],
+            profile: None,
+            runtime_config: None,
+            uniform_runtime_config: None,
             warmup: true,
             push: false,
             allow_pr: false,
@@ -125,6 +131,51 @@ fn bench_run_takes_a_scenario_and_optional_labels() {
             source_base_url: None,
         }
     );
+}
+
+#[test]
+fn bench_run_takes_a_profile_and_one_runtime_option() {
+    let profile = ["--profile", "other"];
+    let exact = ["--runtime-config", "plan.json"];
+    let uniform = ["--uniform-runtime-config", "../uniform.json"];
+    for (options, expected) in [
+        (profile.to_vec(), (Some("other"), None, None)),
+        (exact.to_vec(), (None, Some("plan.json"), None)),
+        (uniform.to_vec(), (None, None, Some("../uniform.json"))),
+        (
+            [profile, exact].concat(),
+            (Some("other"), Some("plan.json"), None),
+        ),
+        (
+            [profile, uniform].concat(),
+            (Some("other"), None, Some("../uniform.json")),
+        ),
+    ] {
+        let run = bench_run(&[&["fix"], &options[..]].concat()).assert_value();
+        let (name, exact, uniform) = expected;
+        let selected = run.profile.map(|reference| reference.name.to_string());
+        assert_eq!(selected.as_deref(), name, "{options:?}");
+        assert_eq!(run.runtime_config, exact.map(PathBuf::from));
+        assert_eq!(run.uniform_runtime_config, uniform.map(PathBuf::from));
+    }
+
+    let local = bench_run(&["fix", "--profile", "local:other"]).assert_value();
+    let qualifier = local.profile.assert_value().qualifier;
+    assert_eq!(
+        qualifier,
+        Some(crate::native_v2_cli::ProfileQualifier::Local)
+    );
+
+    for options in [
+        [exact, uniform].concat(),
+        [uniform, exact].concat(),
+        [profile, exact, uniform].concat(),
+    ] {
+        let error = bench_run(&[&["fix"], &options[..]].concat()).assert_error();
+        for part in [exact[0], uniform[0], "cannot be used with"] {
+            assert!(error.contains(part), "{options:?}: {error}");
+        }
+    }
 }
 
 #[test]
@@ -189,6 +240,9 @@ fn bench_run_rejects_malformed_names_and_labels() {
         (&["fix", "--experiment", "two\nlines"], "--experiment"),
         (&["fix", "--tag", "key"], "--tag"),
         (&["fix", "--tag", "=value"], "--tag"),
+        (&["fix", "--profile="], "--profile"),
+        (&["fix", "--profile", "team:other"], "--profile"),
+        (&["fix", "--profile", "local:"], "--profile"),
     ] {
         let error = bench_run(arguments).assert_error();
         assert!(error.contains(option), "{arguments:?}: {error}");

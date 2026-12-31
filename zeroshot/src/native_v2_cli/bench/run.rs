@@ -1,7 +1,7 @@
 //! One measured run of a scenario, from early refusals to the stored sample.
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Instant;
 
@@ -21,13 +21,14 @@ use super::local_run::{EndedRun, Interrupt, Preflight, PreflightRequest, Session
 use super::place::Place;
 use super::sample::{self, Measured, Outcome, Role, Sample, SampleFolder, SampledScenario};
 use super::scenario::{self, Scenario};
+use super::workflow::{Overrides, RuntimeOverride};
 use crate::native_v2_cli::execution::{
     BenchmarkSubmission, BenchmarkWork, CliExecutionContext, prepare_benchmark,
 };
 use crate::native_v2_cli::support::invalid;
 use crate::native_v2_cli::{
     CliOutcome, DetachSignal, NativeV2CliBackend, NativeV2CliError, PreparedRunRequest,
-    RunSourceForge,
+    ProfileReference, RunSourceForge, parser,
 };
 
 /// Parent of all result branches: `zeroshot-bench/SCENARIO/SAMPLE-ID`.
@@ -46,6 +47,19 @@ pub struct BenchRunArgs {
     /// Label to store with the sample. Repeat for several; each key may occur once.
     #[arg(long = "tag", value_name = "KEY=VALUE", value_parser = parse_tag)]
     pub tags: Vec<(String, String)>,
+    /// Use this saved local profile, as NAME or local:NAME, instead of the scenario's graph or
+    /// profile. It runs with its saved runtime plan unless a runtime option is given.
+    #[arg(long, value_name = "NAME", value_parser = parse_profile)]
+    pub profile: Option<ProfileReference>,
+    /// Use the exact runtime plan of this JSON file instead of the one in the scenario or the
+    /// profile. The path is relative to the current folder and may lie outside the checkout.
+    #[arg(long, value_name = "FILE", conflicts_with = "uniform_runtime_config")]
+    pub runtime_config: Option<PathBuf>,
+    /// Use the one agent configuration of this JSON file for every agent node. Other nodes keep
+    /// their bindings, and agent nodes their session scope if the file states none. Settings of the
+    /// whole run, such as workspaceCheckpoints, come from the file or its defaults.
+    #[arg(long, value_name = "FILE")]
+    pub uniform_runtime_config: Option<PathBuf>,
     /// First run the scenario once without measuring it, for example to fill caches.
     #[arg(long)]
     pub warmup: bool,
@@ -79,6 +93,10 @@ pub struct BenchRunArgs {
     pub source_base_url: Option<SourceForgeBaseUrl>,
 }
 
+fn parse_profile(value: &str) -> Result<ProfileReference, String> {
+    parser::parse_profile_reference(value.to_owned()).map_err(|error| error.to_string())
+}
+
 fn parse_provider(value: &str) -> Result<SourceForgeProviderId, String> {
     SourceForgeProviderId::new(value).map_err(|error| error.to_string())
 }
@@ -107,6 +125,15 @@ impl BenchRunArgs {
             (_, true) => DeliveryLevel::PullRequest,
             (true, false) => DeliveryLevel::Pushed,
             (false, false) => DeliveryLevel::Local,
+        }
+    }
+
+    fn overrides(&self) -> Overrides {
+        let exact = self.runtime_config.clone().map(RuntimeOverride::Exact);
+        let uniform = self.uniform_runtime_config.clone();
+        Overrides {
+            profile: self.profile.clone(),
+            runtime: exact.or(uniform.map(RuntimeOverride::Uniform)),
         }
     }
 
@@ -172,6 +199,12 @@ where
     let tags = arguments.unique_tags()?;
     let mut session = Session::new(context.backend, Interrupt::new(signal, NO_SAMPLE));
     let benchmark = session.interrupt.or(prepare(&arguments, context)).await?;
+    if arguments.experiment.is_none() && arguments.overrides().are_given() {
+        eprintln!(
+            "zeroshot: note: the sample will be stored as a baseline although options override \
+             the scenario; --experiment NAME records it as an experiment"
+        );
+    }
     if arguments.warmup {
         eprintln!("zeroshot: warm-up run, not measured");
         benchmark.warm_up(&mut session).await?;
@@ -231,15 +264,14 @@ async fn prepare<B: NativeV2CliBackend>(
         .map_err(|error| scenario_error(name, error))?;
     refuse_blocking_branch(&place.root, name).await?;
     let digest = scenario.digest()?;
+    let workflow = arguments
+        .overrides()
+        .applied_to(scenario.workflow(&place.root)?)?;
     let submission = BenchmarkSubmission {
         title: RunTitle::new(format!("Benchmark {name}"))
             .map_err(|error| invalid(&error.to_string()))?,
         input: scenario.input.clone(),
-        work: BenchmarkWork::Scenario {
-            graph: scenario.graph(&place.root),
-            runtime_plan: scenario.runtime_plan(&place.root),
-            profile: scenario.profile()?,
-        },
+        work: BenchmarkWork::Scenario(workflow),
     };
     let preflight = Preflight::pass(PreflightRequest {
         run: prepare_benchmark(submission, context).await?,

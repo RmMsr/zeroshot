@@ -194,3 +194,43 @@ fn profile_expansion_checks_the_store_before_accepting_a_body() {
         Err(NativeV2CliError::Usage(message)) if message.contains("imports exceed the request size limit")
     ));
 }
+
+#[test]
+fn a_uniform_configuration_covers_the_agents_of_imported_profiles() {
+    use openengine_cluster_protocol::{NodeRuntimeBinding, UniformRuntimePlan};
+
+    let (_root, store) = temporary_store();
+    let agent = profile_request("leaf", "worker", false);
+    let mut leaf = nested_profile_request("leaf", 2);
+    let mut graph = serde_json::to_value(&leaf.graph).assert_value();
+    let children = graph["root"]["children"].as_array_mut().assert_value();
+    children.insert(0, serde_json::to_value(agent.graph.root).assert_value());
+    leaf.graph = serde_json::from_value(graph).assert_value();
+    let mut runtime = serde_json::to_value(&agent.runtime).assert_value();
+    runtime["harness"] = json!("claude");
+    runtime["provider"] = json!("anthropic");
+    runtime["nodes"]["worker"]["sessionScope"] = json!("node_instance");
+    leaf.runtime = serde_json::from_value(runtime).assert_value();
+    store.set(leaf).assert_value();
+    let parent = importing_profile("parent", "leaf", &["first", "second"]);
+    store.set(parent.clone()).assert_value();
+    let base = store
+        .expanded_for_run(Some(&parent.name))
+        .assert_value()
+        .assert_value()
+        .runtime;
+    let config = json!({"harness": "codex", "provider": "openai", "model": "uniform-model"});
+    let config: UniformRuntimePlan = serde_json::from_value(config).assert_value();
+
+    let plan = crate::native_v2_runtime_config::replace_agents(config, base.clone());
+
+    let expected = json!({
+        "kind": "agent", "model": "uniform-model", "sessionScope": "node_instance"});
+    let expected: NodeRuntimeBinding = serde_json::from_value(expected).assert_value();
+    for name in ["first.worker", "second.worker"] {
+        let name = NodeName::new(name).assert_value();
+        // The import brought a harness of its own.
+        assert_ne!(base.effective_lane(&base.nodes()[&name]), Some(base.lane()));
+        assert_eq!(plan.nodes()[&name], expected, "{name}");
+    }
+}
