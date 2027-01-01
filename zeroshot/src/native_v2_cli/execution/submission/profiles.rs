@@ -213,12 +213,22 @@ pub(in crate::native_v2_cli::execution) async fn materialize_profile(
     runtime_source: &RunRuntime,
     target: Option<&str>,
 ) -> Result<(GraphSpec, RuntimePlan), NativeV2CliError> {
-    let (mut graph, mut runtime) = load_profile(selection, runtime_source)?;
+    let (graph, runtime) = load_expanded_profile(selection, runtime_source, target)?;
+    validate_profile(&graph, &runtime).await?;
+    Ok((graph, runtime))
+}
+
+/// The definitions with their imports expanded, but not yet validated.
+pub(super) fn load_expanded_profile(
+    selection: &RunGraph,
+    runtime_source: &RunRuntime,
+    target: Option<&str>,
+) -> Result<(GraphSpec, RuntimePlan), NativeV2CliError> {
+    let (graph, runtime) = load_profile(selection, runtime_source)?;
     require_supported_placement(target, &graph)?;
     if LocalRunProfileStore::has_imports(&graph) {
-        (graph, runtime) = LocalRunProfileStore::production()?.expand(graph, runtime, None)?;
+        return LocalRunProfileStore::production()?.expand(graph, runtime, None);
     }
-    validate_profile(&graph, &runtime).await?;
     Ok((graph, runtime))
 }
 

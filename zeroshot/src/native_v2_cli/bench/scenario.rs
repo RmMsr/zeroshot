@@ -12,6 +12,7 @@ use super::super::{NativeV2CliError, ProfileReference, definition, execution, pa
 use super::digest::sorted_digest;
 use super::git;
 use super::grader::Grader;
+use crate::native_v2_cli::execution::WorkflowSource;
 
 const SCHEMA: &str = "zeroshot.benchmark-scenario/v1";
 const FILE_KIND: &str = "benchmark scenario";
@@ -92,21 +93,27 @@ impl Scenario {
         sorted_digest(&task)
     }
 
-    pub(super) fn profile(&self) -> Result<Option<ProfileReference>, NativeV2CliError> {
+    fn profile(&self) -> Result<Option<ProfileReference>, NativeV2CliError> {
         self.profile
             .clone()
             .map(parser::parse_profile_reference)
             .transpose()
     }
 
-    /// Path of the named graph file in the checkout at `root`, as [`load`] checked it.
-    pub(super) fn graph(&self, root: &Path) -> Option<PathBuf> {
-        self.graph.as_ref().map(|path| root.join(path))
-    }
-
-    /// Path of the named runtime plan in the checkout at `root`, as [`load`] checked it.
-    pub(super) fn runtime_plan(&self, root: &Path) -> Option<PathBuf> {
-        self.runtime_plan.as_ref().map(|path| root.join(path))
+    /// The workflow that the scenario selects, with the paths in the checkout at `root` as [`load`]
+    /// checked them.
+    pub(super) fn workflow(&self, root: &Path) -> Result<WorkflowSource, NativeV2CliError> {
+        let runtime_plan = self.runtime_plan.as_ref().map(|path| root.join(path));
+        Ok(match (&self.graph, runtime_plan) {
+            (Some(graph), Some(runtime_plan)) => WorkflowSource::Graph {
+                graph: root.join(graph),
+                runtime_plan,
+            },
+            (_, runtime_plan) => WorkflowSource::Profile {
+                reference: self.profile()?,
+                runtime_plan,
+            },
+        })
     }
 }
 

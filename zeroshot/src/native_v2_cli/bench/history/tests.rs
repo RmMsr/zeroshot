@@ -487,7 +487,7 @@ fn filtered(
         scenario: "fix".to_owned(),
         experiment: experiment.map(str::to_owned),
         tag: tag.map(|(key, value)| (key.to_owned(), value.to_owned())),
-        json: false,
+        as_text: false,
     };
     let stored = StoredSamples {
         samples,

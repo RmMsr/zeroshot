@@ -472,6 +472,8 @@ Options:
 
 Runs the task of .zeroshot/benchmarks/SCENARIO.json with your default profile, or with the profile, graph or runtime plan named in the scenario. The run works in a temporary checkout that holds the start commit and its history: no later commit, tag, remote or uncommitted file of your repository. Your files, index, current branch and Git configuration stay unchanged. A graph that delivers to a repository, comment or issue, or a script with a declared external effect, is refused before anything starts.
 
+--profile, --runtime-config and --uniform-runtime-config select another workflow for this command only. An option wins over the scenario&#39;s field that it replaces. --profile replaces graph and runtime plan together, a runtime option only the plan, also that of --profile. If the scenario names a runtime plan without a graph, --profile is rejected, because it is unclear which plan is meant. Only --runtime-config with the full plan to use resolves this; --uniform-runtime-config does not, because it changes only the agents of a plan. The two runtime options exclude each other. All three options need --experiment, because a sample without it counts as normal behavior of the project in later comparisons. The grader keeps its own graph and runtime plan.
+
 The final files become one commit on the start commit, on the new local branch zeroshot-bench/SCENARIO/SAMPLE-ID. The sample and a patch of the same change are stored in benchmarks/SCENARIO/SAMPLE-ID of the Zeroshot state folder. Prints one JSON document with this path and the sample: starting conditions, host, outcome, wall time, token usage, loop retries, delivery and gradings. Progress is written to stderr.
 
 If the scenario names a `grader`, it grades the result after the delivery in a clean checkout of its own: a command that passes or fails, or a review that counts findings. A command runs code that the agents wrote, on this machine and without a time limit. The grader is checked before anything starts, and its time and tokens are not part of the measurements. The result of a failed run is graded as well, that of a warm-up never.
@@ -488,10 +490,19 @@ Arguments:
 
 Options:
       --experiment &lt;NAME&gt;
-          Records the sample as part of this experiment. Without it the sample is a baseline
+          Records the sample as part of this experiment. Without it the sample is a baseline. Required with --profile, --runtime-config and --uniform-runtime-config
 
       --tag &lt;KEY=VALUE&gt;
           Label to store with the sample. Repeat for several; each key may occur once
+
+      --profile &lt;NAME&gt;
+          Use this saved local profile, as NAME or local:NAME, instead of the scenario&#39;s graph or profile. It runs with its saved runtime plan unless a runtime option is given. Needs --experiment
+
+      --runtime-config &lt;FILE&gt;
+          Use the exact runtime plan of this JSON file instead of the one in the scenario or the profile. The path is relative to the current folder and may lie outside the checkout. The plan names only the nodes of the graph as written: imported profiles keep their saved runtime, and --uniform-runtime-config reaches their agents. Needs --experiment
+
+      --uniform-runtime-config &lt;FILE&gt;
+          Use the one agent configuration of this JSON file for every agent node. Other nodes keep their bindings, and agent nodes their session scope if the file states none. Settings of the whole run, such as workspaceCheckpoints, come from the file or its defaults. The file does not say which plan it changes, so it does not make an ambiguous --profile clear. Needs --experiment
 
       --warmup
           First run the scenario once without measuring it, for example to fill caches
@@ -539,13 +550,13 @@ Options:
 <section id="zeroshot-bench-history"><h4><code>zeroshot bench history</code></h4>
 <pre><code>List the stored samples of a scenario over time, all or those of an experiment or tag.
 
-Shows the samples of the scenario in the Zeroshot state folder, oldest first: start time, ID, role, experiment, tags, outcome, measurements and gradings. An unknown value is shown as `unknown`, never as zero. Nothing is run, changed or created, and no remote is contacted.
+Shows the samples of the scenario in the Zeroshot state folder, oldest first: start time, ID, role, experiment, tags, outcome, measurements and gradings. An unknown measurement is `null`, or `unknown` with --as-text, and never zero. Nothing is run, changed or created, and no remote is contacted.
 
 Without a filter every sample is listed. --experiment lists only the samples of that experiment, --tag only those that carry that tag. Both must match exactly; together they list the samples that match both.
 
 Marks each point where the starting conditions changed, with the parts that changed, and each point where the scenario itself became another task. Each part is compared with its last known value, which can come from an older sample than the one before. A part whose value is unknown on one side is listed apart, because it may be equal, and so is an effort that is left to the harness when that harness, its version or the model may have changed; if there are only such parts, the conditions may have changed. A sample from an earlier version of Zeroshot can have unknown conditions, which is no change. With a filter, only the listed samples are compared with each other.
 
-Prints text, or with --json one JSON document with the exact values. The scenario file is needed only when there is no sample. A record that this version cannot read is skipped: it is named on stderr, or in `unreadable` of the JSON document, also with a filter.
+Prints one JSON document with the exact values, or with --as-text the human-readable history with rounded values. The scenario file is needed only when there is no sample. A record that this version cannot read is skipped, also with a filter: it is listed in `unreadable` of the document, or named on stderr with --as-text.
 
 The exit code is 0, also when there is no sample yet or none matches the filter.
 
@@ -560,10 +571,10 @@ Options:
           List only the samples of this experiment
 
       --tag &lt;KEY=VALUE&gt;
-          List only the samples that carry this tag with exactly this value
+          List only the samples that carry this tag with exactly this value. Can be given only once
 
-      --json
-          Print one JSON document with exact values instead of text
+      --as-text
+          Print the human-readable history with rounded values instead of JSON
 
   -h, --help
           Print help (see a summary with &#39;-h&#39;)</code></pre></section>
@@ -594,9 +605,6 @@ Options:
           How many days back the baseline reaches
 
           [default: 7]
-
-      --json
-          Print one JSON document with exact values. This is the default
 
       --as-text
           Print the human-readable comparison with rounded values instead of JSON

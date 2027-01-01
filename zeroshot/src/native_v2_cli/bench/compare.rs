@@ -47,9 +47,6 @@ pub struct BenchCompareArgs {
         value_parser = clap::value_parser!(u64).range(1..)
     )]
     pub window: u64,
-    /// Print one JSON document with exact values. This is the default.
-    #[arg(long, conflicts_with = "as_text")]
-    pub json: bool,
     /// Print the human-readable comparison with rounded values instead of JSON.
     #[arg(long)]
     pub as_text: bool,

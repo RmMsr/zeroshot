@@ -107,15 +107,18 @@ fn schema_help_explains_formats_and_admission_boundary() {
 }
 
 #[test]
-fn bench_compare_help_names_json_as_the_default_and_text_as_the_choice() {
-    assert_prose(
-        &successful_stdout(&["bench", "compare", "--help"]),
-        &[
-            "prints one json document with the exact values, or with --as-text the human-readable comparison",
-            "--json print one json document with exact values. this is the default",
-            "--as-text print the human-readable comparison with rounded values instead of json",
-        ],
-    );
+fn bench_history_and_compare_help_name_json_as_the_default_and_text_as_the_choice() {
+    for (command, readable) in [("history", "history"), ("compare", "comparison")] {
+        let help = successful_stdout(&["bench", command, "--help"]);
+        let default = format!(
+            "prints one json document with the exact values, or with --as-text the human-readable {readable}"
+        );
+        let choice = format!(
+            "--as-text print the human-readable {readable} with rounded values instead of json"
+        );
+        assert_prose(&help, &[&default, &choice]);
+        assert!(!help.contains("--json"), "{help}");
+    }
 }
 
 #[test]

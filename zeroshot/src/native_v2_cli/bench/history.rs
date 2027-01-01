@@ -30,12 +30,12 @@ pub struct BenchHistoryArgs {
     /// List only the samples of this experiment.
     #[arg(long, value_name = "NAME", value_parser = parse_experiment)]
     pub experiment: Option<String>,
-    /// List only the samples that carry this tag with exactly this value.
+    /// List only the samples that carry this tag with exactly this value. Can be given only once.
     #[arg(long, value_name = "KEY=VALUE", value_parser = parse_tag)]
     pub tag: Option<(String, String)>,
-    /// Print one JSON document with exact values instead of text.
+    /// Print the human-readable history with rounded values instead of JSON.
     #[arg(long)]
-    pub json: bool,
+    pub as_text: bool,
 }
 
 impl BenchHistoryArgs {
@@ -58,7 +58,7 @@ pub(super) fn execute(
     Box::pin(async move {
         let name = &arguments.scenario;
         let stored = StoredSamples::read(&default_local_state_root()?, name)?;
-        if !arguments.json {
+        if arguments.as_text {
             stored.report_unreadable();
         }
         // Its samples are enough to know that there is, or was, such a scenario.
@@ -66,7 +66,7 @@ pub(super) fn execute(
             Place::find().await?.existing_scenario_file(name)?;
         }
         let history = History::selected(arguments, stored)?;
-        Answer::new(arguments.json, &history, History::text)
+        Answer::new(!arguments.as_text, &history, History::text)
     })
 }
 
