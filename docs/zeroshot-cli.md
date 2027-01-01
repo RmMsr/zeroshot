@@ -426,6 +426,8 @@ Run a benchmark scenario locally, measure it and store the sample.
 
 Runs the task of .zeroshot/benchmarks/SCENARIO.json with your default profile, or with the profile, graph or runtime plan named in the scenario. The run works in a temporary checkout that holds the start commit and its history: no later commit, tag, remote or uncommitted file of your repository. Your files, index, current branch and Git configuration stay unchanged. A graph that delivers to a repository, comment or issue, or a script with a declared external effect, is refused before anything starts.
 
+--profile, --runtime-config and --uniform-runtime-config select another workflow for this command only. An option wins over the scenario's field that it replaces. --profile replaces graph and runtime plan together, a runtime option only the plan, also that of --profile. If the scenario names a runtime plan without a graph, --profile is rejected, because it is unclear which plan is meant. Only --runtime-config with the full plan to use resolves this; --uniform-runtime-config does not, because it changes only the agents of a plan. The two runtime options exclude each other. All three options need --experiment, because a sample without it counts as normal behavior of the project in later comparisons. The grader keeps its own graph and runtime plan.
+
 The final files become one commit on the start commit, on the new local branch zeroshot-bench/SCENARIO/SAMPLE-ID. The sample and a patch of the same change are stored in benchmarks/SCENARIO/SAMPLE-ID of the Zeroshot state folder. Prints one JSON document with this path and the sample: starting conditions, host, outcome, wall time, token usage, loop retries, delivery and gradings. Progress is written to stderr.
 
 If the scenario names a `grader`, it grades the result after the delivery in a clean checkout of its own: a command that passes or fails, or a review that counts findings. A command runs code that the agents wrote, on this machine and without a time limit. The grader is checked before anything starts, and its time and tokens are not part of the measurements. The result of a failed run is graded as well, that of a warm-up never.
@@ -442,10 +444,19 @@ Arguments:
 
 Options:
       --experiment <NAME>
-          Records the sample as part of this experiment. Without it the sample is a baseline
+          Records the sample as part of this experiment. Without it the sample is a baseline. Required with --profile, --runtime-config and --uniform-runtime-config
 
       --tag <KEY=VALUE>
           Label to store with the sample. Repeat for several; each key may occur once
+
+      --profile <NAME>
+          Use this saved local profile, as NAME or local:NAME, instead of the scenario's graph or profile. It runs with its saved runtime plan unless a runtime option is given. Needs --experiment
+
+      --runtime-config <FILE>
+          Use the exact runtime plan of this JSON file instead of the one in the scenario or the profile. The path is relative to the current folder and may lie outside the checkout. The plan names only the nodes of the graph as written: imported profiles keep their saved runtime, and --uniform-runtime-config reaches their agents. Needs --experiment
+
+      --uniform-runtime-config <FILE>
+          Use the one agent configuration of this JSON file for every agent node. Other nodes keep their bindings, and agent nodes their session scope if the file states none. Settings of the whole run, such as workspaceCheckpoints, come from the file or its defaults. The file does not say which plan it changes, so it does not make an ambiguous --profile clear. Needs --experiment
 
       --warmup
           First run the scenario once without measuring it, for example to fill caches
