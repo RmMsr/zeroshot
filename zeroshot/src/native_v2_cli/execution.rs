@@ -61,7 +61,8 @@ pub use submission::{
 pub(super) use benchmark::{ObservedEnd, RunEnd, RunObserver, wait_for_run_end};
 pub(super) use submission::read_json;
 pub(super) use submission::benchmark::{
-    BenchmarkSubmission, BenchmarkWork, another_run, prepare_benchmark,
+    BenchmarkSubmission, BenchmarkWork, BenchmarkWorkflow, WorkflowSource, another_run,
+    prepare_benchmark, require_local,
 };
 use submission::{
     GitHubTokenScope, RunSubmission, read_github_token, select_connection_requirements, submit_run,

@@ -1,14 +1,16 @@
 //! Benchmark runs: the preparation of a normal local run with input and graph from a scenario, or
 //! from the grader of its result.
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use openengine_cluster_protocol::{
-    GraphNode, NodeName, NodeRuntimeBinding, RunTitle, RuntimePlan, StepNode, VerifierNode,
-    WorkerRef,
+    GraphNode, NodeName, NodeRuntimeBinding, RunTitle, RuntimePlan, StepNode, UniformRuntimePlan,
+    VerifierNode, WorkerRef,
 };
 use serde_json::Value;
 
-use super::profiles::{from_profile, profile_not_found, resolve_run_profile, validate_profile};
+use super::profiles::{
+    from_profile, load_expanded_profile, profile_not_found, resolve_run_profile, validate_profile,
+};
 use super::{
     ResolvedRunProfile, SubmissionInput, fresh_submission_key,
     prepare_validated_submission_with_environment,
@@ -22,8 +24,9 @@ use crate::native_v2_cli::{
 use crate::native_v2_comment_delivery::contract::COMMENT_DELIVERY_WORKER_REF;
 use crate::native_v2_delivery::DeliveryMode;
 use crate::native_v2_issue_delivery::contract::ISSUE_DELIVERY_WORKER_REF;
+use crate::native_v2_runtime_config::replace_agents;
 
-/// What a scenario or a grader fixes about its runs. Paths are resolved against the user's checkout.
+/// What a scenario or a grader fixes about its runs. The paths can be opened as they are.
 pub(in crate::native_v2_cli) struct BenchmarkSubmission {
     pub(in crate::native_v2_cli) title: RunTitle,
     pub(in crate::native_v2_cli) input: Value,
@@ -32,11 +35,7 @@ pub(in crate::native_v2_cli) struct BenchmarkSubmission {
 
 pub(in crate::native_v2_cli) enum BenchmarkWork {
     /// The measured task.
-    Scenario {
-        graph: Option<PathBuf>,
-        runtime_plan: Option<PathBuf>,
-        profile: Option<ProfileReference>,
-    },
+    Scenario(BenchmarkWorkflow),
     /// The review of a result. Its definitions come from files or from an earlier grading.
     Grader {
         graph: RunGraph,
@@ -44,30 +43,51 @@ pub(in crate::native_v2_cli) enum BenchmarkWork {
     },
 }
 
+/// The workflow of the measured task.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::native_v2_cli) struct BenchmarkWorkflow {
+    pub(in crate::native_v2_cli) source: WorkflowSource,
+    /// Uniform runtime config for all agent nodes of the plan that `source` gives.
+    pub(in crate::native_v2_cli) uniform_runtime: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::native_v2_cli) enum WorkflowSource {
+    Graph {
+        graph: PathBuf,
+        runtime_plan: PathBuf,
+    },
+    Profile {
+        /// The default profile when absent.
+        reference: Option<ProfileReference>,
+        /// Replaces the plan saved with the profile.
+        runtime_plan: Option<PathBuf>,
+    },
+}
+
+impl WorkflowSource {
+    fn selection(&self) -> RunSelection {
+        match self {
+            Self::Graph {
+                graph,
+                runtime_plan,
+            } => RunSelection::Inline {
+                graph: RunGraph::File(graph.clone()),
+                runtime: RunRuntime::Exact(runtime_plan.clone()),
+            },
+            Self::Profile { reference, .. } => RunSelection::Profile(reference.clone()),
+        }
+    }
+}
+
 impl BenchmarkWork {
     fn selection(&self) -> RunSelection {
         match self {
-            Self::Scenario {
-                graph: Some(graph),
-                runtime_plan: Some(runtime),
-                ..
-            } => RunSelection::Inline {
-                graph: RunGraph::File(graph.clone()),
-                runtime: RunRuntime::Exact(runtime.clone()),
-            },
-            Self::Scenario { profile, .. } => RunSelection::Profile(profile.clone()),
+            Self::Scenario(workflow) => workflow.source.selection(),
             Self::Grader { graph, runtime } => RunSelection::Inline {
                 graph: graph.clone(),
                 runtime: runtime.clone(),
             },
-        }
-    }
-
-    /// The plan that replaces the one saved with a profile.
-    fn replacement(&self) -> Option<&PathBuf> {
-        match self {
-            Self::Scenario { runtime_plan, .. } => runtime_plan.as_ref(),
-            Self::Grader { .. } => None,
         }
     }
 }
@@ -98,16 +118,12 @@ pub(in crate::native_v2_cli) async fn prepare_benchmark<B: NativeV2CliBackend>(
         forward_github_token: false,
         workspace: None,
     };
-    let mut resolved = match (&run.selection, submission.work.replacement()) {
-        (RunSelection::Profile(reference), Some(plan)) => {
-            require_local(reference.as_ref())?;
-            replaced_runtime(reference.as_ref(), plan).await?
-        }
-        (RunSelection::Profile(reference), None) => {
-            require_local(reference.as_ref())?;
-            resolve_run_profile(&run, context.backend).await?
-        }
-        (RunSelection::Inline { .. }, _) => resolve_run_profile(&run, context.backend).await?,
+    if let RunSelection::Profile(reference) = &run.selection {
+        require_local(reference.as_ref())?;
+    }
+    let mut resolved = match &submission.work {
+        BenchmarkWork::Scenario(workflow) => resolve_workflow(workflow).await?,
+        BenchmarkWork::Grader { .. } => resolve_run_profile(&run, context.backend).await?,
     };
     refuse_delivery(&resolved, &submission.work)?;
     refuse_script_effect(&resolved, &submission.work)?;
@@ -132,29 +148,74 @@ pub(in crate::native_v2_cli) fn another_run(
     Ok(request)
 }
 
-fn require_local(reference: Option<&ProfileReference>) -> Result<(), NativeV2CliError> {
+pub(in crate::native_v2_cli) fn require_local(
+    reference: Option<&ProfileReference>,
+) -> Result<(), NativeV2CliError> {
     match reference {
         Some(ProfileReference {
             qualifier: Some(ProfileQualifier::User | ProfileQualifier::Org),
             name,
         }) => Err(NativeV2CliError::Usage(format!(
             "benchmark runs are local and cannot use the target profile {name}; name a local \
-             profile in the scenario's `profile`"
+             profile in the scenario's `profile`, or with --profile and --experiment"
         ))),
         _ => Ok(()),
     }
 }
 
-async fn replaced_runtime(
-    reference: Option<&ProfileReference>,
-    plan: &Path,
+/// The graph and the plan that the measured task runs with, whether or not options replace anything.
+/// An exact plan names the nodes of the authored graph, so it is exchanged before imports are
+/// expanded. A uniform configuration also covers the agents of imported profiles, so it is applied
+/// afterwards. Only the resulting plan is validated, as replaced settings do not matter.
+async fn resolve_workflow(
+    workflow: &BenchmarkWorkflow,
 ) -> Result<ResolvedRunProfile, NativeV2CliError> {
-    let runtime = definition::read::<RuntimePlan>("runtime config", plan)?;
-    let profile = LocalRunProfileStore::production()?
-        .expanded_with_runtime(reference.map(|reference| &reference.name), Some(runtime))?
-        .ok_or_else(|| profile_not_found(reference))?;
-    validate_profile(&profile.graph, &profile.runtime).await?;
-    Ok(from_profile(profile, None))
+    let uniform = workflow
+        .uniform_runtime
+        .as_deref()
+        .map(|path| definition::read::<UniformRuntimePlan>("uniform runtime config", path))
+        .transpose()?;
+    let mut resolved = expanded_source(&workflow.source)?;
+    if let Some(uniform) = uniform {
+        resolved.runtime = replace_agents(uniform, resolved.runtime);
+    }
+    validate_profile(&resolved.graph, &resolved.runtime).await?;
+    Ok(resolved)
+}
+
+fn expanded_source(source: &WorkflowSource) -> Result<ResolvedRunProfile, NativeV2CliError> {
+    match source {
+        WorkflowSource::Graph {
+            graph,
+            runtime_plan,
+        } => {
+            let (graph, runtime) = load_expanded_profile(
+                &RunGraph::File(graph.clone()),
+                &RunRuntime::Exact(runtime_plan.clone()),
+                None,
+            )?;
+            Ok(ResolvedRunProfile {
+                profile_name: None,
+                graph,
+                runtime,
+                remote_selector: None,
+            })
+        }
+        WorkflowSource::Profile {
+            reference,
+            runtime_plan,
+        } => {
+            let reference = reference.as_ref();
+            let runtime = runtime_plan
+                .as_deref()
+                .map(|path| definition::read::<RuntimePlan>("runtime config", path))
+                .transpose()?;
+            LocalRunProfileStore::production()?
+                .expanded_with_runtime(reference.map(|reference| &reference.name), runtime)?
+                .map(|profile| from_profile(profile, None))
+                .ok_or_else(|| profile_not_found(reference))
+        }
+    }
 }
 
 /// A repeated run must not publish anything, and removing the node would measure another graph.
@@ -166,9 +227,10 @@ fn refuse_delivery(
         return Ok(());
     };
     let (who, remedy) = match work {
-        BenchmarkWork::Scenario { .. } => (
+        BenchmarkWork::Scenario(_) => (
             "a benchmark run",
-            "select a profile or a graph without delivery with `profile` or `graph` in the scenario",
+            "select a profile or a graph without delivery with `profile` or `graph` in the \
+             scenario, or, for an experiment, such a profile with --profile and --experiment",
         ),
         BenchmarkWork::Grader { .. } => ("a grader", "give the grader a `graph` without delivery"),
     };
@@ -199,9 +261,10 @@ fn refuse_script_effect(
         return Ok(());
     };
     let (who, remedy) = match work {
-        BenchmarkWork::Scenario { .. } => (
+        BenchmarkWork::Scenario(_) => (
             "a repeated benchmark run",
-            "select a `graph`, `profile` or `runtimePlan` without it in the scenario",
+            "select a `graph`, `profile` or `runtimePlan` without it in the scenario, or, for an \
+             experiment, use --profile or --runtime-config, together with --experiment",
         ),
         BenchmarkWork::Grader { .. } => ("a grader", "give the grader a `runtimePlan` without it"),
     };
