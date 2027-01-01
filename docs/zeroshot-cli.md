@@ -512,11 +512,11 @@ Options:
 ```text
 List all stored samples of a scenario over time.
 
-Shows every sample of the scenario in the Zeroshot state folder, oldest first: start time, ID, role, experiment, tags, outcome, measurements and gradings. An unknown value is shown as `unknown`, never as zero. Nothing is run, changed or created, and no remote is contacted.
+Shows every sample of the scenario in the Zeroshot state folder, oldest first: start time, ID, role, experiment, tags, outcome, measurements and gradings. An unknown measurement is `null`, or `unknown` with --as-text, and never zero. Nothing is run, changed or created, and no remote is contacted.
 
 Marks each point where the starting conditions changed, with the parts that changed, and each point where the scenario itself became another task. Each part is compared with its last known value, which can come from an older sample than the one before. A part whose value is unknown on one side is listed apart, because it may be equal, and so is an effort that is left to the harness when that harness, its version or the model may have changed; if there are only such parts, the conditions may have changed. A sample from an earlier version of Zeroshot can have unknown conditions, which is no change.
 
-Prints text, or with --json one JSON document with the exact values. The scenario file is needed only when there is no sample. A record that this version cannot read is skipped: it is named on stderr, or in `unreadable` of the JSON document.
+Prints one JSON document with the exact values, or with --as-text the human-readable history with rounded values. The scenario file is needed only when there is no sample. A record that this version cannot read is skipped: it is listed in `unreadable` of the document, or named on stderr with --as-text.
 
 The exit code is 0, also when there is no sample yet.
 
@@ -527,8 +527,8 @@ Arguments:
           Name of the scenario, as `bench list` shows it
 
 Options:
-      --json
-          Print one JSON document with exact values instead of text
+      --as-text
+          Print the human-readable history with rounded values instead of JSON
 
   -h, --help
           Print help (see a summary with '-h')
@@ -563,9 +563,6 @@ Options:
           How many days back the baseline reaches
 
           [default: 7]
-
-      --json
-          Print one JSON document with exact values. This is the default
 
       --as-text
           Print the human-readable comparison with rounded values instead of JSON

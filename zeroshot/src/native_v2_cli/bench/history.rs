@@ -26,9 +26,9 @@ pub struct BenchHistoryArgs {
     /// Name of the scenario, as `bench list` shows it.
     #[arg(value_name = "SCENARIO", value_parser = scenario::parse_name)]
     pub scenario: String,
-    /// Print one JSON document with exact values instead of text.
+    /// Print the human-readable history with rounded values instead of JSON.
     #[arg(long)]
-    pub json: bool,
+    pub as_text: bool,
 }
 
 /// Creates the future in a frame of its own, which costs every other command no native stack.
@@ -38,7 +38,7 @@ pub(super) fn execute(
     Box::pin(async move {
         let name = &arguments.scenario;
         let stored = StoredSamples::read(&default_local_state_root()?, name)?;
-        if !arguments.json {
+        if arguments.as_text {
             stored.report_unreadable();
         }
         // Its samples are enough to know that there is, or was, such a scenario.
@@ -46,7 +46,7 @@ pub(super) fn execute(
             Place::find().await?.existing_scenario_file(name)?;
         }
         let history = History::new(name, stored)?;
-        Answer::new(arguments.json, &history, History::text)
+        Answer::new(!arguments.as_text, &history, History::text)
     })
 }
 
