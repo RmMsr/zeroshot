@@ -3,13 +3,17 @@ started_at: 2027-01-01T02:01:19Z
 updated_at: 2027-01-01T02:34:22Z
 issue_url:
 requested_reviews:
-merge_url:
+merge_url: https://github.com/RmMsr/zeroshot/pull/16
 runner_type: zeroshot
 runner_instance:
 runner_reference: zeroshot:01a2cefa-f4e5-78a3-9039-adb0216a85a2
 runner_attempts: 1
 runner_seconds: 1983
 runner_stats:
+  runner: zeroshot 17.7.0
+  tokens: {input: 177, output: 142244, cache_read: 10508317, cache_creation: 1993818}
+  attempts:
+    - {seconds: 1983, tokens: {input: 177, output: 142244, cache_read: 10508317, cache_creation: 1993818}}
 ---
 Benchmark history and comparison print JSON by default, without a `--json` option
 
