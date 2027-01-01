@@ -40,7 +40,7 @@ pub(super) fn delivering_graph(fixture: &Fixture) -> Value {
 }
 
 /// Saves the graph and a runtime plan for it as the local profile `name`.
-fn save_profile(fixture: &Fixture, name: &str, definition: (&Value, &Value)) {
+pub(super) fn save_profile(fixture: &Fixture, name: &str, definition: (&Value, &Value)) {
     fixture.write("saved-graph.json", definition.0);
     fixture.write("saved-runtime.json", definition.1);
     let output = fixture.zeroshot(&[
@@ -56,7 +56,7 @@ fn save_profile(fixture: &Fixture, name: &str, definition: (&Value, &Value)) {
     assert!(output.status.success(), "{errors}");
 }
 
-fn set_default_profile(fixture: &Fixture, name: &str) {
+pub(super) fn set_default_profile(fixture: &Fixture, name: &str) {
     let output = fixture.zeroshot(&["profile", "default", name]);
     assert!(output.status.success(), "{output:?}");
 }
@@ -140,7 +140,7 @@ fn a_graph_that_delivers_is_refused() {
 }
 
 /// The fixture's graph with a script as its worker, which needs an invoice ID.
-fn script_graph(fixture: &Fixture) -> Value {
+pub(super) fn script_graph(fixture: &Fixture) -> Value {
     let state = json!({"kind": "record", "fields": {
         "invoiceId": {"required": true, "type": {"kind": "string"}}}});
     let mut graph = fixture.read("graph.json");

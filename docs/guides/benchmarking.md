@@ -90,6 +90,9 @@ default runtime. Both paths are relative to the checkout root and must stay insi
 paths, `..` and symbolic links that lead outside the checkout are rejected. See the
 [RuntimePlan reference](../reference/runtime-plan.md) for the exact runtime format.
 
+To try something else for a single run, leave the file as it is and
+[override the selection](#try-another-profile-or-runtime) with options of `bench run`.
+
 ## List scenarios
 
 ```console
@@ -114,15 +117,18 @@ The command starts a local run of the scenario, waits for its end and stores one
 the sample and its folder as one JSON document when it is done. Progress goes to stderr, including
 the run ID, so you can follow the run with `zeroshot watch RUN_ID` in another terminal.
 
-| Option              | Effect                                                                                   |
-| ------------------- | ---------------------------------------------------------------------------------------- |
-| `--experiment NAME` | Records the sample as part of this experiment. Without it, the sample is a baseline      |
-| `--tag KEY=VALUE`   | Stores a label with the sample. Repeat it for several labels; each key may occur once    |
-| `--warmup`          | First runs the scenario once without measuring it, for example to fill dependency caches |
-| `--push`            | Pushes the result branch of the measured run to your Git remote                          |
-| `--allow-pr`        | Pushes the result branch and opens a draft pull request for it                           |
-| `--source-provider` | With `--allow-pr`: selects the [forge of the remote](#remote-and-login)                  |
-| `--source-base-url` | With `--source-provider`: the base URL of that forge                                     |
+| Option                          | Effect                                                                                                                    |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `--experiment NAME`             | Records the sample as part of this experiment. Without it, the sample is a baseline                                       |
+| `--tag KEY=VALUE`               | Stores a label with the sample. Repeat it for several labels; each key may occur once                                     |
+| `--profile NAME`                | Runs this [saved local profile](#try-another-profile-or-runtime) instead of the scenario's workflow. Needs `--experiment` |
+| `--runtime-config FILE`         | Runs with this [exact runtime plan](#try-another-profile-or-runtime). Needs `--experiment`                                |
+| `--uniform-runtime-config FILE` | Gives all agent nodes this [one configuration](#uniform-runtime-configuration). Needs `--experiment`                      |
+| `--warmup`                      | First runs the scenario once without measuring it, for example to fill dependency caches                                  |
+| `--push`                        | Pushes the result branch of the measured run to your Git remote                                                           |
+| `--allow-pr`                    | Pushes the result branch and opens a draft pull request for it                                                            |
+| `--source-provider`             | With `--allow-pr`: selects the [forge of the remote](#remote-and-login)                                                   |
+| `--source-base-url`             | With `--source-provider`: the base URL of that forge                                                                      |
 
 To measure a change to your workflow, run the scenario once without `--experiment` and once with it,
 then [compare the samples](#compare-samples). One sample on each side is already useful. Agents solve
@@ -132,19 +138,101 @@ repeat a run.
 The warm-up is a complete run with its own token costs. It leaves no sample, branch or patch. If it
 fails, the command reports that and still performs the measured run.
 
+### Try another profile or runtime
+
+An experiment often changes only the profile, or the harness, provider, model or effort of the agents.
+Name the change on the command line; the scenario file stays as it is:
+
+```console
+zeroshot bench run status-json --experiment two-reviewers --profile two-reviewers
+zeroshot bench run status-json --experiment cheaper-model --uniform-runtime-config cheaper.json
+zeroshot bench run status-json --experiment cheaper-writer --runtime-config cheaper-writer.json
+```
+
+The options take the same names and files as those of `zeroshot run`. `--profile` accepts only local
+profiles, as `NAME` or `local:NAME`. The paths are relative to the folder in which you start the
+command and may lie outside the checkout, unlike the paths in the scenario. Everything is checked
+before anything starts, and a warm-up uses the same workflow as the measured run.
+
+All three options need `--experiment NAME`. Without it, the command is refused before anything starts,
+because the sample would count as normal behavior of your project in later comparisons. If the change is
+your new normal workflow, change the scenario or your default profile instead.
+
+An option wins over the field of the scenario that it replaces. The table shows each option on its own:
+
+| Scenario fields                          | `--profile NAME`           | `--runtime-config FILE`                           | `--uniform-runtime-config FILE`                                        |
+| ---------------------------------------- | -------------------------- | ------------------------------------------------- | ---------------------------------------------------------------------- |
+| none                                     | `NAME` with its saved plan | The default profile with `FILE`                   | The default profile, `FILE` applied to its saved plan                  |
+| `profile`                                | `NAME` with its saved plan | The scenario's profile with `FILE`                | The scenario's profile, `FILE` applied to its saved plan               |
+| `runtimePlan`, with or without `profile` | Rejected as ambiguous      | The scenario's or the default profile with `FILE` | The scenario's or the default profile, `FILE` applied to `runtimePlan` |
+| `graph` and `runtimePlan`                | `NAME` with its saved plan | The scenario's graph with `FILE`                  | The scenario's graph, `FILE` applied to `runtimePlan`                  |
+
+These rules apply when you combine options:
+
+- `--profile NAME --runtime-config FILE` runs that profile with this plan, whatever the scenario names.
+- `--profile NAME --uniform-runtime-config FILE` applies the file to the plan saved with that profile. If
+  the scenario has a `runtimePlan` without a `graph`, this is rejected as ambiguous, like `--profile`
+  alone.
+- `--runtime-config` and `--uniform-runtime-config` exclude each other.
+
+The plan in `--runtime-config` names only the nodes of the graph as you wrote it. If that graph imports
+other profiles, their nodes keep the runtime saved with them. To change those agents as well, use
+`--uniform-runtime-config`.
+
+`--profile` is ambiguous when the scenario has a `runtimePlan` without a `graph`, also when it names the
+scenario's own profile: you could mean that plan or the one saved with the profile. Only
+`--runtime-config` with the full plan to use resolves this. To use the saved one, store the `runtime`
+that `zeroshot profile show NAME` prints in a file. `--uniform-runtime-config` does not resolve it,
+because it changes only the agents of a plan and does not say which plan. Put the agent settings into a
+copy of the plan that you mean, and pass that copy with `--runtime-config`.
+
+The sample records the graph and the runtime plan that were really used in its
+[starting conditions](#starting-conditions). The scenario's digest does not depend on them, so
+`bench compare` can compare the sample with the baseline and lists what differs. A
+[grader](#grade-the-result) keeps its own graph and runtime plan.
+
+#### Uniform runtime configuration
+
+`--uniform-runtime-config` changes the agents and keeps the rest of the workflow. The file has the
+fields of a runtime plan and of one [`agent` binding](../reference/runtime-plan.md#agent), without
+`nodes`:
+
+```json
+{
+  "harness": "codex",
+  "provider": "openai",
+  "model": "gpt-5.6",
+  "effort": "low"
+}
+```
+
+- Every agent node gets this harness, provider, model and effort, and also the `harnessConfig`,
+  `contextWindow`, `maxTokens` and `connections` of the file. Nothing of its earlier configuration
+  remains, except for the session scope. This includes the agent nodes of imported profiles.
+- `sessionScope` applies to all agent nodes if the file states it. Otherwise each node keeps the scope
+  that it has in the replaced plan.
+- Script, decision and request nodes keep their bindings. `zeroshot run` differs here: it builds the
+  plan from the graph alone.
+- The settings of the whole run come from the file: `size`, `maxConcurrency`, `workspaceCheckpoints`,
+  `activeMemory` and `globalAgents`. Those that it omits get their
+  [defaults](../reference/runtime-plan.md#document-fields), not the values of the replaced plan. State them when the
+  model should be the only difference.
+
 ### Workflows that deliver
 
 The workflow of a benchmark must not publish anything itself; only the
 [options of the command](#push-the-result-or-open-a-pull-request) do that. A graph with a node that
 delivers to a repository, comment or issue is refused before anything starts, also when it comes from
 your default profile and also with `--push` or `--allow-pr`. Select a workflow without delivery: name
-another `profile` in the scenario, or a `graph` with its `runtimePlan`. Save such a profile with
+another `profile`, or a `graph` with its `runtimePlan`, in the scenario. For an experiment, you can also
+name the profile with `--profile` and `--experiment`. Save such a profile with
 [`zeroshot profile set`](../zeroshot-cli.md#zeroshot-profile-set).
 
 A script that declares an external
 [`effect`](../reference/runtime-plan.md#durable-script-effects) is refused for the same reason. A
 benchmark would really perform the action, and later runs would find it in your effect journal and
-skip their own. Select a `graph`, `profile` or `runtimePlan` without the effect.
+skip their own. Select a `graph`, `profile` or `runtimePlan` without the effect in the scenario. For an
+experiment, you can also use `--profile` or `--runtime-config`, together with `--experiment`.
 
 ### What the run sees
 
@@ -596,8 +684,9 @@ default is never confirmed as equal.
 
 A uniform runtime configuration (`--uniform-runtime-config`) has one `effort` for all agent nodes. For
 another effort in each node, write an exact runtime plan with an `effort` in each
-[`agent` binding](../reference/runtime-plan.md#agent) and name it as `runtimePlan` in the
-[scenario](#choose-a-graph-profile-or-runtime-plan).
+[`agent` binding](../reference/runtime-plan.md#agent). Name it as `runtimePlan` in the
+[scenario](#choose-a-graph-profile-or-runtime-plan), or pass it with
+[`--runtime-config`](#try-another-profile-or-runtime).
 
 #### Equal conditions
 
@@ -834,43 +923,53 @@ Two commands read the stored samples. They start nothing, change nothing and con
 
 ```console
 zeroshot bench history status-json
+zeroshot bench history status-json --tag build=3f9c2ab
 zeroshot bench compare status-json --experiment "terse prompt"
 ```
 
-By default, `bench history` prints text and `bench compare` prints JSON.
+By default, both print one JSON document with exact values. With `--as-text`, they print a human-readable
+form with rounded values.
 
 | Command         | Shows                                                                         |
 | --------------- | ----------------------------------------------------------------------------- |
-| `bench history` | All samples of a scenario over time, and where conditions or the task changed |
+| `bench history` | The samples of a scenario over time, and where conditions or the task changed |
 | `bench compare` | An experiment, or the newest baseline sample, beside the recent baseline      |
 
-| Option              | Command         | Effect                                                                   |
-| ------------------- | --------------- | ------------------------------------------------------------------------ |
-| `--experiment NAME` | `bench compare` | Compares the samples of this experiment. Without it, shows drift         |
-| `--window DAYS`     | `bench compare` | How many days back the baseline reaches, 7 by default                    |
-| `--as-text`         | `bench compare` | Prints the human-readable comparison with rounded values instead of JSON |
-| `--json`            | `bench compare` | States the default explicitly. Cannot be combined with `--as-text`       |
-| `--json`            | `bench history` | Prints one JSON document with exact values instead of rounded text       |
+| Option              | Command         | Effect                                                             |
+| ------------------- | --------------- | ------------------------------------------------------------------ |
+| `--experiment NAME` | `bench compare` | Compares the samples of this experiment. Without it, shows drift   |
+| `--window DAYS`     | `bench compare` | How many days back the baseline reaches, 7 by default              |
+| `--experiment NAME` | `bench history` | Lists only the samples of this experiment                          |
+| `--tag KEY=VALUE`   | `bench history` | Lists only the samples that carry this tag. Takes one tag          |
+| `--as-text`         | Both            | Prints the human-readable form with rounded values instead of JSON |
 
 ### History
 
-`bench history` lists every sample, baseline and experiment, oldest first. It shows the start time in
-UTC, the ID, role, experiment, tags, outcome, measurements and gradings. Two kinds of change are marked
-with `~` above the first sample that has them:
+Without a filter, `bench history` lists every sample, baseline and experiment, oldest first. It shows
+the start time in UTC, the ID, role, experiment, tags, outcome, measurements and gradings. With
+`--as-text`, it prints them for reading:
+
+```console
+zeroshot bench history status-json --as-text
+```
+
+Two kinds of change are marked at the first sample that has them. In text output, the mark is a line with
+`~` above the sample. In JSON output, it is the `conditionsChange` or the `taskChange` of the sample:
 
 - **The starting conditions changed.** At least one part of the [starting conditions](#starting-conditions)
   differs from its last known value, or may differ. The parts that differ are listed with both values. A
   part whose value is unknown on one side is listed apart, because it may in fact be equal, and so is a
   [harness default](#effort-that-is-not-set) that may have become another one. If there are
-  only such parts, the mark says that the conditions _may have_ changed. The fingerprint alone does not
-  decide: it is the same for a node that was not reached and for one whose models are unknown.
+  only such parts, the conditions _may have_ changed. The fingerprint alone does not decide: it is
+  the same for a node that was not reached and for one whose models are unknown.
 - **The task changed.** The scenario's `digest` differs from that of the sample before, so the two
   solved different tasks. Do not compare their measurements.
 
 Each part is compared with its last known value, also when it was unknown in between. If that value comes
-from an older sample than the one that the mark names, its ID follows, as in
-`claude-opus-5 -> claude-opus-5-6 (since SAMPLE-ID)`. A value that stays unknown is listed only once, and
-the [resolved models](#resolved-models) of a node that the run did not reach are left out.
+from an older sample than the one that the mark names, the part also has the ID of that sample: as `since`
+in JSON output, and in text output as in `claude-opus-5 -> claude-opus-5-6 (since SAMPLE-ID)`. A value
+that stays unknown is listed only once, and the [resolved models](#resolved-models) of a node that the
+run did not reach are left out.
 
 An effort that stays a [harness default](#effort-that-is-not-set) is listed only at a sample where the
 `harness`, `harnessVersion` or `resolvedModels` of the same node is listed too. A changed `model` or
@@ -879,8 +978,22 @@ the earlier one that the mark names, even if a still older sample knew them, bec
 depend on the model. A change between a set effort, `harness default` and `reasoning not enabled` is
 certain.
 
-A sample whose conditions are unknown is shown as such. It is no change, and later samples are not
-measured against it. Once there are samples, the scenario file is no longer needed.
+A sample whose conditions are unknown is marked `conditions unknown` in text output; in JSON output, its
+`fingerprint` is `null`. It is no change, and later samples are not measured against it. Once there are
+samples, the scenario file is no longer needed.
+
+Two filters shorten the list. They only select stored samples and change none of them:
+
+- `--experiment NAME` lists the samples of the experiment with exactly this name. Baseline samples are
+  never among them.
+- `--tag KEY=VALUE` lists the samples, baseline and experiment, that carry the tag with exactly this
+  value. `KEY=` finds only an empty value, not every sample with the key.
+
+With both options, a sample must match both. Any filter also limits the marks to the listed samples: each
+mark names a listed sample, and a change that came and went between two of them is not shown.
+
+When no sample matches, the list is empty, the exit code is 0 and a hint names the command that lists all
+samples. In the JSON document it is in `hint`.
 
 ### Baseline and experiments
 
@@ -1111,20 +1224,19 @@ in the notes. To include such a sample, repeat the recorded configuration with
 
 A record that this version cannot read, for example one that a newer version stored, does not hide the
 others. It is skipped and listed in `unreadable` of the JSON document, or named on stderr when the command
-prints text.
+prints text. `bench history` names it despite a filter, because nobody can tell whether it matches.
 
 All your repositories share the state folder. If two of them have a scenario with the same name, their
 samples are in the same folder. `bench compare` uses only those with the task of your scenario file.
-`bench history` lists all of them and marks each change of the task, so give scenarios different names
-to keep their histories apart.
+Without a filter, `bench history` lists all of them and marks each change of the task, and its filters
+do not tell the repositories apart. Give scenarios different names to keep their histories apart.
 
 ### Use the result in scripts
 
-`bench compare` prints one JSON document by default, `bench history` with `--json`. The document has exact
-values in the units of the sample and complete digests. For `bench compare` it also has what the text leaves
-out: the single value of each sample, the values of
-[conditions that cannot be confirmed as equal](#differing-conditions) and the difference between the success
-rates. Unknown measurements are `null`. A value marked with
+Both commands print one JSON document by default. The document has exact values in the units of the sample
+and complete digests. For `bench compare` it also has what the text leaves out: the single value of each
+sample, the values of [conditions that cannot be confirmed as equal](#differing-conditions) and the
+difference between the success rates. Unknown measurements are `null`. A value marked with
 [`*`](#read-the-comparison) in the text has `incomplete: true`; for single values of `bench compare`, see
 `incompleteValues`.
 
@@ -1132,6 +1244,8 @@ In `bench compare`, the `values` of each measurement have the same order as the 
 `range` is the full range and `majorityRange` the [majority range](#majority-range-and-full-range), each with
 `minimum` and `maximum`, or `null` when no value is known.
 `warnings` holds the warnings about the two sides, and `gradings.groups[].warnings` those about a grader.
+A note on [two groups](#majority-range-and-full-range) of a measurement is in `notes`, and one on two groups of
+review findings in `gradings.groups[].warnings`.
 
 In both commands, a part of the starting conditions has a `state`:
 

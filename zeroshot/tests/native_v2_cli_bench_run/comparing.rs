@@ -89,10 +89,7 @@ fn refused(fixture: &Fixture, arguments: &[&str]) -> String {
         text(&output.stderr)
     };
     let problem = refusal(&[]);
-    assert_eq!(refusal(&["--json"]), problem);
-    if arguments[0] == "compare" {
-        assert_eq!(refusal(&["--as-text"]), problem);
-    }
+    assert_eq!(refusal(&["--as-text"]), problem);
     problem
 }
 
@@ -128,7 +125,7 @@ fn measured_samples_are_listed_and_compared() {
     fs::create_dir(samples(&fixture).join("interrupted")).assert_value();
     let skipped = unreadable.to_str().assert_value();
 
-    let history = document(&fixture, &["history", "fix", "--json"]);
+    let history = document(&fixture, &["history", "fix"]);
     assert_eq!(
         ids(&history["samples"]),
         [oldest.as_str(), &older, newest, changed]
@@ -151,7 +148,7 @@ fn measured_samples_are_listed_and_compared() {
     let failed = json!({"status": "failed", "exitCode": 1});
     assert_eq!(last["gradings"][0]["result"], failed);
     assert_eq!(history["unreadable"][0]["path"], skipped);
-    let (plain, errors) = shown(&fixture, &["history", "fix"]);
+    let (plain, errors) = shown(&fixture, &["history", "fix", "--as-text"]);
     assert_contains(
         &plain,
         &[
@@ -163,11 +160,10 @@ fn measured_samples_are_listed_and_compared() {
         ],
     );
     assert_contains(&errors, &["skipped", skipped]);
+    filters_select_the_listed_samples(&fixture, ([&oldest, &older, newest], changed));
 
     let arguments = ["compare", "fix", "--experiment", "terse prompt"];
     let comparison = document(&fixture, &arguments);
-    let requested = document(&fixture, &[&arguments[..], &["--json"]].concat());
-    assert_eq!(comparison, requested);
     assert_eq!(ids(&comparison["samples"]["baseline"]), [&older, newest]);
     assert_eq!(ids(&comparison["samples"]["compared"]), [changed]);
     let wall_time = &comparison["measurements"][0];
@@ -303,6 +299,51 @@ fn a_terminal_gets_colour_and_a_card_of_its_width() {
     }
 }
 
+/// `tagged` are the samples with the tag `build=1`, `experiment` is the one of `terse prompt`. A
+/// record that cannot be read is stored beside them.
+fn filters_select_the_listed_samples(fixture: &Fixture, (tagged, experiment): ([&str; 3], &str)) {
+    let by_experiment = ["--experiment", "terse prompt"];
+    let by_tag = ["--tag", "build=1"];
+    let both = [by_experiment, by_tag].concat();
+    for (filter, expected) in [
+        (&by_experiment[..], &[experiment][..]),
+        (&by_tag, &tagged),
+        (&both, &[]),
+        (&["--experiment", "terse"], &[]),
+        (&["--tag", "build=2"], &[]),
+        (&["--tag", "build="], &[]),
+    ] {
+        let arguments = [&["history", "fix"], filter].concat();
+        let history = document(fixture, &arguments);
+        assert_eq!(ids(&history["samples"]), expected, "{filter:?}");
+        // The change since the baseline has no listed sample to refer to.
+        for sample in history["samples"].as_array().assert_value() {
+            assert_eq!(sample["conditionsChange"], Value::Null, "{filter:?}");
+        }
+        let unreadable = history["unreadable"].as_array();
+        assert_eq!(unreadable.map(Vec::len), Some(1), "{filter:?}");
+        let (plain, errors) = shown(fixture, &[&arguments[..], &["--as-text"]].concat());
+        for id in tagged.iter().chain([&experiment]) {
+            assert_eq!(plain.contains(id), expected.contains(id), "{plain}");
+        }
+        assert_contains(&errors, &["skipped"]);
+        if expected.is_empty() {
+            assert_contains(&plain, &["0 samples", "`zeroshot bench history fix`"]);
+        }
+    }
+}
+
+#[test]
+fn json_is_no_option_because_it_is_the_default() {
+    let fixture = Fixture::new();
+    for command in ["history", "compare"] {
+        let output = read_only(&fixture, &[command, "fix", "--json"]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert_contains(&text(&output.stderr), &["unexpected argument '--json'"]);
+    }
+}
+
 #[test]
 fn another_model_behind_an_alias_is_recorded_and_shown_as_a_difference() {
     let fixture = Fixture::new();
@@ -330,7 +371,7 @@ fn another_model_behind_an_alias_is_recorded_and_shown_as_a_difference() {
 
     // The plan sets no effort, and the default of the harness can differ between models.
     let default = json!({"state": "harness_default"});
-    let history = document(&fixture, &["history", "fix", "--json"]);
+    let history = document(&fixture, &["history", "fix"]);
     assert_eq!(
         history["samples"][2]["conditionsChange"],
         json!({"since": same.text("id"), "differences": [{
@@ -420,9 +461,11 @@ fn the_scenario_file_defines_the_task_but_not_the_history() {
     for command in ["history", "compare"] {
         assert_eq!(refused(&fixture, &[command, "absent"]), missing);
     }
-    let (empty, _) = shown(&fixture, &["history", "fix"]);
+    let filtered = ["history", "absent", "--tag", "build=1"];
+    assert_eq!(refused(&fixture, &filtered), missing);
+    let (empty, _) = shown(&fixture, &["history", "fix", "--as-text"]);
     assert_contains(&empty, &["0 samples", "`zeroshot bench run fix`"]);
-    let empty = document(&fixture, &["history", "fix", "--json"]);
+    let empty = document(&fixture, &["history", "fix"]);
     assert_eq!(empty["samples"], json!([]));
 
     let record = fixture.sampled(&[]).sample;
@@ -439,8 +482,13 @@ fn the_scenario_file_defines_the_task_but_not_the_history() {
     let problem = refused(&fixture, &["compare", "fix"]);
     assert_contains(&problem, &["scenario fix", "correct the file"]);
     fs::remove_file(&file).assert_value();
-    let history = document(&fixture, &["history", "fix", "--json"]);
+    let history = document(&fixture, &["history", "fix"]);
     assert_eq!(history["samples"].as_array().map(Vec::len), Some(2));
+    let unmatched = ["history", "fix", "--experiment", "unknown"];
+    let unmatched = document(&fixture, &unmatched);
+    assert_eq!(unmatched["samples"], json!([]));
+    let hint = unmatched["hint"].as_str().assert_value();
+    assert_contains(hint, &["`zeroshot bench history fix`"]);
 }
 
 #[test]
@@ -464,7 +512,7 @@ fn stored_efforts_that_are_not_set_are_told_apart_and_stay_as_they_are() {
     let since = copied(&fixture, &codex, (2, days_ago(2)));
     copied(&fixture, &earlier("pi", "gateway"), (3, days_ago(1)));
 
-    let history = document(&fixture, &["history", "fix", "--json"]);
+    let history = document(&fixture, &["history", "fix"]);
     let samples = &history["samples"];
     assert_eq!(samples[1]["conditionsChange"], Value::Null);
     assert_eq!(samples[1]["fingerprint"], codex["fingerprint"]);

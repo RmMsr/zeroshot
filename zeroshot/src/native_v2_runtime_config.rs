@@ -62,6 +62,22 @@ pub(crate) fn expand_uniform(
     uniform.into_runtime_plan(nodes)
 }
 
+/// Puts one agent configuration into every agent node of `base`, whose other bindings stay. The
+/// settings of the whole run are those of `uniform`. An agent node keeps its session scope if
+/// `uniform` states none.
+pub(crate) fn replace_agents(uniform: UniformRuntimePlan, mut base: RuntimePlan) -> RuntimePlan {
+    let mut nodes = std::mem::take(base.nodes_mut());
+    for binding in nodes.values_mut() {
+        if let NodeRuntimeBinding::Agent { session_scope, .. } = binding {
+            *binding = agent(&UniformRuntimePlan {
+                session_scope: uniform.session_scope.or(Some(*session_scope)),
+                ..uniform.clone()
+            });
+        }
+    }
+    uniform.into_runtime_plan(nodes)
+}
+
 fn is_wait_node(root: &openengine_cluster_protocol::GraphNode, name: &NodeName) -> bool {
     if root.name() == name
         && let openengine_cluster_protocol::GraphNode::Verifier(node) = root
@@ -198,3 +214,7 @@ fn is_issue_node(root: &openengine_cluster_protocol::GraphNode, name: &NodeName)
         .into_iter()
         .any(|child| is_issue_node(child, name))
 }
+
+#[cfg(test)]
+#[path = "native_v2_runtime_config/tests.rs"]
+mod tests;

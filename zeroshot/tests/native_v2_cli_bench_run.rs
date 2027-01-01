@@ -26,6 +26,8 @@ mod isolation;
 mod lfs;
 #[path = "native_v2_cli_bench_run/memory.rs"]
 mod memory;
+#[path = "native_v2_cli_bench_run/overrides.rs"]
+mod overrides;
 #[path = "native_v2_cli_bench_run/refusals.rs"]
 mod refusals;
 #[path = "native_v2_cli_bench_run/regrading.rs"]
