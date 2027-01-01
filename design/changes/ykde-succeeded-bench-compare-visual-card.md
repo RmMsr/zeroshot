@@ -3,13 +3,21 @@ started_at: 2026-12-31T21:34:26Z
 updated_at: 2027-01-01T09:43:20Z
 issue_url:
 requested_reviews:
-merge_url:
+merge_url: https://github.com/RmMsr/zeroshot/pull/15
 runner_type: zeroshot
 runner_instance:
 runner_reference: zeroshot:01a2d081-4193-7ee3-813d-6ce8596ec852
 runner_attempts: 5
 runner_seconds: 13379
 runner_stats:
+  runner: zeroshot 17.7.0
+  tokens: {input: 1285, output: 934669, cache_read: 75861279, cache_creation: 11775737}
+  attempts:
+    - {seconds: 3920, tokens: {input: 261, output: 269059, cache_read: 24418337, cache_creation: 2382162}}
+    - {seconds: 3233, tokens: {input: 472, output: 276491, cache_read: 20297950, cache_creation: 3311625}}
+    - {seconds: 2793, after: "review findings: 0 high, 2 medium", tokens: {input: 236, output: 183318, cache_read: 15271488, cache_creation: 2735282}}
+    - {seconds: 1290, tokens: {input: 96, output: 55107, cache_read: 2952283, cache_creation: 966443}}
+    - {seconds: 2143, after: conflicts with with-intent-factory, tokens: {input: 220, output: 150694, cache_read: 12921221, cache_creation: 2380225}}
 ---
 The readable benchmark comparison is a visual card
 
