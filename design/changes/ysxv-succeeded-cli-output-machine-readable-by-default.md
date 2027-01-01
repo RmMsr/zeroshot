@@ -1,15 +1,15 @@
 ---
-started_at:        # ISO UTC timestamp of started work
-updated_at:        # ISO UTC timestamp of last action
-issue_url:         # Optional link to a source issue
-requested_reviews: # full, code-quality, end-to-end or none; empty takes the configured default
-merge_url:         # Optional link to the delivery's merge request / pull request
-runner_type:       # Runner type (e.g. zeroshot)
-runner_instance:   # Optional runner-internal identifier (never a plain host name)
-runner_reference:  # Unique identifier inside the runner
-runner_attempts:   # How often the change was handed to a runner
-runner_seconds:    # Sum of duration the runners worked from start to finish
-runner_stats:      # Runner and version, token usage in total and per attempt
+started_at: 2027-01-01T02:01:19Z
+updated_at: 2027-01-01T02:34:22Z
+issue_url:
+requested_reviews:
+merge_url:
+runner_type: zeroshot
+runner_instance:
+runner_reference: zeroshot:01a2cefa-f4e5-78a3-9039-adb0216a85a2
+runner_attempts: 1
+runner_seconds: 1983
+runner_stats:
 ---
 Benchmark history and comparison print JSON by default, without a `--json` option
 
