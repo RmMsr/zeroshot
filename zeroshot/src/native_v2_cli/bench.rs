@@ -175,11 +175,16 @@ pub enum BenchCommand {
     /// differ. Any other exit code means that the grader gave no result. If it had started, for example
     /// before Ctrl-C, the grading is stored as `not_graded` with the reason.
     Grade(BenchGradeArgs),
-    /// List all stored samples of a scenario over time.
+    /// List the stored samples of a scenario over time, all or those of an experiment or tag.
     ///
-    /// Shows every sample of the scenario in the Zeroshot state folder, oldest first: start time, ID,
-    /// role, experiment, tags, outcome, measurements and gradings. An unknown value is shown as
-    /// `unknown`, never as zero. Nothing is run, changed or created, and no remote is contacted.
+    /// Shows the samples of the scenario in the Zeroshot state folder, oldest first: start time, ID,
+    /// role, experiment, tags, outcome, measurements and gradings. An unknown measurement is `null`, or
+    /// `unknown` with --as-text, and never zero. Nothing is run, changed or created, and no remote is
+    /// contacted.
+    ///
+    /// Without a filter every sample is listed. --experiment lists only the samples of that experiment,
+    /// --tag only those that carry that tag. Both must match exactly; together they list the samples
+    /// that match both.
     ///
     /// Marks each point where the starting conditions changed, with the parts that changed, and each
     /// point where the scenario itself became another task. Each part is compared with its last known
@@ -187,13 +192,15 @@ pub enum BenchCommand {
     /// one side is listed apart, because it may be equal, and so is an effort that is left to the
     /// harness when that harness, its version or the model may have changed; if there are only such
     /// parts, the conditions may have changed. A sample from an earlier version of Zeroshot can have
-    /// unknown conditions, which is no change.
+    /// unknown conditions, which is no change. With a filter, only the listed samples are compared with
+    /// each other.
     ///
-    /// Prints text, or with --json one JSON document with the exact values. The scenario file is needed
-    /// only when there is no sample. A record that this version cannot read is skipped: it is named on
-    /// stderr, or in `unreadable` of the JSON document.
+    /// Prints one JSON document with the exact values, or with --as-text the human-readable history with
+    /// rounded values. The scenario file is needed only when there is no sample. A record that this
+    /// version cannot read is skipped, also with a filter: it is listed in `unreadable` of the document,
+    /// or named on stderr with --as-text.
     ///
-    /// The exit code is 0, also when there is no sample yet.
+    /// The exit code is 0, also when there is no sample yet or none matches the filter.
     History(BenchHistoryArgs),
     /// Compare the samples of an experiment, or the newest baseline sample, with the recent baseline.
     ///

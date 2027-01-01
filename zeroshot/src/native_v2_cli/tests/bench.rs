@@ -319,16 +319,50 @@ fn bench_compare(values: &[&str]) -> Result<BenchCompareArgs, String> {
 
 #[test]
 fn bench_history_takes_a_scenario() {
-    for (arguments, json) in [(&["fix"][..], false), (&["fix", "--json"], true)] {
-        let expected = BenchHistoryArgs {
-            scenario: "fix".to_owned(),
-            json,
-        };
-        assert_eq!(bench_history(arguments).assert_value(), expected);
+    let expected = |experiment: Option<&str>, tag: Option<(&str, &str)>| BenchHistoryArgs {
+        scenario: "fix".to_owned(),
+        experiment: experiment.map(str::to_owned),
+        tag: tag.map(|(key, value)| (key.to_owned(), value.to_owned())),
+        as_text: false,
+    };
+    for (options, arguments) in [
+        (&[][..], expected(None, None)),
+        (
+            &["--experiment", "terser prompt"],
+            expected(Some("terser prompt"), None),
+        ),
+        (&["--tag", "build=1"], expected(None, Some(("build", "1")))),
+        (
+            &["--tag", "flags=a=b"],
+            expected(None, Some(("flags", "a=b"))),
+        ),
+        (&["--tag", "build="], expected(None, Some(("build", "")))),
+        (
+            &["--experiment", "terse", "--tag", "build=1"],
+            expected(Some("terse"), Some(("build", "1"))),
+        ),
+    ] {
+        for (format, as_text) in [(&[][..], false), (&["--as-text"], true)] {
+            let parsed = bench_history(&[&["fix"], options, format].concat());
+            let arguments = BenchHistoryArgs {
+                as_text,
+                ..arguments.clone()
+            };
+            assert_eq!(parsed.assert_value(), arguments);
+        }
     }
     for arguments in [&[][..], &["../fix"]] {
         let error = bench_history(arguments).assert_error();
         assert!(error.contains("<SCENARIO>"), "{arguments:?}: {error}");
+    }
+    for (options, option) in [
+        (&["--experiment", ""][..], "--experiment"),
+        (&["--tag", "key"], "--tag"),
+        (&["--tag", "=value"], "--tag"),
+        (&["--tag", "a=1", "--tag", "b=2"], "--tag"),
+    ] {
+        let error = bench_history(&[&["fix"], options].concat()).assert_error();
+        assert!(error.contains(option), "{options:?}: {error}");
     }
 }
 
@@ -338,7 +372,6 @@ fn bench_compare_looks_back_seven_days_unless_told_otherwise() {
         scenario: "fix".to_owned(),
         experiment: experiment.map(str::to_owned),
         window,
-        json: false,
         as_text: false,
     };
     for (options, arguments) in [
@@ -353,15 +386,9 @@ fn bench_compare_looks_back_seven_days_unless_told_otherwise() {
             expected(Some("terser prompt"), 7),
         ),
     ] {
-        let formats = [
-            (&[][..], false, false),
-            (&["--json"], true, false),
-            (&["--as-text"], false, true),
-        ];
-        for (format, json, as_text) in formats {
+        for (format, as_text) in [(&[][..], false), (&["--as-text"], true)] {
             let parsed = bench_compare(&[&["fix"], options, format].concat());
             let arguments = BenchCompareArgs {
-                json,
                 as_text,
                 ..arguments.clone()
             };
@@ -371,10 +398,18 @@ fn bench_compare_looks_back_seven_days_unless_told_otherwise() {
 }
 
 #[test]
-fn bench_compare_prints_only_one_format() {
-    for formats in [["--json", "--as-text"], ["--as-text", "--json"]] {
-        let error = bench_compare(&[&["fix"][..], &formats].concat()).assert_error();
-        for expected in ["cannot be used with", "--json", "--as-text"] {
+fn bench_history_and_compare_have_no_json_option() {
+    for formats in [
+        &["--json"][..],
+        &["--json", "--as-text"],
+        &["--as-text", "--json"],
+    ] {
+        let arguments = [&["fix"][..], formats].concat();
+        for error in [
+            bench_history(&arguments).assert_error(),
+            bench_compare(&arguments).assert_error(),
+        ] {
+            let expected = "unexpected argument '--json'";
             assert!(error.contains(expected), "{formats:?}: {error}");
         }
     }

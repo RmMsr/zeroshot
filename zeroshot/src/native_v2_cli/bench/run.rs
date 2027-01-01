@@ -119,7 +119,7 @@ pub(super) fn parse_experiment(value: &str) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
-fn parse_tag(value: &str) -> Result<(String, String), String> {
+pub(super) fn parse_tag(value: &str) -> Result<(String, String), String> {
     match value.split_once('=') {
         Some((key, value)) if !key.is_empty() => Ok((key.to_owned(), value.to_owned())),
         _ => Err("a tag has the form KEY=VALUE with a key that is not empty".to_owned()),

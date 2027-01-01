@@ -974,43 +974,53 @@ Two commands read the stored samples. They start nothing, change nothing and con
 
 ```console
 zeroshot bench history status-json
+zeroshot bench history status-json --tag build=3f9c2ab
 zeroshot bench compare status-json --experiment "terse prompt"
 ```
 
-By default, `bench history` prints text and `bench compare` prints JSON.
+By default, both print one JSON document with exact values. With `--as-text`, they print a human-readable
+form with rounded values.
 
 | Command         | Shows                                                                         |
 | --------------- | ----------------------------------------------------------------------------- |
-| `bench history` | All samples of a scenario over time, and where conditions or the task changed |
+| `bench history` | The samples of a scenario over time, and where conditions or the task changed |
 | `bench compare` | An experiment, or the newest baseline sample, beside the recent baseline      |
 
-| Option              | Command         | Effect                                                                   |
-| ------------------- | --------------- | ------------------------------------------------------------------------ |
-| `--experiment NAME` | `bench compare` | Compares the samples of this experiment. Without it, shows drift         |
-| `--window DAYS`     | `bench compare` | How many days back the baseline reaches, 7 by default                    |
-| `--as-text`         | `bench compare` | Prints the human-readable comparison with rounded values instead of JSON |
-| `--json`            | `bench compare` | States the default explicitly. Cannot be combined with `--as-text`       |
-| `--json`            | `bench history` | Prints one JSON document with exact values instead of rounded text       |
+| Option              | Command         | Effect                                                             |
+| ------------------- | --------------- | ------------------------------------------------------------------ |
+| `--experiment NAME` | `bench compare` | Compares the samples of this experiment. Without it, shows drift   |
+| `--window DAYS`     | `bench compare` | How many days back the baseline reaches, 7 by default              |
+| `--experiment NAME` | `bench history` | Lists only the samples of this experiment                          |
+| `--tag KEY=VALUE`   | `bench history` | Lists only the samples that carry this tag. Takes one tag          |
+| `--as-text`         | Both            | Prints the human-readable form with rounded values instead of JSON |
 
 ### History
 
-`bench history` lists every sample, baseline and experiment, oldest first. It shows the start time in
-UTC, the ID, role, experiment, tags, outcome, measurements and gradings. Two kinds of change are marked
-with `~` above the first sample that has them:
+Without a filter, `bench history` lists every sample, baseline and experiment, oldest first. It shows
+the start time in UTC, the ID, role, experiment, tags, outcome, measurements and gradings. With
+`--as-text`, it prints them for reading:
+
+```console
+zeroshot bench history status-json --as-text
+```
+
+Two kinds of change are marked at the first sample that has them. In text output, the mark is a line with
+`~` above the sample. In JSON output, it is the `conditionsChange` or the `taskChange` of the sample:
 
 - **The starting conditions changed.** At least one part of the [starting conditions](#starting-conditions)
   differs from its last known value, or may differ. The parts that differ are listed with both values. A
   part whose value is unknown on one side is listed apart, because it may in fact be equal, and so is a
   [harness default](#effort-that-is-not-set) that may have become another one. If there are
-  only such parts, the mark says that the conditions _may have_ changed. The fingerprint alone does not
-  decide: it is the same for a node that was not reached and for one whose models are unknown.
+  only such parts, the conditions _may have_ changed. The fingerprint alone does not decide: it is
+  the same for a node that was not reached and for one whose models are unknown.
 - **The task changed.** The scenario's `digest` differs from that of the sample before, so the two
   solved different tasks. Do not compare their measurements.
 
 Each part is compared with its last known value, also when it was unknown in between. If that value comes
-from an older sample than the one that the mark names, its ID follows, as in
-`claude-opus-5 -> claude-opus-5-6 (since SAMPLE-ID)`. A value that stays unknown is listed only once, and
-the [resolved models](#resolved-models) of a node that the run did not reach are left out.
+from an older sample than the one that the mark names, the part also has the ID of that sample: as `since`
+in JSON output, and in text output as in `claude-opus-5 -> claude-opus-5-6 (since SAMPLE-ID)`. A value
+that stays unknown is listed only once, and the [resolved models](#resolved-models) of a node that the
+run did not reach are left out.
 
 An effort that stays a [harness default](#effort-that-is-not-set) is listed only at a sample where the
 `harness`, `harnessVersion` or `resolvedModels` of the same node is listed too. A changed `model` or
@@ -1019,8 +1029,22 @@ the earlier one that the mark names, even if a still older sample knew them, bec
 depend on the model. A change between a set effort, `harness default` and `reasoning not enabled` is
 certain.
 
-A sample whose conditions are unknown is shown as such. It is no change, and later samples are not
-measured against it. Once there are samples, the scenario file is no longer needed.
+A sample whose conditions are unknown is marked `conditions unknown` in text output; in JSON output, its
+`fingerprint` is `null`. It is no change, and later samples are not measured against it. Once there are
+samples, the scenario file is no longer needed.
+
+Two filters shorten the list. They only select stored samples and change none of them:
+
+- `--experiment NAME` lists the samples of the experiment with exactly this name. Baseline samples are
+  never among them.
+- `--tag KEY=VALUE` lists the samples, baseline and experiment, that carry the tag with exactly this
+  value. `KEY=` finds only an empty value, not every sample with the key.
+
+With both options, a sample must match both. Any filter also limits the marks to the listed samples: each
+mark names a listed sample, and a change that came and went between two of them is not shown.
+
+When no sample matches, the list is empty, the exit code is 0 and a hint names the command that lists all
+samples. In the JSON document it is in `hint`.
 
 ### Baseline and experiments
 
@@ -1171,20 +1195,19 @@ include such a sample, repeat the recorded configuration with
 
 A record that this version cannot read, for example one that a newer version stored, does not hide the
 others. It is skipped and listed in `unreadable` of the JSON document, or named on stderr when the command
-prints text.
+prints text. `bench history` names it despite a filter, because nobody can tell whether it matches.
 
 All your repositories share the state folder. If two of them have a scenario with the same name, their
 samples are in the same folder. `bench compare` uses only those with the task of your scenario file.
-`bench history` lists all of them and marks each change of the task, so give scenarios different names
-to keep their histories apart.
+Without a filter, `bench history` lists all of them and marks each change of the task, and its filters
+do not tell the repositories apart. Give scenarios different names to keep their histories apart.
 
 ### Use the result in scripts
 
-`bench compare` prints one JSON document by default, `bench history` with `--json`. The document has the
-same content as the text, but with exact values in the units of the sample and with complete digests.
-Unknown measurements are `null`. A value marked with
-[`*`](#read-the-comparison) in the text has `incomplete: true`; for single values of `bench compare`, see
-`incompleteValues`.
+Both commands print one JSON document by default. It has the same content as the text with
+`--as-text`, but with exact values in the units of the sample and with complete digests. Unknown
+measurements are `null`. A value marked with [`*`](#read-the-comparison) in the text has
+`incomplete: true`; for single values of `bench compare`, see `incompleteValues`.
 
 In `bench compare`, the `values` of each measurement have the same order as the `samples` of that side.
 `warnings` holds the warnings about the two sides, and `gradings.groups[].warnings` those about a grader.
