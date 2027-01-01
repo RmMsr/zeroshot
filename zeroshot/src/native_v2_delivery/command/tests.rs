@@ -448,6 +448,21 @@ async fn a_command_with_a_configured_process_still_starts_contained() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn cleanup_confirms_empty_group_across_rapid_dying_helpers_without_path() {
+    for _ in 0..32 {
+        let mut command = Command::new("/bin/sh");
+        command.env_clear().args(["-c", "(exit 0) & exit 0"]);
+        let outcome = capture(&mut command, Duration::from_secs(10))
+            .await
+            .expect("rapid dying helper must not trigger unconfirmed cleanup");
+        assert_eq!(outcome.exit_status, Some(0));
+        assert!(!outcome.timed_out);
+        assert!(!outcome.cleanup_unconfirmed);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn sensitive_capture_keeps_protocol_streams_private_and_errors_sanitized() {
     let stdout = "private-protocol-output-marker";
     let stderr = "private-protocol-error-marker";

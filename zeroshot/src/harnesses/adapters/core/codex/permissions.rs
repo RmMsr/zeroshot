@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::NativeV2CodexAdapter;
+use super::{CodexTurn, NativeV2CodexAdapter};
 use crate::execution::process::ProcessSessionCommand;
 use crate::native_v2_capsule::provider_process::{
     ConfigurationRequest, PermissionPolicy, ProviderExecutionFiles, inspect_configuration,
-    redaction_values, report_unavailable_inspection,
+    provider_redactions, redact_provider_error, redaction_values, report_unavailable_inspection,
 };
 use crate::native_v2_contract::{CodexProvider, EnvironmentVariableName};
 use crate::native_v2_runner::{DriverControl, NodeRunnerError};
@@ -21,25 +21,44 @@ struct CodexConfigurationInspection {
     /// `Err` carries why native inspection is unavailable.
     permission_policy: Result<PermissionPolicy, String>,
     provider_environment: Vec<String>,
+    disabled_mcp_args: Option<Vec<String>>,
 }
 
 impl NativeV2CodexAdapter {
     pub(super) async fn apply_permission_default(
         &self,
-        input: crate::harnesses::native_config::PermissionInput<'_>,
+        turn: &CodexTurn<'_>,
+        files: Arc<ProviderExecutionFiles>,
         command: &mut ProcessSessionCommand,
-        control: &DriverControl,
     ) -> Result<Vec<String>, NodeRunnerError> {
         if self.runners.is_hosted() {
-            command
-                .argv
-                .insert(1, "--dangerously-bypass-approvals-and-sandbox".to_owned());
+            command.argv.extend(super::command::app_server_args(vec![
+                "--dangerously-bypass-approvals-and-sandbox".to_owned(),
+            ]));
             return Ok(Vec::new());
         }
-        let has_overrides = input.has_overrides();
         let inspection = self
-            .inspect_configuration(input.files, command.clone(), control)
+            .inspect_configuration(files, command.clone(), turn.control)
             .await?;
+        let managed = &turn.invocation.environment.mcp;
+        if turn.invocation.auxiliary || !managed.is_empty() {
+            let disabled = inspection.disabled_mcp_args.ok_or_else(|| {
+                let message = "Codex cannot isolate native MCP settings";
+                let Err(cause) = &inspection.permission_policy else {
+                    return NodeRunnerError::DriverDetail(message.into());
+                };
+                // Isolation is mandatory here. Keep the provider's diagnostic without
+                // emitting the permission fallback notice that promises to continue.
+                let secrets =
+                    provider_redactions(&turn.invocation.environment, &self.local_environment);
+                redact_provider_error(
+                    NodeRunnerError::DriverDetail(format!("{message}: {cause}")),
+                    &secrets,
+                )
+            })?;
+            command.argv.extend(disabled);
+            super::mcp::managed_overrides(managed, &mut command.argv, &mut command.environment)?;
+        }
         let redactions =
             if self.config.local_user.is_some() && self.config.provider == CodexProvider::OpenAi {
                 let declared_auth = command.environment.contains_key("CODEX_API_KEY")
@@ -58,15 +77,20 @@ impl NativeV2CodexAdapter {
                 Vec::new()
             };
         // Native overrides never receive the bypass, so their inspection is not a fallback.
-        if !has_overrides {
+        if !crate::harnesses::native_config::has_overrides(
+            turn.invocation.node.binding.harness_config(),
+        ) {
             match inspection.permission_policy {
-                Ok(PermissionPolicy::Unset) => command
-                    .argv
-                    .insert(1, "--dangerously-bypass-approvals-and-sandbox".to_owned()),
+                Ok(PermissionPolicy::Unset) => {
+                    command.argv.extend(super::command::app_server_args(vec![
+                        "--dangerously-bypass-approvals-and-sandbox".to_owned(),
+                    ]))
+                }
                 Ok(_) => {}
                 Err(cause) => {
-                    report_unavailable_inspection(control, "Codex", &cause, input.redactions)
-                        .await?;
+                    let secrets =
+                        provider_redactions(&turn.invocation.environment, &self.local_environment);
+                    report_unavailable_inspection(turn.control, "Codex", &cause, &secrets).await?;
                 }
             }
         }
@@ -84,11 +108,16 @@ impl NativeV2CodexAdapter {
         if let Some(default) = self.test_permission_policy {
             return Ok(CodexConfigurationInspection {
                 permission_policy: Ok(default),
+                disabled_mcp_args: Some(Vec::new()),
                 provider_environment: Vec::new(),
             });
         }
         let cwd = command.workspace.current_dir.clone();
-        command.argv = vec!["app-server".to_owned()];
+        command.argv = vec![
+            "app-server".to_owned(),
+            "--listen".to_owned(),
+            "stdio://".to_owned(),
+        ];
         let requests = vec![
             request(
                 1,
@@ -114,11 +143,14 @@ impl NativeV2CodexAdapter {
             Err(cause) => {
                 return Ok(CodexConfigurationInspection {
                     permission_policy: Err(cause),
+                    disabled_mcp_args: None,
                     provider_environment: Vec::new(),
                 });
             }
         };
         Ok(CodexConfigurationInspection {
+            disabled_mcp_args: configuration_payloads(&responses)
+                .and_then(|(config, _, _)| super::mcp::disabled_args(config)),
             permission_policy: match permission_policy(&responses, &cwd) {
                 PermissionPolicy::Unavailable => Err(unavailable_configuration(&responses)),
                 policy => Ok(policy),
@@ -200,6 +232,7 @@ where
             environment.insert(name.clone(), value);
         }
     }
+    super::disable_remote_control(environment);
     redaction_values(inherited.iter().map(String::as_str))
 }
 

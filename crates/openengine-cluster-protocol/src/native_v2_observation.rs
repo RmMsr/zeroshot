@@ -18,6 +18,8 @@ use crate::{
 };
 
 mod debug;
+mod delivery;
+pub use delivery::*;
 #[path = "native_v2_observation/failure.rs"]
 mod failure;
 mod publications;
@@ -150,6 +152,9 @@ pub struct RunMetadata {
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ActiveExecution {
+    /// Scheduled end of an in-place provider wait in Unix milliseconds. Omitted outside a wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_retry_at: Option<UnixTimestampMillis>,
     /// Ledger recording time of this execution's `NodeStarted`, in Unix milliseconds.
     /// Omitted when unknown; not a precise provider start measurement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -210,6 +215,23 @@ pub enum RunStatus {
         #[serde(default)]
         metadata: RunMetadata,
     },
+}
+
+impl RunStatus {
+    /// Preserve the response shape for strict readers that did not request retry times.
+    pub fn omit_provider_retries(&mut self) {
+        if let Self::Running {
+            active_executions, ..
+        }
+        | Self::Stopping {
+            active_executions, ..
+        } = self
+        {
+            for execution in active_executions {
+                execution.provider_retry_at = None;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -295,6 +317,9 @@ macro_rules! define_run_status_projection {
             pub at_cursor: Cursor,
             $(#[$status_attribute])?
             pub status: RunStatus,
+            /// Last confirmed delivery observation as of this cursor.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pub delivery_status: Option<Box<DeliveryStatus>>,
             /// Omitted for responding controllers and finished runs. Never durable run state.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub controller: Option<ControllerObservation>,
@@ -402,6 +427,9 @@ pub struct RunWatchEventNotification {
     pub size: RunSize,
     pub cursor: Cursor,
     pub status: RunStatus,
+    /// Last confirmed delivery observation as of this cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_status: Option<Box<DeliveryStatus>>,
 }
 
 /// Establishes durable run log replay followed by live delivery.
@@ -409,10 +437,25 @@ pub struct RunWatchEventNotification {
 /// An optional execution filter selects one active or settled execution using the exact opaque
 /// reference advertised by status. `fromCursor` is exclusive, with the same reconnect semantics
 /// as [`RunWatchParams`]. Omitting both fields after `runId` replays the run's complete retained
-/// safe log history.
+/// safe log history. Source-side selection requires `openengine.log-selection/v1` on direct
+/// target discovery. `noFollow` captures a fixed retained boundary and closes with `done`, even
+/// when no logs match. `tail` selects the latest 1..=10000 matching retained records after both
+/// filters, in chronological order, then follows unless `noFollow` is true. Reconnect with the
+/// result's `atCursor` (or last delivered cursor), omit `tail`, and preserve `throughCursor` for
+/// finite reads. Unselected requests and notifications retain their original wire shape.
 #[derive(Clone, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct RunLogsParams {
+    /// Stop at the captured retained head instead of following new records.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_follow: bool,
+    /// Latest matching retained records, from 1 through 10000, before live delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 10000))]
+    pub tail: Option<u32>,
+    /// Inclusive fixed boundary returned by a finite read; preserve on reconnect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through_cursor: Option<Cursor>,
     pub run_id: RunId,
     /// Host-only execution routing; never part of the public run contract.
     #[doc(hidden)]
@@ -426,9 +469,26 @@ pub struct RunLogsParams {
 }
 
 impl RunLogsParams {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.tail.is_some_and(|n| !(1..=10000).contains(&n)) {
+            return Err("--tail must be between 1 and 10000");
+        }
+        if self.through_cursor.is_some() && !self.no_follow {
+            return Err("throughCursor requires noFollow");
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn selects_history(&self) -> bool {
+        self.no_follow || self.tail.is_some() || self.through_cursor.is_some()
+    }
     /// Read logs for every execution of a run.
     pub fn new(run_id: RunId) -> Self {
         Self {
+            no_follow: false,
+            tail: None,
+            through_cursor: None,
             run_id,
             part_id: None,
             from_cursor: None,
@@ -440,6 +500,9 @@ impl RunLogsParams {
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct RunLogsResult {
+    /// Fixed finite replay boundary, present only for selected finite requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through_cursor: Option<Cursor>,
     pub subscription_id: SubscriptionId,
     pub run_id: RunId,
     pub at_cursor: Cursor,
@@ -562,6 +625,12 @@ run_id: #[doc = "Public identity of the run whose force request was recorded."],
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, tag = "reason", rename_all = "snake_case")]
 pub enum RunSuspension {
+    Inbox {
+        node: NodeName,
+        #[serde(rename = "createdAt")]
+        created_at: UnixTimestampMillis,
+        inbox: Box<RunInboxWait>,
+    },
     Request {
         node: NodeName,
         #[serde(rename = "createdAt")]
@@ -585,9 +654,10 @@ impl RunSuspension {
     #[must_use]
     pub const fn node(&self) -> &NodeName {
         match self {
-            Self::Command { node, .. } | Self::Wait { node, .. } | Self::Request { node, .. } => {
-                node
-            }
+            Self::Command { node, .. }
+            | Self::Wait { node, .. }
+            | Self::Request { node, .. }
+            | Self::Inbox { node, .. } => node,
         }
     }
     #[must_use]
@@ -595,6 +665,7 @@ impl RunSuspension {
         match self {
             Self::Command { .. } | Self::Request { .. } => None,
             Self::Wait { wait, .. } => Some(wait.due_at),
+            Self::Inbox { inbox, .. } => Some(inbox.due_at),
         }
     }
 }
@@ -603,6 +674,17 @@ impl RunSuspension {
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct RunWait {
+    pub due_at: UnixTimestampMillis,
+}
+
+/// A host-owned inbox occurrence. Restore preserves its identity and original absolute dates.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RunInboxWait {
+    pub occurrence_id: crate::IdempotencyKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_run_id: Option<RunId>,
+    pub warm_until: UnixTimestampMillis,
     pub due_at: UnixTimestampMillis,
 }
 
@@ -641,6 +723,8 @@ impl<'de> Deserialize<'de> for RunStatus {
                 wait: Option<RunWait>,
                 #[serde(default)]
                 request: Option<Box<crate::RunRequest>>,
+                #[serde(default)]
+                inbox: Option<Box<RunInboxWait>>,
                 #[serde(default)]
                 metadata: RunMetadata,
             },
@@ -682,29 +766,37 @@ impl<'de> Deserialize<'de> for RunStatus {
                 created_at,
                 wait,
                 request,
+                inbox,
                 metadata,
             } => {
-                let suspension = match (reason, wait, request) {
-                    (crate::VectorSuspensionReason::Command, None, None) => {
+                let suspension = match (reason, wait, request, inbox) {
+                    (crate::VectorSuspensionReason::Command, None, None, None) => {
                         RunSuspension::Command { node, created_at }
                     }
-                    (crate::VectorSuspensionReason::Wait, Some(wait), None) => {
+                    (crate::VectorSuspensionReason::Wait, Some(wait), None, None) => {
                         RunSuspension::Wait {
                             node,
                             created_at,
                             wait,
                         }
                     }
-                    (crate::VectorSuspensionReason::Request, None, Some(request)) => {
+                    (crate::VectorSuspensionReason::Request, None, Some(request), None) => {
                         RunSuspension::Request {
                             node,
                             created_at,
                             request,
                         }
                     }
+                    (crate::VectorSuspensionReason::Inbox, None, None, Some(inbox)) => {
+                        RunSuspension::Inbox {
+                            node,
+                            created_at,
+                            inbox,
+                        }
+                    }
                     _ => {
                         return Err(serde::de::Error::custom(
-                            "suspension reason requires its matching wait or request member",
+                            "suspension reason requires its matching wait, request or inbox member",
                         ));
                     }
                 };

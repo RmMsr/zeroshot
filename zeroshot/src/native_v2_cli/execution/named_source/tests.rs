@@ -345,24 +345,12 @@ async fn named_remote_tip_rejects_filesystem_and_missing_remotes() {
 
 fn test_run_command() -> RunCommand {
     RunCommand {
-        workspace: None,
-        controller: Default::default(),
-        environment: None,
-        target: None,
-        cwd: None,
-        worktree: None,
-        source_connection: None,
-        source_forge: None,
-        title: RunTitle::new("Source selection").assert_value(),
         input: "unused.json".into(),
-        selection: RunSelection::Profile(None),
-        repository: None,
-        branch: None,
-        revision: None,
         detach: true,
-        validate_only: false,
-        submission_key: None,
-        forward_github_token: false,
+        ..RunCommand::fixture(
+            RunTitle::new("Source selection").assert_value(),
+            RunSelection::Profile(None),
+        )
     }
 }
 
@@ -1326,6 +1314,8 @@ async fn context_sources_pin_explicit_and_default_branches_and_name_missing_repo
         .assert_value();
     let mut request = PreparedRunRequest {
         memory_identity: None,
+        environment_ref: None,
+        requests: None,
         run_id: openengine_cluster_protocol::RunId::new("context-cli"),
         intent: crate::native_v2_contract::RunSubmissionIntent {
     profile_name: None,
@@ -1373,4 +1363,77 @@ async fn context_sources_pin_explicit_and_default_branches_and_name_missing_repo
         .to_string();
     assert!(error.contains("acme/library"), "{error}");
     assert!(!error.contains("context-secret"));
+}
+
+#[tokio::test]
+async fn memory_export_github_keys_match_explicit_and_implicit_runtime_sources() {
+    for name in ["owner/repo", "Owner/Repo"] {
+        assert_memory_export_github_keys(name).await;
+    }
+}
+
+async fn assert_memory_export_github_keys(name: &str) {
+    use openengine_cluster_protocol::{
+        ResolvedSource, SourceRepositoryId, SourceBranchId, SourceRevisionId,
+    };
+    let source = ResolvedSource {
+        repository: SourceRepositoryId::new(name).unwrap(),
+        branch: SourceBranchId::new("main").unwrap(),
+        revision: SourceRevisionId::new("a".repeat(40)).unwrap(),
+        remote: resolved_remote(
+            &test_run_command(),
+            Path::new("."),
+            Some(&format!("https://github.com/{name}.git")),
+        )
+        .await
+        .unwrap(),
+        comparison: None,
+    };
+    assert!(
+        source.remote.is_none(),
+        "implicit GitHub admission omits the remote"
+    );
+    let keys = crate::native_v2_hosting::github_repository_keys(name).unwrap();
+    let workspace = std::path::Path::new("/unused");
+    assert_eq!(
+        keys[1],
+        crate::active_memory::runtime::repository_key_for_source(Some(&source), workspace)
+    );
+    for url in [
+        format!("git@github.com:{name}.git"),
+        format!("ssh://git@github.com/{name}.git"),
+        format!("https://github.com/{name}.git"),
+    ] {
+        let mut command = test_run_command();
+        command.repository = Some(RunRepository::Git(GitRemoteUrl::new(&url).unwrap()));
+        let mut explicit = source.clone();
+        explicit.remote = resolved_remote(&command, Path::new("."), Some(&url))
+            .await
+            .unwrap();
+        assert!(explicit.remote.is_some());
+        assert_eq!(
+            keys[0],
+            crate::active_memory::runtime::repository_key_for_source(Some(&explicit), workspace)
+        );
+    }
+    assert_ne!(keys[0], keys[1]);
+    assert!(
+        !keys.contains(&crate::active_memory::runtime::repository_key_for_source(
+            None, workspace
+        ))
+    );
+    let mut other = source;
+    other.remote = resolved_remote(
+        &test_run_command(),
+        Path::new("."),
+        Some("https://example.org/owner/repo.git"),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !keys.contains(&crate::active_memory::runtime::repository_key_for_source(
+            Some(&other),
+            workspace
+        ))
+    );
 }

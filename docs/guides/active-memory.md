@@ -42,12 +42,45 @@ Add these optional fields to your runtime JSON alongside `harness`, `provider`, 
   accepts 1–64000. One approximate token permits four UTF-8 bytes, including formatting. There is
   no cumulative conversation or run budget.
 - `sourceNode` selects the agent whose model, provider and connections the postmortem uses.
-  Omit it to use the first worker, or the first agent verifier if there is no worker.
+  With neither `sourceNode` nor `runtime`, Zeroshot selects the first agent worker in graph order,
+  then the first agent verifier. If neither exists, it skips the postmortem without a warning.
 - `timeoutMs` defaults to ten minutes and accepts 1–600000 milliseconds. Startup, investigation and
   all batches and retries share that deadline. Completed specialist work can publish after another
   specialist times out; an incomplete maintenance specialist publishes none of its decisions.
 
 `budgetBytes` is replaced by the two injection limits; remove it from saved runtime JSON when upgrading.
+
+### Use an independent model
+
+For a script-only graph, or to review a run with a different model, set
+`globalAgents.postmortem.runtime` and omit `sourceNode`. For example, use this fragment in
+the runtime file to send all postmortem specialists to Codex.
+
+```json
+{
+  "globalAgents": {
+    "postmortem": {
+      "runtime": {
+        "kind": "agent",
+        "lane": { "harness": "codex", "provider": "openai" },
+        "model": "gpt-6.1-sol",
+        "effort": "medium"
+      }
+    }
+  }
+}
+```
+
+Omit `lane` to use the run's default harness and provider. Standard agent model limits,
+`harnessConfig` and `connections` apply. Each specialist starts a separate session. Leave
+`sessionScope` unset or choose `execution`. A named target must advertise
+[`openengine.postmortem-runtime/v1`](../reference/target-runtime.md#discovery-and-sizes).
+
+The run checks the agent's connection requirements before starting. Missing credentials
+fail admission without falling back to another model. Disabling the postmortem or both memory
+scopes keeps these settings dormant. Script evidence includes observed completion positions,
+execution metadata and redacted logs. Raw script records are excluded. An agent that receives a
+script result can still include it in its own evidence.
 
 These settings apply per run, so saved profiles can use different policies. Postmortem model usage
 counts toward the run total. An ordinary postmortem failure appears in the logs and does not change
@@ -111,6 +144,52 @@ Executable updates and normal run cleanup preserve memory. There are no automati
 built-in undo for changed or retired lessons. To back up or move it, stop all zeroshot processes
 using the store and copy the whole `active-memory/` directory, including SQLite journal files.
 Restore it while those processes are stopped.
+
+## Export lessons during a run
+
+`memory list` prints one JSON document containing active lessons, including lessons for unrelated
+graphs. It works while runs publish new lessons and needs no run history or model connection.
+
+```bash
+zeroshot memory list --json > lessons.json
+zeroshot memory list --repository owner/repo
+zeroshot memory list --target docker --repository owner/repo --scope repository
+zeroshot memory list --target platform --repository-id repo:YOUR_ID --scope graph
+zeroshot memory list --graph-hash aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+```
+
+JSON is the default; `--json` is explicit and optional. Omitting filters exports the whole authorized
+store, including graphs without a repository. `--repository` accepts a GitHub `owner/name` using the
+admitted spelling. It checks both native GitHub identity namespaces. If both are retained, even when
+one has only deleted lessons, the command fails and lists safe candidate IDs for `--repository-id`.
+An exact repository filter includes repository-qualified graph lessons and excludes unqualified
+graphs. Names are never matched by display labels, paths or other forges.
+
+`--scope repository|graph` defaults to both. `--graph-hash` accepts a 64-character lowercase SHA-256,
+implies graph scope and conflicts with `--scope repository`. All filters intersect. No matches,
+a missing local database or an absent authorized organization namespace returns
+`{"format_version":1,"lessons":[]}`. Unsupported target access, missing hosted schema/backend,
+unreadable storage and corrupt or oversized snapshots are errors, with a nonzero exit status.
+
+The result is a complete snapshot sorted by lesson ID, bounded to 10,000 active lessons and 64 MiB
+of UTF-8 JSON. It contains no evidence, deletion history or matching details. `repository_id` is the
+stored identity; `repository` is a verified owner/name when known, otherwise null. An export by name
+uses that name; local queries without trusted alias metadata return null. Older lessons can lack
+repository associations or creation/update times. Times, when known, are UTC Unix milliseconds.
+Edits advance each lesson's revision even within one millisecond. This is a snapshot, not a sync
+cursor or a restorable SQLite backup.
+
+Local listing opens an existing database read-only, validates schema and records in one WAL-aware
+transaction, and never initializes, migrates or repairs storage. SQLite may coordinate through
+transient WAL sidecars. If it cannot safely read the snapshot, export fails. A later normal writable
+open atomically upgrades old stores; historical timestamps remain null, and future writes record
+times. Older writers must be upgraded before writing the new schema.
+
+Named targets must advertise `openengine.memory-export/v1`; there is no local fallback. Standalone
+Direct targets expose their configured shared store under their fixed target identity. Private task
+listeners and generic hosted listeners refuse this route. Platform supplies its own authorized
+organization endpoint, with existing authentication and delegation permissions. The CLI refuses
+partial responses and cross-origin redirects. See the [shared HTTP contract](../reference/active-memory.md#memory-export-v1).
 
 ## Initialize from local history
 

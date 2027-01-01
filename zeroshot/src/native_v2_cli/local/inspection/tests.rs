@@ -448,6 +448,9 @@ async fn inspection_leaves_read_only_running_lost_and_finished_directories_uncha
             let mut logs = fixture
                 .backend
                 .inspect_logs(RunLogsParams {
+                    no_follow: false,
+                    tail: None,
+                    through_cursor: None,
                     part_id: None,
                     run_id: fixture.id.clone(),
                     from_cursor: None,
@@ -585,7 +588,7 @@ async fn list_skips_a_run_directory_without_a_ledger() {
         .unwrap();
     let listed = fixture
         .backend
-        .run_list(None, RunListParams::default())
+        .run_list(None, HostedRunListPageParams::default())
         .await
         .unwrap();
     assert_eq!(listed.runs.len(), 1);
@@ -820,6 +823,7 @@ impl ClusterBackend for LiveController {
             at_cursor: stopped.at_cursor,
             status: stopped.status,
             controller: None,
+            delivery_status: stopped.delivery_status,
             workspace_recovery: stopped.workspace_recovery,
         })
     }

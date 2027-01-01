@@ -1,9 +1,9 @@
 use openengine_cluster_protocol::{
     ConnectionDeleteRequest, ConnectionKey, ConnectionListRequest, ConnectionScope,
-    ConnectionSetRequest, EnvironmentVariableName, StackId, RunForceParams, RunId, RunListParams,
-    RunLogsParams, RunProfileDefaultRequest, RunProfileListRequest, RunProfileName,
-    RunProfileRunRequest, RunProfileScope, RunProfileSelector, RunProfileSetRequest,
-    RunStatusParams, RunWatchParams, StaticConnectionValues,
+    ConnectionSetRequest, EnvironmentVariableName, StackId, RunForceParams, RunId,
+    HostedRunListPageParams, RunLogsParams, RunProfileDefaultRequest, RunProfileListRequest,
+    RunProfileName, RunProfileRunRequest, RunProfileScope, RunProfileSelector,
+    RunProfileSetRequest, RunStatusParams, RunWatchParams, StaticConnectionValues,
 };
 use openengine_cluster_testkit::assertions::{AssertError, AssertValue};
 
@@ -33,6 +33,7 @@ fn profile_operations() -> (
         set_default: true,
     };
     let run = RunProfileRunRequest {
+        requests: None,
         profile_name: None,
         environment_name: None,
         workspace: None,
@@ -159,6 +160,30 @@ fn hosted_connector(
     NativeV2TargetConnector::new(registry, authority, FakeDialer::default())
 }
 
+#[tokio::test]
+async fn inbox_in_resolved_profile_requires_support_before_submission() {
+    let authority = FakeAuthority::new("ws://127.0.0.1:1/native-v2/oecp");
+    let connector = hosted_connector(authority.clone());
+    let mut request = run_request();
+    request.profile = Some(RunProfileSelector {
+        scope: RunProfileScope::User,
+        name: RunProfileName::new("campaign").assert_value(),
+    });
+    request.intent.graph = serde_json::from_str(include_str!(
+        "../../../../docs/assets/request-inbox/campaign.graph.json"
+    ))
+    .assert_value();
+    assert!(
+        connector
+            .submit("platform", request)
+            .await
+            .assert_error()
+            .to_string()
+            .contains("openengine.request-inbox/v1")
+    );
+    assert!(authority.calls().is_empty());
+}
+
 #[test]
 fn target_origins_match_the_existing_hosted_cli_contract() {
     assert_eq!(
@@ -183,6 +208,7 @@ fn target_origins_match_the_existing_hosted_cli_contract() {
 #[test]
 fn target_access_is_explicit_and_hosted_remains_the_default() {
     let hosted = prepare_target(TargetAdd {
+        allow_offline: false,
         name: "platform".to_owned(),
         url: "https://target.example".to_owned(),
         direct: false,
@@ -191,6 +217,7 @@ fn target_access_is_explicit_and_hosted_remains_the_default() {
     assert!(matches!(hosted.access, TargetAccess::Hosted { .. }));
 
     let direct = prepare_target(TargetAdd {
+        allow_offline: false,
         name: "vm".to_owned(),
         url: "http://127.0.0.1:8080".to_owned(),
         direct: true,
@@ -488,7 +515,7 @@ async fn connector_preserves_hosted_lifecycle_failures_without_fallback() {
     let run_id = RunId::new("run-hosted");
     let errors = [
         connector
-            .hosted_run_list("platform", RunListParams {})
+            .hosted_run_list("platform", HostedRunListPageParams::default())
             .await
             .assert_error(),
         connector
@@ -510,6 +537,9 @@ async fn connector_preserves_hosted_lifecycle_failures_without_fallback() {
             .hosted_run_logs(
                 "platform",
                 RunLogsParams {
+                    no_follow: false,
+                    tail: None,
+                    through_cursor: None,
                     part_id: None,
                     run_id: run_id.clone(),
                     from_cursor: None,
@@ -929,6 +959,7 @@ async fn standalone_profile_retry_namespace_tracks_the_complete_target_record() 
             ..target.clone()
         },
         TargetRecord {
+            allow_offline: false,
             id: uuid::Uuid::now_v7().to_string(),
             ..target.clone()
         },

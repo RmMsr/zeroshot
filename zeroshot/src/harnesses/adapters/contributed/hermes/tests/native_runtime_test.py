@@ -1,11 +1,12 @@
 """Offline contracts for Hermes framing, usage completeness, and startup custody."""
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -106,6 +107,15 @@ class NativeConfigurationTests(unittest.TestCase):
 
 
 class RuntimeProtocolTests(unittest.TestCase):
+    def test_tool_activity_carries_only_a_bounded_identity_and_completion(self):
+        events = []
+        bridge = runtime.Runtime(lambda kind, **event: events.append((kind, event)))
+        for call_id in (None, "", "x" * 1025, "call-123"):
+            bridge.tool_activity(call_id, False)
+        bridge.tool_activity("call-123", True)
+        self.assertEqual(events, [("tool_activity", {"callId": "call-123", "completed": completed})
+                                  for completed in (False, True)])
+
     def test_rejects_truncated_and_oversized_control_frames(self):
         for wire in (b'{"type":"stop"}', b'x' * (runtime.MAX_FRAME + 1)):
             with self.assertRaises(runtime.BridgeError):
@@ -170,9 +180,12 @@ class FailureDiagnosticTests(unittest.TestCase):
         self.assertEqual(len(fields["error"]), 4096)
 
     def test_native_rejection_reasons_cross_the_private_bridge_without_text_matching(self):
-        for reason in ("auth", "auth_permanent", "model_not_found", "model_entitlement"):
+        for reason in ("auth", "auth_permanent", "model_not_found", "model_entitlement",
+                       "rate_limit", "upstream_rate_limit", "billing", "overloaded", "server_error", "timeout"):
             self.assertEqual(self.bridge.failure_error({"failed": True, "failure_reason": reason}),
                              {"failure_reason": reason})
+        for flag in ("partial", "interrupted"):
+            self.assertEqual(self.bridge.failure_error({"failed": True, flag: True, "failure_reason": "timeout"}), {})
         self.assertEqual(self.bridge.failure_error({"failed": True, "failure_reason": "unknown"}), {})
         self.assertEqual(self.bridge.failure_error({"completed": True, "failure_reason": "auth"}), {})
 
@@ -184,6 +197,84 @@ class FailureDiagnosticTests(unittest.TestCase):
             for flag in ("partial", "interrupted"):
                 self.assertEqual(self.bridge.failure_error({flag: True, "error": "native stop reason"}),
                                  {"error": "native stop reason"})
+
+
+class SessionStoreTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.legacy = self.root / "hermes.sqlite"
+        self.current = self.root / "state.db"
+        store = ModuleType("persistence_assembly")
+        store.profile_scope = lambda home: home
+        store.open_persistence = self.open_persistence
+        self.opens = []
+        modules = patch.dict(sys.modules, {"persistence_assembly": store})
+        modules.start()
+        self.addCleanup(modules.stop)
+
+    def open_persistence(self, scope, eager):
+        self.opens.append((scope, eager))
+        with closing(sqlite3.connect(scope / "state.db")) as db:
+            return db.execute("SELECT text FROM messages").fetchall()
+
+    def test_interrupted_legacy_restore_recovers_wal_only_messages_on_retry(self):
+        with closing(sqlite3.connect(self.root / "source")) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+            db.execute("CREATE TABLE messages (text TEXT)")
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            db.execute("INSERT INTO messages VALUES ('remember me')")
+            db.commit()
+            for suffix in ("", "-wal", "-shm"):
+                shutil.copyfile(self.root / ("source" + suffix), self.root / ("hermes.sqlite" + suffix))
+
+        with patch.object(Path, "rename", side_effect=OSError("interrupted")):
+            with self.assertRaisesRegex(OSError, "interrupted"):
+                runtime.open_store(self.current)
+        self.assertEqual(self.opens, [])
+        self.assertTrue(self.legacy.exists())
+        self.assertFalse(self.current.exists())
+
+        rename = Path.rename
+
+        def interrupt_after_rename(source, target):
+            rename(source, target)
+            raise OSError("interrupted after rename")
+
+        with patch.object(Path, "rename", interrupt_after_rename):
+            with self.assertRaisesRegex(OSError, "interrupted after rename"):
+                runtime.open_store(self.current)
+        self.assertEqual(self.opens, [])
+        self.assertTrue(self.current.exists())
+        for _ in range(2):
+            self.assertEqual(runtime.open_store(self.current), [("remember me",)])
+        self.assertEqual(self.opens, [(self.root, True)] * 2)
+        self.assertFalse(list(self.root.glob("hermes.sqlite*")))
+
+    def test_mixed_or_orphaned_files_never_open_the_new_database(self):
+        self.current.write_bytes(b"current")
+        for suffix in ("", "-wal", "-shm"):
+            with self.subTest(suffix=suffix):
+                old = self.root / ("hermes.sqlite" + suffix)
+                old.write_bytes(b"legacy")
+                with self.assertRaises(runtime.BridgeError):
+                    runtime.open_store(self.current)
+                self.assertEqual(old.read_bytes(), b"legacy")
+                old.unlink()
+        self.assertEqual(self.current.read_bytes(), b"current")
+        self.assertEqual(self.opens, [])
+
+    def test_busy_legacy_database_is_never_published(self):
+        with closing(sqlite3.connect(self.legacy)) as writer:
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("CREATE TABLE messages (text TEXT)")
+            writer.execute("BEGIN IMMEDIATE")
+            with self.assertRaises(runtime.BridgeError):
+                runtime.open_store(self.current)
+            self.assertTrue(self.legacy.exists())
+            self.assertFalse(self.current.exists())
+            self.assertEqual(self.opens, [])
 
 
 class CleanupDiagnosticTests(unittest.TestCase):
@@ -286,28 +377,29 @@ def native_kernel_proof():
 
 def native_costs_proof():
     sys.path.insert(0, os.environ["HERMES_SOURCE"])
-    import hermes_state_registry
-    from hermes_state import SessionDB
+    from persistence.conversation.usage import TokenCounts, UsageDelta
     manager = SimpleNamespace(_hooks={})
-    costs = runtime.Costs(manager, SessionDB)
     with tempfile.TemporaryDirectory(prefix="zeroshot-hermes-costs-") as private:
-        path = Path(private) / "hermes.sqlite"
-        parent = SessionDB(db_path=path)
-        # As _open_child_session_db does for a delegated agent.
-        child = hermes_state_registry.acquire(path)
+        # The stores of a delegated agent can be another handle or those of another home.
+        stores = []
+        for home in ("parent", "child"):
+            (Path(private) / home).mkdir()
+            stores.append(runtime.open_store(Path(private) / home / "state.db"))
+        parent, child = stores
+        costs = runtime.Costs(manager, type(parent.usage))
         try:
-            assert child is not parent
             for store, session in ((parent, "parent"), (child, "child")):
                 manager._hooks["pre_api_request"][0]()
-                store.queue_token_counts(session, input_tokens=1, estimated_cost_usd=0.25, cost_status="estimated")
-                assert store.flush_token_counts()
+                store.usage.queue_usage(session, UsageDelta(
+                    tokens=TokenCounts(input_tokens=1), estimated_cost_usd=0.25, cost_status="estimated"))
+                assert store.usage.flush_usage()
             manager._hooks["pre_auxiliary_call"][0](aux_task="title_generation")
-            child.record_auxiliary_usage("child", "title_generation", input_tokens=1, estimated_cost_usd=0.5)
+            child.usage.record_auxiliary_usage(
+                "child", "title_generation", tokens=TokenCounts(input_tokens=1), estimated_cost_usd=0.5)
             assert costs.total() == 1.0, costs.total()
-            assert parent.auxiliary_usage_by_task("child")
         finally:
-            hermes_state_registry.release(child)
-            parent.close()
+            for store in stores:
+                store.close()
     print("native store costs observed")
 
 
@@ -386,8 +478,7 @@ def native_profile_proof():
     from agent import system_prompt
     from agent.memory_provider import spawn_context_thread
     from hermes_constants import get_hermes_home_override
-    from hermes_state import SessionDB
-    from tools.daemon_pool import DaemonThreadPoolExecutor
+    from agent.daemon_pool import DaemonThreadPoolExecutor
     home = Path(os.environ["HERMES_HOME"])
     original_environment = {name: os.environ.get(name) for name in ("HOME", "HERMES_HOME")}
     original_override = get_hermes_home_override()
@@ -398,8 +489,8 @@ def native_profile_proof():
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: profile-proof\ndescription: " + skill_marker + "\n---\nNative profile skill.\n")
     with tempfile.TemporaryDirectory(prefix="zeroshot-hermes-private-db-") as private:
-        db = SessionDB(db_path=Path(private) / "hermes.sqlite")
-        agent = SimpleNamespace(_session_db=db, load_soul_identity=True, skip_context_files=False,
+        db = runtime.open_store(Path(private) / "state.db")
+        agent = SimpleNamespace(_session_db=db, persistence=db, load_soul_identity=True, skip_context_files=False,
                                 valid_tool_names={"skills_list", "skill_view"}, platform="cli")
         assert system_prompt._agent_home(agent) == Path(private)
         assert soul_marker not in "\n".join(system_prompt._identity_parts(agent, None)[0])
@@ -438,7 +529,7 @@ def native_profile_proof():
                 assert runtime.main() == 0
             assert get_hermes_home_override() == original_override
             assert {name: os.environ.get(name) for name in original_environment} == original_environment
-            assert db.db_path == Path(private) / "hermes.sqlite"
+            assert (Path(private) / "state.db").is_file()
             os.write(original_stdout, b"native SOUL and skills preserved\n")
         finally:
             os.close(original_stdout)
@@ -525,7 +616,7 @@ def converse(bridge, conversation):
     policy.policy_scope = lambda _policy: nullcontext()
     bridge.usage = SimpleNamespace(begin=lambda _agent: None, result=lambda _result: None)
     bridge.authority = SimpleNamespace(auxiliary_scope=lambda _agent: nullcontext())
-    bridge.db = SimpleNamespace(get_messages_as_conversation=lambda _session: [])
+    bridge.db = SimpleNamespace(messages=SimpleNamespace(read_conversation=lambda _session: []))
     bridge.agent.session_id, bridge.agent.run_conversation = "worker", conversation
     with patch.dict("sys.modules", {"gateway": ModuleType("gateway"), "gateway.session_policy": policy}):
         bridge.prompt("text")
@@ -603,8 +694,8 @@ class CostTests(unittest.TestCase):
 
         # Costs patches the class, so each test has its own.
         class Store:
-            def queue_token_counts(self, session, **usage):
-                rows.append((self, usage))
+            def queue_usage(self, session, delta):
+                rows.append((self, vars(delta)))
 
             def record_auxiliary_usage(self, session, task, **usage):
                 rows.append((self, usage))
@@ -617,8 +708,8 @@ class CostTests(unittest.TestCase):
 
     def call(self, usd, status="estimated", store=None):
         self.fire("pre_api_request", api_request_id="request")
-        (store or self.store).queue_token_counts(
-            "worker", estimated_cost_usd=usd, cost_status=status, input_tokens=11)
+        (store or self.store).queue_usage(
+            "worker", SimpleNamespace(estimated_cost_usd=usd, cost_status=status))
 
     def auxiliary(self, usd):
         self.fire("pre_auxiliary_call", aux_task="title_generation")
@@ -656,7 +747,8 @@ class CostTests(unittest.TestCase):
             "title without a price": lambda: self.auxiliary(None),
             "title without usage": missing_title,
             "image without a price": lambda: self.image(None),
-            "main record without a price": lambda: self.store.queue_token_counts("worker"),
+            "main record without a price": lambda: self.store.queue_usage(
+                "worker", SimpleNamespace(estimated_cost_usd=None, cost_status=None)),
         }
         for name, work in hidden.items():
             with self.subTest(name):

@@ -26,7 +26,7 @@ const DISCOVERY: (&str, &str) = ("GET", "/.well-known/zeroshot-native-v2");
 const OAUTH_METADATA: (&str, &str) = ("GET", "/oauth/metadata");
 const TOKEN: (&str, &str) = ("POST", "/oauth/token");
 const SESSION: (&str, &str) = ("GET", "/session");
-const RUN: (&str, &str) = ("POST", "/native-v2/v5/run");
+const RUN: (&str, &str) = ("POST", "/native-v2/v6/run");
 const PROFILE_SET: (&str, &str) = ("POST", "/native-v2/profiles/set");
 const RUN_RECEIPT: &str = r#"{"runId":"018f5e78-7f95-7c22-8d98-3f15af20c991"}"#;
 
@@ -739,6 +739,7 @@ mod wire_contract {
             "{error}"
         );
         let profile = openengine_cluster_protocol::RunProfileRunRequest {
+            requests: None,
             profile_name: None,
             environment_name: None,
             run_id: request.run_id,
@@ -791,6 +792,7 @@ async fn old_hosted_target_refuses_profile_git_source_and_resume_credentials_bef
         hosted_authority_with(HostedCapability::Git(None)).await;
     let request = generic_git_request(true, false);
     let profile = openengine_cluster_protocol::RunProfileRunRequest {
+        requests: None,
         profile_name: None,
         environment_name: None,
         workspace: None,
@@ -1356,24 +1358,31 @@ async fn launch_names_are_sent_only_to_targets_with_the_exact_capability() {
     }
 }
 
+async fn profile_target_with_extension(
+    key: &'static str,
+    marker: Option<&'static str>,
+) -> RecordingTarget {
+    RecordingTarget::spawn(move |request, origin, tokens| {
+        match (request.method.as_str(), request.path.as_str()) {
+            DISCOVERY => {
+                let mut discovery = hosted_document(origin);
+                if let Some(kind) = marker {
+                    discovery["extensions"][key] = json!({"kind":kind});
+                }
+                ("200 OK", discovery.to_string())
+            }
+            ("POST", "/native-v2/profiles/run") => ("200 OK", RUN_RECEIPT.into()),
+            _ => hosted_response(request, origin, tokens, false),
+        }
+    })
+    .await
+}
+
 #[tokio::test]
 async fn launch_names_profile_requests_keep_old_hosted_targets_compatible() {
     use openengine_cluster_protocol::{RunProfileRunRequest, RUN_LAUNCH_NAMES_KIND};
     for marker in [None, Some("unknown/v1"), Some(RUN_LAUNCH_NAMES_KIND)] {
-        let server = RecordingTarget::spawn(move |request, origin, tokens| {
-            match (request.method.as_str(), request.path.as_str()) {
-                DISCOVERY => {
-                    let mut discovery = hosted_document(origin);
-                    if let Some(kind) = marker {
-                        discovery["extensions"]["run_launch_names"] = json!({"kind":kind});
-                    }
-                    ("200 OK", discovery.to_string())
-                }
-                ("POST", "/native-v2/profiles/run") => ("200 OK", RUN_RECEIPT.into()),
-                _ => hosted_response(request, origin, tokens, false),
-            }
-        })
-        .await;
+        let server = profile_target_with_extension("run_launch_names", marker).await;
         let root = temp_root();
         let (record, authority) = authenticated_authority(&root, &server.origin).await;
         let request: RunProfileRunRequest = serde_json::from_value(json!({
@@ -1404,3 +1413,67 @@ async fn launch_names_profile_requests_keep_old_hosted_targets_compatible() {
 
 #[path = "runtime_lanes/recovery_v2.rs"]
 mod recovery_v2;
+
+#[path = "runtime_lanes/environments.rs"]
+mod environments;
+
+#[tokio::test]
+async fn log_selection_requires_exact_direct_capability_before_any_stream() {
+    use openengine_cluster_protocol::{LOG_SELECTION_KIND, RunId, TargetOecpSessionRequest};
+    for hosted in [false, true] {
+        for marker in [None, Some("unknown/v1"), Some(LOG_SELECTION_KIND)] {
+            let server = RecordingTarget::spawn(move |request, origin, _| {
+                if (request.method.as_str(), request.path.as_str()) == ("POST", "/native-v2/oecp-session") {
+                    assert!(!hosted && marker == Some(LOG_SELECTION_KIND));
+                    assert_eq!(serde_json::from_str::<Value>(&request.body).assert_value(), json!({"runId":"run-1"}));
+                    return ("200 OK", json!({"endpoint":format!("{}/native-v2/oecp", origin.replacen("http:", "ws:", 1))}).to_string());
+                }
+                assert_eq!((request.method.as_str(), request.path.as_str()), DISCOVERY);
+                let mut document = if hosted {
+                    serde_json::from_str::<Value>(&hosted_discovery(origin)).assert_value()
+                } else {
+                    serde_json::to_value(TargetDiscoveryDocument::direct(
+                        TargetAuthentication::None,
+                    ))
+                    .assert_value()
+                };
+                if let Some(kind) = marker {
+                    document["extensions"]["log_selection"] = json!({"kind":kind});
+                }
+                ("200 OK", document.to_string())
+            })
+            .await;
+            let root = temp_root();
+            let authority = test_http_authority(root.path("locks"));
+            let target = if hosted {
+                hosted_target("prod", &server.origin)
+            } else {
+                direct_target(&server.origin)
+            };
+            let result = authority
+                .log_selection_session(
+                    &target,
+                    &TargetOecpSessionRequest {
+                        run_id: Some(RunId::new("run-1")),
+                    },
+                )
+                .await;
+            if !hosted && marker == Some(LOG_SELECTION_KIND) {
+                result.assert_value();
+            } else {
+                assert!(
+                    result
+                        .assert_error()
+                        .to_string()
+                        .contains("log-selection/v1")
+                );
+            }
+            let expected = if !hosted && marker == Some(LOG_SELECTION_KIND) {
+                vec![DISCOVERY, ("POST", "/native-v2/oecp-session")]
+            } else {
+                vec![DISCOVERY]
+            };
+            assert_eq!(routes(&server.stop()), expected);
+        }
+    }
+}

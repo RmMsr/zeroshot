@@ -10,8 +10,7 @@ use super::*;
 use crate::source_code_provider::{
     SourceDeliverySnapshot, SourceHeadReconciliation, SourceMergeRequestOutcome,
     SourceReconciliationOutcome, SourceReviewCheckpoint, SourceReviewLinks,
-    SourceReviewObservation, SourceReviewReceipt, SourceTargetIntegration,
-    SourceTargetReconciliation,
+    SourceReviewObservation, SourceReviewReceipt,
 };
 
 const START: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -101,11 +100,12 @@ impl SourceDeliveryAuthority for FakeForge {
         }
     }
 
-    async fn reconcile_delivery_target(
+    async fn observe_review_base(
         &self,
-        _: SourceTargetReconciliation<'_>,
+        _: &Path,
+        _: &crate::source_code_provider::DeliveryTarget,
         _: SourceDeliveryCredential<'_>,
-    ) -> Result<SourceTargetIntegration, SourceDeliveryError> {
+    ) -> Result<Option<String>, SourceDeliveryError> {
         Err(SourceDeliveryError::Rejected)
     }
 

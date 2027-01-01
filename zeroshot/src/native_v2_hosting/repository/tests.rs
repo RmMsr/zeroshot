@@ -260,15 +260,20 @@ fn checkout_cleanup_rejects_nonempty_or_replaced_staging() {
 #[tokio::test]
 async fn checkout_commands_share_one_deadline_and_retain_timeout_output() {
     let root = TestDirectory::new("checkout-total-deadline");
+    root.write_executable(
+        "sleep",
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$0.calls\"\nPATH=/usr/bin:/bin\nexport PATH\nexec sleep \"$@\"\n",
+    );
     let program = root.write_executable(
         "git-slow",
-        "#!/bin/sh\n/usr/bin/printf 'checkout progress\n' >&2\n/usr/bin/sleep 0.2\n",
+        "#!/bin/sh\nPATH=\"${0%/*}:/usr/bin:/bin\"\nexport PATH\nprintf 'checkout progress\n' >&2\nsleep 0.2\n",
     );
     let deadline = Instant::now() + Duration::from_secs(1);
     let git = git_process(&program, deadline);
     git.run(None, &[]).await.assert_value();
     tokio::time::sleep_until(deadline - Duration::from_millis(100)).await;
     let error = git.run(None, &[]).await.assert_error();
+    assert_eq!(root.read("sleep.calls"), "0.2\n0.2\n");
     let RepositoryInstallError::Git(failure) = error else {
         panic!("expected captured Git timeout");
     };
@@ -358,6 +363,7 @@ fn cleanup_stops_at_the_original_deadline() {
 
 fn git_process(program: &Path, deadline: Instant) -> GitProcess<'_> {
     GitProcess {
+        proxy: std::sync::LazyLock::force(&EMPTY_PROXY),
         program,
         token: None,
         identity: None,
@@ -367,3 +373,6 @@ fn git_process(program: &Path, deadline: Instant) -> GitProcess<'_> {
         deadline,
     }
 }
+
+static EMPTY_PROXY: std::sync::LazyLock<std::collections::BTreeMap<String, String>> =
+    std::sync::LazyLock::new(Default::default);

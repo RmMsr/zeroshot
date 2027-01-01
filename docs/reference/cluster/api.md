@@ -14,7 +14,18 @@ This page is generated from the checked-in OpenRPC document. Method names, param
   <li><a href="../compiled-ir.schema.json" download>Compiled graph IR schema</a></li>
   <li><a href="../worker.schema.json" download>Worker schema</a></li>
   <li><a href="../run-observation.schema.json" download>Run observation schema</a></li>
+  <li><a href="../hosted-run-list-page.schema.json" download>Hosted run list page schema</a></li>
 </ul>
+
+## Hosted run inventory
+
+Hosted `list` requires the optional discovery sibling `extensions.hosted_run_list_page` with exact kind `zeroshot.hosted-run-list-page/v1` and route `/native-v2/run-list-page`. Missing or incompatible discovery refuses listing before any inventory GET. Other hosted operations keep their existing capabilities.
+
+Each GET returns one newest-first page: `{runs: [...], nextCursor?: string}`. `limit` is an ASCII decimal integer from 1 to 50 (default 20); `cursor` is an opaque continuation of 1–512 ASCII base64url characters without padding. Raw queries are limited to 1,024 bytes; empty, duplicate, unknown or malformed parameters are rejected. A continuation may change the limit. `nextCursor` is omitted at exhaustion, and never accompanies an empty page. Cursors preserve the boundary when newer runs arrive, including tied creation times.
+
+Successful UTF-8 JSON responses are capped at 262144 bytes, including the envelope and cursor. Oversized pages return 413; try a smaller limit. At limit 1, the entry cannot fit. Invalid or stale cursors return 400. The CLI prints one page and never falls back to the legacy list. Local and direct listings retain their inventory format and reject explicit paging flags.
+
+Discovery `zeroshot.native-v2-target/v7`, `hosted_runs` `zeroshot.hosted-runs/v6`, its legacy list URL and OECP `run/list` remain unchanged by pagination. Legacy hosted listing returns a complete inventory only within its count, work and byte budgets; it refuses overflow with upgrade guidance instead of returning a partial list.
 
 ## Generic subscription framing
 
@@ -26,6 +37,10 @@ This page is generated from the checked-in OpenRPC document. Method names, param
 | <code>event</code> | <a href="../schema.json#/$defs/EventNotification"><code>schema.json#/$defs/EventNotification</code></a> |
 | <code>subscription/cancel</code> | <a href="../schema.json#/$defs/SubscriptionCancelParams"><code>schema.json#/$defs/SubscriptionCancelParams</code></a> |
 | <code>subscription/closed</code> | <a href="../schema.json#/$defs/SubscriptionClosedNotification"><code>schema.json#/$defs/SubscriptionClosedNotification</code></a> |
+
+## Delivery status
+
+Set `includeDeliveryStatus` to `true` on the JSON-RPC request envelope, alongside `params`, for `run/status`, `run/list`, `run/watch`, `run/force` or `run/suspend`. The flag applies to that request or watch subscription only. Each run projection can then include `deliveryStatus`, the last confirmed observation for its published head. Use `observedAt` to judge freshness. An absent field means no observation was provided. Only `mergeQueue: queued` confirms queue membership. Pending checks alone say nothing about admission.
 
 ## Methods
 
@@ -39,7 +54,7 @@ This page is generated from the checked-in OpenRPC document. Method names, param
 
 | Name | Required | Schema |
 | --- | --- | --- |
-| <code>protocolVersion</code> | Yes | <code>{&quot;const&quot;:&quot;openengine.cluster/v5&quot;,&quot;type&quot;:&quot;string&quot;}</code> |
+| <code>protocolVersion</code> | Yes | <code>{&quot;const&quot;:&quot;openengine.cluster/v6&quot;,&quot;type&quot;:&quot;string&quot;}</code> |
 
 #### Result
 
@@ -345,6 +360,9 @@ This method has no parameters.
 | <code>runId</code> | Yes | <code>{&quot;type&quot;:&quot;string&quot;}</code> |
 | <code>fromCursor</code> | No | <code>{&quot;type&quot;:[&quot;string&quot;,&quot;null&quot;]}</code> |
 | <code>execution</code> | No | <code>{&quot;maxLength&quot;:128,&quot;minLength&quot;:1,&quot;pattern&quot;:&quot;^[^\\u0000-\\u001f\\u007f-\\u009f]+$&quot;,&quot;type&quot;:[&quot;string&quot;,&quot;null&quot;]}</code> |
+| <code>noFollow</code> | No | <code>{&quot;description&quot;:&quot;Stop at the captured retained head instead of following new records.&quot;,&quot;type&quot;:&quot;boolean&quot;}</code> |
+| <code>tail</code> | No | <code>{&quot;description&quot;:&quot;Latest matching retained records, from 1 through 10000, before live delivery.&quot;,&quot;format&quot;:&quot;uint32&quot;,&quot;maximum&quot;:10000,&quot;minimum&quot;:1,&quot;type&quot;:[&quot;integer&quot;,&quot;null&quot;]}</code> |
+| <code>throughCursor</code> | No | <code>{&quot;description&quot;:&quot;Inclusive fixed boundary returned by a finite read; preserve on reconnect.&quot;,&quot;type&quot;:[&quot;string&quot;,&quot;null&quot;]}</code> |
 
 #### Result
 
@@ -450,7 +468,7 @@ This method has no parameters.
 
 ### <code>inbox/list</code>
 
-Read-only request inbox. Target discovery advertises request_ask (openengine.request-ask/v1). Targets with request_ids (openengine.request-ids/v1) support per-request selection and an enriched list. Reads leave execution state unchanged.
+Read-only request inbox. Target discovery advertises request_ask (openengine.request-ask/v1). Targets with request_ids (openengine.request-ids/v1) support per-request selection and an enriched list. The optional request_inbox (openengine.request-inbox/v1) extension supports private child requests visible only to their authenticated recipient run with current authority. Reads leave execution state unchanged.
 
 | Parameter structure | Transport | Server push | Inbound notifications |
 | --- | --- | --- | --- |
@@ -471,7 +489,7 @@ Read-only request inbox. Target discovery advertises request_ask (openengine.req
 
 ### <code>inbox/show</code>
 
-Read-only request inbox. Target discovery advertises request_ask (openengine.request-ask/v1). Targets with request_ids (openengine.request-ids/v1) support per-request selection and an enriched list. Reads leave execution state unchanged.
+Read-only request inbox. Target discovery advertises request_ask (openengine.request-ask/v1). Targets with request_ids (openengine.request-ids/v1) support per-request selection and an enriched list. The optional request_inbox (openengine.request-inbox/v1) extension supports private child requests visible only to their authenticated recipient run with current authority. Reads leave execution state unchanged.
 
 | Parameter structure | Transport | Server push | Inbound notifications |
 | --- | --- | --- | --- |

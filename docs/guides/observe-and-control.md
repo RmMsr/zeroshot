@@ -46,6 +46,10 @@ its attempt count; decision values are shown as recorded and never judged.
 For a direct target, open `/ui/` on its configured public origin. Closing either browser view
 leaves the run active.
 
+<span id="replay-a-repository-on-the-map-beta"></span><span id="save-a-replay-as-an-mp4"></span>For
+repository history replay, [MP4 export](../world/render.md) and live factory maps, see
+[World](../world/index.md).
+
 ## Foreground and detached submission
 
 `zeroshot run` follows the durable event stream by default and writes NDJSON. Add `--detach` to
@@ -91,6 +95,33 @@ zeroshot status RUN_ID
 A run ID belongs to the controller or target that created it. Pass `--target NAME` when reading one
 from a named target. Finished status separates graph-authored `terminalResult.output` from optional
 runtime-confirmed `metadata.deliveryReceipt`; graphs without delivery omit the receipt.
+
+After Git delivery confirms a push or observes a review, `deliveryStatus` appears alongside
+`status` in status, list and watch results from supporting targets. It describes the last observed
+head revision. For example, a run can be `running` while a worker repairs a failure on an open PR.
+
+```json
+{
+  "deliveryStatus": {
+    "provider": "source.github",
+    "repository": "example/api",
+    "headBranch": "fix/retry",
+    "headRevision": "0123456789abcdef0123456789abcdef01234567",
+    "pullRequestId": "42",
+    "url": "https://github.com/example/api/pull/42",
+    "state": "open",
+    "checks": "failed",
+    "mergeQueue": "inactive",
+    "observedAt": 1797650400000
+  }
+}
+```
+
+States are `pushed`, `open`, `conflict`, `closed` and `merged`. When available, `checks` reports
+`not_required`, `pending`, `passed` or `failed`. Pending can include a wait for merge policy.
+`mergeQueue` is `queued` or `inactive` only when the adapter can confirm membership. An omitted
+field means unknown or unsupported. `observedAt` is the observation time in Unix milliseconds.
+A finished run does not poll the forge for later changes.
 
 When the graph ends, `status` and `list` expose its recorded outcome as `status.graphResult`,
 using the same shape as `terminalResult`, while `phase` remains `running` during the Active Memory
@@ -236,6 +267,21 @@ zeroshot logs RUN_ID --after LOG_CURSOR
 Cursors are opaque, so store the last fully consumed value and pass it back unchanged.
 `logs --execution EXECUTION_REF` restricts output to one execution selector from status.
 
+For local runs and direct targets (including Docker and Helm deployments), use `--no-follow`
+to print records through a fixed retained position captured when the read begins, then exit.
+Later records are excluded, and no matching records is a successful empty result. Use `--tail N`
+with an integer from 1 through 10000 to print the latest N matching retained records in chronological
+order, then follow new records. Combine both flags to inspect recent activity once:
+
+```console
+zeroshot logs RUN_ID --tail 20 --no-follow
+zeroshot logs RUN_ID --execution EXECUTION_REF --after LOG_CURSOR --tail 20 --no-follow
+```
+
+The exclusive `--after` cursor and `--execution` filter apply before counting. Without these flags,
+logs keep their existing replay and follow behavior. Hosted targets and older direct targets that
+do not advertise log selection reject these flags before streaming. `--verdicts` is not supported.
+
 `watch` exits 0 when the run succeeded or suspended. When the run finished failed, it prints the same failure
 summary on stderr as a failed foreground `run` and exits 1, so a script can start a run with
 `--detach` and wait for its result with `zeroshot watch RUN_ID`. `logs` exits 0 when its stream
@@ -344,12 +390,16 @@ including after a model change, with the existing fresh-session fallback when re
 `--restart` begins at the original graph entry, including after an answer, resume or rewind.
 It removes the superseded graph history and appends the new work under the same run ID.
 
-Confirmed Claude account/session quota exhaustion fails promptly as `refusal`, with the affected
-node, available reset information and manual-resume guidance in `status` and terminal failure
-context. Resume after provider usage becomes available; Zeroshot does not wait or resume
-automatically. A clock hint without a date or timezone stays as supplied. Codex's message-only
-usage-limit errors retain their existing crash retries; see the
-[native failure signals](../reference/cluster/graph.md#graph-contract).
+A provider can temporarily throttle an agent or exhaust a subscription. During an automatic
+wait, the node stays active. The next attempt appears as `providerRetryAt` in Unix milliseconds
+on that execution in `status`, `list` and `watch`. The run logs explain the wait. No resume command
+is needed while the node is waiting. If the run fails with a quota refusal, check the reset
+hint and resume when usage is available. See [provider recovery](../reference/cluster/graph.md#provider-recovery).
+
+The CLI requests retry times automatically. Custom clients can opt in on each status, list,
+watch, force or suspend request. Set `includeProviderRetries` to `true` on the JSON-RPC envelope
+or send the `X-Zeroshot-Include-Provider-Retries: true` header over hosted HTTP. Older targets
+may omit the timestamp.
 
 Recovery keeps the current workspace by default, including edits made after failure. Direct
 targets keep their exact retained remote workspace. Graph selection does not restore files.

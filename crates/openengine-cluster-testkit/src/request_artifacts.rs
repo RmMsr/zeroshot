@@ -16,7 +16,10 @@ fn typed_artifact<T: DeserializeOwned + Serialize>(path: String, value: Value) -
 }
 pub(crate) fn artifacts() -> Vec<Artifact> {
     let root = "protocol/openengine-cluster/v1/fixtures/native_v2_observation";
-    let request = json!({"id":"request-1","text":"Ready to continue?","signals":{"decision":["approved","rejected"]},"output":{"kind":"record","fields":{"feedback":{"required":true,"type":{"kind":"string"}}}},"expiresAt":1763510400000u64});
+    let values: Value =
+        serde_json::from_str(include_str!("../../../tests/fixtures/request-values.json"))
+            .expect("selected issue fixture");
+    let request = json!({"id":"request-1","text":"Ready to continue?","values":values,"signals":{"decision":["approved","rejected"]},"output":{"kind":"record","fields":{"feedback":{"required":true,"type":{"kind":"string"}}}},"expiresAt":1763510400000u64});
     vec![
         typed_artifact::<InboxShowResult>(
             format!("{root}/inbox-show-with-files.json"),
@@ -24,7 +27,7 @@ pub(crate) fn artifacts() -> Vec<Artifact> {
             "state":"pending","request":{
                 "artifacts":{"report":{"kind":"managed","target":"direct-target",
                     "address":{"scope":{"kind":"run","runId":"run-1"},"path":"publications/publication-1/report"}}},
-                "id":request["id"],"text":request["text"],"signals":request["signals"],"output":request["output"],"expiresAt":request["expiresAt"]
+                "id":request["id"],"text":request["text"],"values":request["values"],"signals":request["signals"],"output":request["output"],"expiresAt":request["expiresAt"]
             }}),
         ),
         typed_artifact::<InboxShowResult>(
@@ -33,6 +36,19 @@ pub(crate) fn artifacts() -> Vec<Artifact> {
                 "state":"answered","request":request,
                 "answer":{"signals":{"decision":"approved"},"output":{"feedback":""}},
                 "answeredBy":{"kind":"service","displayName":"Review service"},"answeredAt":1762905600001u64}),
+        ),
+        json_artifact(
+            format!("{root}/private-request-discovery.json"),
+            serde_json::to_value(
+                openengine_cluster_protocol::TargetDiscoveryDocument::direct(
+                    openengine_cluster_protocol::TargetAuthentication::None,
+                )
+                .with_run_suspension()
+                .with_request_ask()
+                .with_request_ids()
+                .with_request_inbox(),
+            )
+            .expect("inbox discovery serialization"),
         ),
         json_artifact(
             format!("{root}/request-discovery.json"),
@@ -60,7 +76,7 @@ pub(crate) fn artifacts() -> Vec<Artifact> {
         ),
         typed_artifact::<RunVector>(
             format!("{root}/request-vector.json"),
-            json!({"id":"request-1","kind":"request","runId":"run-1","node":"approval","createdAt":1762905600000u64,"text":request["text"],"signals":request["signals"],"output":request["output"],"expiresAt":request["expiresAt"]}),
+            json!({"id":"request-1","kind":"request","runId":"run-1","node":"approval","createdAt":1762905600000u64,"text":request["text"],"values":request["values"],"signals":request["signals"],"output":request["output"],"expiresAt":request["expiresAt"]}),
         ),
         typed_artifact::<RunVector>(
             format!("{root}/answer-vector.json"),

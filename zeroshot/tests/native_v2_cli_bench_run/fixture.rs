@@ -52,7 +52,7 @@ impl Fixture {
         fixture.later = fixture.commit("later work", "later.txt", LATER_WORK);
         fixture.git(&["tag", "v1"]);
         fixture.agent("printf 'made by the agent\\n' > added.txt");
-        fixture.codex_version("0.155.0");
+        fixture.codex_version("0.178.0");
         fixture.write("graph.json", &local_graph::graph());
         fixture.write("runtime.json", &runtime());
         fixture.scenario("fix", json!({}));

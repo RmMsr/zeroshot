@@ -43,6 +43,7 @@ pub struct HarnessRegistration {
 /// One enabled catalog supplies validation, authoring, discovery and adapter construction.
 pub struct HarnessRegistry {
     entries: BTreeMap<&'static str, RegisteredHarness>,
+    pub(crate) chatgpt: bool,
 }
 
 struct RegisteredHarness {
@@ -80,15 +81,24 @@ impl HarnessRegistry {
     pub fn core() -> Self {
         let mut registry = Self {
             entries: BTreeMap::new(),
+            chatgpt: false,
         };
         super::adapters::core::register(&mut registry);
         registry
     }
 
+    pub(crate) fn direct(chatgpt: bool) -> Self {
+        Self {
+            chatgpt,
+            ..Self::core()
+        }
+    }
+
     #[must_use]
     pub fn local() -> Self {
         #[allow(unused_mut)]
-        let mut registry = Self::core();
+        // The CLI can author profiles for a direct target. Execution still needs a host login.
+        let mut registry = Self::direct(true);
         #[cfg(feature = "contributed-harnesses")]
         super::adapters::contributed::register(&mut registry);
         registry
@@ -134,16 +144,72 @@ impl HarnessRegistry {
         Ok(entry)
     }
 
+    pub(crate) fn validate_chatgpt(
+        &self,
+        binding: &openengine_cluster_protocol::NodeRuntimeBinding,
+        lane: &RuntimeLane,
+    ) -> Result<bool, HarnessError> {
+        let openengine_cluster_protocol::NodeRuntimeBinding::Agent {
+            harness_config: Some(config),
+            connections,
+            ..
+        } = binding
+        else {
+            return Ok(false);
+        };
+        if !crate::native_v2_codex::is_chatgpt(config) {
+            return Ok(false);
+        }
+        if !self.chatgpt || lane.harness_name() != "codex" || lane.provider_name() != "openai" {
+            return Err(HarnessError::Configuration(
+                "ChatGPT authentication requires Codex/OpenAI on a direct Docker or Helm target"
+                    .into(),
+            ));
+        }
+        if connections
+            .environment_names()
+            .any(|field| crate::native_v2_codex::auth_conflict(field.as_str()))
+        {
+            return Err(HarnessError::Configuration(
+                "ChatGPT authentication conflicts with a declared credential or endpoint".into(),
+            ));
+        }
+        Ok(true)
+    }
+
     pub fn validate_runtime(&self, runtime: &RuntimePlan) -> Result<(), HarnessError> {
         self.entry(&runtime.lane())?;
         for lane in runtime.lanes() {
             self.entry(&lane)?;
         }
-        for (name, binding) in runtime.nodes() {
+        let graph = runtime
+            .nodes()
+            .iter()
+            .map(|(name, binding)| (name.as_str(), binding));
+        let postmortem = runtime
+            .postmortem_runtime()
+            .map(|binding| ("globalAgents.postmortem", binding));
+        for (name, binding) in graph.chain(postmortem) {
+            if !binding.mcp().is_empty() {
+                let lane = runtime
+                    .effective_lane(binding)
+                    .ok_or_else(|| HarnessError::Configuration("missing MCP lane".into()))?;
+                let entry = self.entry(&lane)?;
+                if !matches!(entry.descriptor.source, HarnessSource::Core) {
+                    return Err(HarnessError::Configuration(format!(
+                        "node {name}: {} does not support managed MCP",
+                        lane.harness_name()
+                    )));
+                }
+                super::mcp::validate_selection(binding, lane.harness_name()).map_err(|detail| {
+                    HarnessError::Configuration(format!("node {name}: {detail}"))
+                })?;
+            }
             if let Some(config) = binding.harness_config() {
                 let lane = runtime.effective_lane(binding).ok_or_else(|| {
                     HarnessError::Configuration("agent lane is missing".to_owned())
                 })?;
+                self.validate_chatgpt(binding, &lane)?;
                 (self.entry(&lane)?.validate_config)(config).map_err(|detail| {
                     HarnessError::Configuration(format!(
                         "node `{name}` harness `{}`: {detail}",

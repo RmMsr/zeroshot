@@ -382,11 +382,14 @@ pub(crate) fn live_hosting_config(root: &TempRoot, lane: LiveLane) -> Production
                 .unwrap_or_else(|_| "/usr/bin/npx".to_owned()),
             vec![
                 "-y".to_owned(),
-                "@anthropic-ai/claude-code@2.1.310".to_owned(),
+                "@anthropic-ai/claude-code@2.1.353".to_owned(),
             ],
         )
     };
     ProductionHostingConfig {
+        mcp_resolver: None,
+        subscription_wait: false,
+        direct_chatgpt: None,
         workspace_files: None,
         file_store: None,
         suspension: None,
@@ -401,6 +404,7 @@ pub(crate) fn live_hosting_config(root: &TempRoot, lane: LiveLane) -> Production
         workspace_checkpoint_opt_out: false,
         delivery_validation: None,
         forge_network: Default::default(),
+        script_transport: Default::default(),
         copilot_executable: PathBuf::from("/usr/local/bin/copilot"),
         codex_executable,
         claude_executable,

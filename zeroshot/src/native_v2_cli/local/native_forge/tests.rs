@@ -583,6 +583,8 @@ fn local_selection_request(
     let submission = comment_submission("github.com", &["GH_TOKEN"]);
     crate::native_v2_cli::PreparedRunRequest {
         memory_identity: None,
+        environment_ref: None,
+        requests: None,
         context_sources: Vec::new(),
         run_id: openengine_cluster_protocol::RunId::new("native-source-selection"),
         intent: (&submission).into(),

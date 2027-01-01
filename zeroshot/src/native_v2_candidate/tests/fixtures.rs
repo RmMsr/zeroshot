@@ -40,6 +40,7 @@ pub(super) fn agent_binding(lane: Option<RuntimeLane>, model: &str) -> NodeRunti
         model: worker_catalog::ModelId::new(model).assert_value_with("model"),
         effort: Some(ReasoningEffort::Max),
         harness_config: None,
+        mcp: Default::default(),
         context_window: None,
         max_tokens: None,
         session_scope: SessionScope::Execution,
@@ -284,6 +285,7 @@ pub(super) fn harness_config(
             search_path: "/usr/bin:/bin".to_owned(),
             base_environment: BTreeMap::new(),
             host: crate::harnesses::HarnessHost::Contained {
+                chatgpt: None,
                 process_pool: HostedProcessPool::new(10_002, 10_002, 20_000)
                     .assert_value_with("pool"),
             },

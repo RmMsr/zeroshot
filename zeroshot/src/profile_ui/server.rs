@@ -101,6 +101,32 @@ impl UiService {
         observations: crate::native_v2_observability::NativeV2Observability,
         run_sizes: openengine_cluster_protocol::TargetRunSizesDiscovery,
     ) -> Result<Self, NativeV2CliError> {
+        Self::target_state(storage, public_origin, observations, run_sizes)
+            .map(|state| Self::new(state, true))
+    }
+
+    /// Mount the standalone editor with the running target's admission policy.
+    pub fn for_direct_target(
+        storage: PathBuf,
+        public_origin: &str,
+        controller: &crate::native_v2_platform::NativeV2PlatformController,
+    ) -> Result<Self, NativeV2CliError> {
+        let mut state = Self::target_state(
+            storage,
+            public_origin,
+            controller.observations(),
+            crate::native_v2_hosting::host_run_sizes(),
+        )?;
+        state.chatgpt = controller.harnesses.chatgpt;
+        Ok(Self::new(state, true))
+    }
+
+    fn target_state(
+        storage: PathBuf,
+        public_origin: &str,
+        observations: crate::native_v2_observability::NativeV2Observability,
+        run_sizes: openengine_cluster_protocol::TargetRunSizesDiscovery,
+    ) -> Result<UiState, NativeV2CliError> {
         if !storage.is_absolute() {
             return Err(NativeV2CliError::Local(
                 "target UI storage must be absolute".into(),
@@ -116,7 +142,7 @@ impl UiService {
             "target",
         )?;
         state.run_sizes = run_sizes;
-        Ok(Self::new(state, true))
+        Ok(state)
     }
 
     pub(crate) fn run_history_discovery(&self) -> Option<TargetRunHistoryDiscovery> {
@@ -273,12 +299,11 @@ impl BrowserOrigin {
     }
 
     fn accepts(&self, headers: &HeaderMap) -> bool {
-        let host = exact_header(headers, header::HOST.as_str());
-        let origin = exact_header(headers, header::ORIGIN.as_str());
-        let site = exact_header(headers, "sec-fetch-site");
-        host == Ok(Some(self.authority.as_str()))
-            && origin.is_ok_and(|value| value.is_none_or(|value| value == self.origin))
-            && site.is_ok_and(|value| matches!(value, None | Some("same-origin" | "none")))
+        crate::native_v2_target_authority::browser::accepts_same_origin_headers(
+            &self.origin,
+            &self.authority,
+            |name| exact_header(headers, name),
+        )
     }
 }
 

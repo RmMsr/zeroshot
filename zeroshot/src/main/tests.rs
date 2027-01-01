@@ -120,6 +120,7 @@ fn assert_run_routing_follows_the_authored_target() {
 
 fn assert_management_routing_follows_the_authored_target() {
     assert_route_pairs(&[
+        (&["memory", "list"], &["memory", "list", "--target", "prod"]),
         (
             &["connection", "list"],
             &["connection", "list", "--target", "prod"],
@@ -294,6 +295,7 @@ async fn assert_ui_target_resolution_is_local_and_validates_stored_origins() {
     let registry = FileTargetRegistry::new(registry_path.clone());
     registry
         .insert(TargetRecord {
+            allow_offline: false,
             id: "00000000-0000-4000-8000-000000000001".to_owned(),
             name: "local".to_owned(),
             origin: "http://127.0.0.1:4123".to_owned(),
@@ -303,6 +305,7 @@ async fn assert_ui_target_resolution_is_local_and_validates_stored_origins() {
     assert!(resolve_ui_target("local".to_owned(), || Ok(registry_path.clone())).is_ok());
 
     let error = build_ui_target(TargetRecord {
+        allow_offline: false,
         id: "00000000-0000-4000-8000-000000000002".to_owned(),
         name: "invalid-origin".to_owned(),
         origin: "not an origin".to_owned(),
@@ -499,6 +502,7 @@ async fn service_dispatch_preserves_public_listener_and_origin_refusals() {
             public_origin: "https://target.example/private".to_owned(),
             storage: root.path("storage"),
             operator_diagnostics_json: false,
+            reverse: None,
             bootstrap_key_file: None,
         },
     ))
@@ -510,4 +514,89 @@ async fn service_dispatch_preserves_public_listener_and_origin_refusals() {
         ProcessError::Serve(TargetServeError::InvalidOrigin(_))
     ));
     assert!(!root.path("storage").exists());
+}
+
+#[test]
+fn world_command_parses_target_flag_and_hosted_only_default_scope() {
+    let parse = |args: &[&str]| {
+        parse_native_v2_args(args.iter().copied().map(OsString::from)).assert_value()
+    };
+
+    match parse(&["world", "--target", "platform"]) {
+        NativeV2CliCommand::World {
+            path,
+            all,
+            target,
+            factory_feeds,
+            ..
+        } => {
+            assert_eq!(path, None);
+            assert!(!all);
+            assert_eq!(target.as_deref(), Some("platform"));
+            assert!(factory_feeds.is_empty());
+        }
+        other => panic!("expected World command, got {other:?}"),
+    }
+
+    match parse(&["world", ".", "--target", "platform"]) {
+        NativeV2CliCommand::World {
+            path, all, target, ..
+        } => {
+            assert_eq!(path, Some(PathBuf::from(".")));
+            assert!(!all);
+            assert_eq!(target.as_deref(), Some("platform"));
+        }
+        other => panic!("expected World command, got {other:?}"),
+    }
+
+    match parse(&["world", "--all", "--target", "platform"]) {
+        NativeV2CliCommand::World {
+            path, all, target, ..
+        } => {
+            assert_eq!(path, None);
+            assert!(all);
+            assert_eq!(target.as_deref(), Some("platform"));
+        }
+        other => panic!("expected World command, got {other:?}"),
+    }
+
+    match parse(&["world"]) {
+        NativeV2CliCommand::World {
+            path, all, target, ..
+        } => {
+            assert_eq!(path, Some(PathBuf::from(".")));
+            assert!(!all);
+            assert_eq!(target, None);
+        }
+        other => panic!("expected World command, got {other:?}"),
+    }
+}
+
+#[test]
+fn world_command_accepts_repeated_agent_sources_without_enabling_local_transcripts() {
+    let command = parse_native_v2_args(
+        [
+            "world",
+            "--agent-feed",
+            "one.json",
+            "--agent-feed",
+            "local-adapter",
+        ]
+        .into_iter()
+        .map(OsString::from),
+    )
+    .assert_value();
+    match command {
+        NativeV2CliCommand::World {
+            agent_feeds,
+            include_agents,
+            all,
+            ..
+        } => {
+            assert_eq!(agent_feeds, ["one.json", "local-adapter"]);
+            assert!(!include_agents);
+            assert!(!all);
+        }
+        other => panic!("expected World command, got {other:?}"),
+    }
 }

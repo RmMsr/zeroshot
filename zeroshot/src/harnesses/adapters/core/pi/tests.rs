@@ -3,6 +3,9 @@
 #[path = "tests/output.rs"]
 mod output;
 
+#[path = "tests/output_limit.rs"]
+mod output_limit;
+
 use crate::native_v2_capsule::provider_process::turn::ProviderTranscript;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -76,6 +79,7 @@ fn agent_binding(
         model: ModelId::new(model).assert_value(),
         effort,
         harness_config: None,
+        mcp: Default::default(),
         context_window: None,
         max_tokens: None,
         session_scope: scope,
@@ -1235,23 +1239,15 @@ fn coverage_contract_pi_session_identity_is_derived_per_scope() {
 #[test]
 fn coverage_contract_pi_provider_failures_carry_a_bounded_redacted_diagnostic() {
     let mut transcript = super::PiTranscript::new(vec!["sk-secret".to_owned()]);
-    transcript.push(
-        serde_json::json!({
-            "type": "message_end",
-            "message": {"role": "assistant", "content": [], "stopReason": "error",
-                        "errorMessage": "rejected sk-secret"}
-        })
-        .to_string()
-        .as_bytes(),
-    );
+    let rejection = serde_json::json!({"type":"message_end", "message": {
+        "role":"assistant", "stopReason":"error", "errorMessage":"rejected sk-secret"
+    }});
+    transcript.push(rejection.to_string().as_bytes());
     let super::PiAttempt::Failed(failure) = transcript.finish(None).unwrap() else {
         panic!("expected a failure");
     };
-    assert!(
-        failure.retryable,
-        "a failed model response is retryable once"
-    );
-    assert!(!failure.diagnostic.contains("sk-secret"));
+    assert_eq!(failure.diagnostic, "rejected [REDACTED]");
+    assert!(failure.hint.is_none(), "no native retry evidence");
 }
 
 #[test]
@@ -1272,6 +1268,7 @@ fn coverage_contract_pi_tool_output_and_retries_surface_as_system_output() {
         .map(|emission| emission.text.as_str())
         .collect();
     assert!(system.contains("retrying"));
+    assert!(system.contains("2000 ms"));
     let super::PiAttempt::Complete(result) = transcript.finish(None).unwrap() else {
         panic!("expected a complete attempt");
     };
@@ -1439,4 +1436,23 @@ fn coverage_contract_pi_child_receives_the_provider_home() {
         hosted_command.environment.get("HOME").map(String::as_str),
         Some("/runtime")
     );
+}
+
+#[tokio::test]
+async fn exhausted_native_retries_continue_once_in_the_derived_session() {
+    let directory = TestDirectory::new("pi-scripted-native-retry");
+    let source = r#"#!/bin/sh
+cat > prompt
+if [ ! -f first-args ]; then
+    printf '%s' "$*" > first-args
+    printf '%s\n' '{"type":"auto_retry_start","attempt":1}' \
+        '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"transient"}}'
+    exit 0
+fi
+test "$*" = "$(cat first-args)" && test "$(cat prompt)" = Continue || exit 2
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"{\"response\":null}"}]}}'
+"#;
+    let adapter = process::scripted_adapter(&directory, source);
+    let (outcome, _) = process::run_turn(&adapter, false).await;
+    outcome.assert_value();
 }

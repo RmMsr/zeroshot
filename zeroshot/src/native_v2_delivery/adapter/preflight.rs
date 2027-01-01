@@ -39,6 +39,7 @@ pub(super) struct DeliveryState {
     pub(super) published: Option<SourceReviewReceipt>,
     // Diagnostic evidence only; never grants reconciliation or withdrawal authority.
     pub(super) publication: Option<SourceReviewReceipt>,
+    pub(super) last_progress: Option<Arc<openengine_cluster_protocol::DeliveryStatus>>,
     pub(super) intended_push: Option<String>,
     // Controller-local only: resume gives the retained candidate a fresh attempt.
     pub(super) last_rejected_push: Option<(String, String, [u8; 32])>,
@@ -125,6 +126,11 @@ impl NativeV2DeliveryAdapter {
 
     pub(super) fn record_published(&self, review: SourceReviewReceipt) -> Result<(), DeliveryStop> {
         self.record_review_binding(&review, true)?;
+        self.track_published(review);
+        Ok(())
+    }
+
+    pub(super) fn track_published(&self, review: SourceReviewReceipt) {
         self.record_publication(review.clone());
         let mut state = self
             .state
@@ -133,7 +139,6 @@ impl NativeV2DeliveryAdapter {
         state.published = Some(review);
         state.intended_push = None;
         state.pending_head = None;
-        Ok(())
     }
 
     fn record_review_binding(
@@ -216,6 +221,8 @@ impl NativeV2DeliveryAdapter {
         };
         let snapshot = self.observe_before_delivery(request, preparation).await?;
         if let Some(review) = &snapshot.review {
+            self.report_discovery(preparation.control, review, known.known_review())
+                .await?;
             let review = receipt_from_observation(review);
             self.record_publication(review.clone());
             if self.config.local_branch.is_some() {
@@ -233,9 +240,7 @@ impl NativeV2DeliveryAdapter {
         self.check_terminal_review(&snapshot, preparation).await?;
         self.stage_workspace(preparation).await?;
         let Some(observed) = observed_receipt(snapshot, &self.config.target, &branch) else {
-            return self
-                .unpublished_preflight(&known, preparation, commit_message)
-                .await;
+            return self.unpublished_preflight(&known, preparation).await;
         };
         self.reconcile_observed(ObservedPreflight {
             known: &known,
@@ -250,7 +255,6 @@ impl NativeV2DeliveryAdapter {
         &self,
         known: &DeliveryState,
         preparation: &mut DeliveryPreparation<'_, '_>,
-        commit_message: &str,
     ) -> Result<(), DeliveryStop> {
         if known.published.is_some() {
             return self
@@ -269,8 +273,7 @@ impl NativeV2DeliveryAdapter {
         {
             return Ok(());
         }
-        self.reconcile_target_before_publication(preparation, commit_message)
-            .await
+        self.observe_base_before_publication(preparation).await
     }
 
     async fn reconcile_observed(
@@ -317,15 +320,24 @@ impl NativeV2DeliveryAdapter {
                 Err(recovery::repair(diagnostic).with_review(&observed))
             }
             SourceReconciliationOutcome::Unchanged | SourceReconciliationOutcome::Adopted => {
-                // An existing local branch on the remote is not evidence that this run's
-                // candidate has incorporated and reviewed the target. Keep reconciling it
-                // until the first publication, including after a repair/review round.
-                if self.config.local_branch.is_some()
-                    && known.published.is_none()
-                    && preparation_mode(preparation)?.creates_review()
+                let creates_review = preparation_mode(preparation)?.creates_review();
+                if creates_review
+                    && known.published.is_some()
+                    && published.head_revision != observed.head_revision
                 {
-                    self.reconcile_target_before_publication(preparation, commit_message)
-                        .await?;
+                    return self
+                        .review_updated_tree(
+                            (&published.head_revision, &observed),
+                            preparation.credentials,
+                            preparation.control,
+                        )
+                        .await;
+                }
+                // A pre-existing remote feature branch does not establish the candidate's
+                // comparison base on the configured target.
+                if self.config.local_branch.is_some() && known.published.is_none() && creates_review
+                {
+                    self.observe_base_before_publication(preparation).await?;
                 }
                 self.record_published(observed)?;
                 Ok(())

@@ -9,6 +9,7 @@ pub enum NodeRole {
 }
 
 pub(super) struct ResolvedNodePlan {
+    pub(super) software_worker: bool,
     pub(super) role: NodeRole,
     pub(super) response: NodeResponseContract,
     pub(super) provider_session_slot: u64,
@@ -16,6 +17,7 @@ pub(super) struct ResolvedNodePlan {
 
 #[derive(Clone, Debug)]
 struct PlannedNode {
+    software_worker: bool,
     worker: WorkerRef,
     instructions: Option<openengine_cluster_protocol::NodeInstructions>,
     binding: NodeRuntimeBinding,
@@ -27,13 +29,19 @@ struct PlannedNode {
 /// Immutable authority for execution role and runtime binding, derived from admitted input.
 #[derive(Clone, Debug)]
 pub(super) struct NodeRolePlan {
+    pub(super) delivery_forge: Option<Arc<openengine_cluster_protocol::SourceForgeIdentity>>,
     nodes: Arc<BTreeMap<NodeName, PlannedNode>>,
 }
 
 impl NodeRolePlan {
     pub(super) fn from_admitted(admitted: &AdmittedRun) -> Result<Self, NodeRunnerError> {
         let mut nodes = BTreeMap::new();
-        collect_planned_nodes(&admitted.graph.root, admitted.runtime.nodes(), &mut nodes)?;
+        collect_planned_nodes(
+            &admitted.graph.root,
+            admitted.runtime.nodes(),
+            &mut nodes,
+            None,
+        )?;
         if nodes.len() != admitted.runtime.nodes().len() {
             return Err(NodeRunnerError::InvalidRole);
         }
@@ -41,7 +49,15 @@ impl NodeRolePlan {
             planned.provider_session_slot =
                 u64::try_from(index + 1).map_err(|_| NodeRunnerError::InvalidRole)?;
         }
+        let delivery_forge = admitted
+            .source
+            .as_ref()
+            .and_then(|source| source.remote.as_ref())
+            .and_then(|remote| remote.forge.as_ref())
+            .cloned()
+            .map(Arc::new);
         Ok(Self {
+            delivery_forge,
             nodes: Arc::new(nodes),
         })
     }
@@ -65,6 +81,7 @@ impl NodeRolePlan {
             return Err(NodeRunnerError::InvalidRole);
         }
         Ok(ResolvedNodePlan {
+            software_worker: planned.software_worker,
             role: planned.role,
             response: planned.response.clone(),
             provider_session_slot: planned.provider_session_slot,
@@ -76,6 +93,7 @@ fn collect_planned_nodes(
     node: &GraphNode,
     bindings: &BTreeMap<NodeName, NodeRuntimeBinding>,
     nodes: &mut BTreeMap<NodeName, PlannedNode>,
+    namespace: Option<&NodeName>,
 ) -> Result<(), NodeRunnerError> {
     if let Some((name, worker, instructions, binding, role, response)) =
         planned_executable(node, bindings)?
@@ -84,6 +102,12 @@ fn collect_planned_nodes(
             .insert(
                 name.clone(),
                 PlannedNode {
+                    software_worker: worker.as_str() == response::SOFTWARE_WORKER_REF
+                        || namespace.is_some_and(|namespace| {
+                            worker.as_str() == crate::native_v2_admission::profile_expansion::qualified_worker_reference(
+                                namespace, response::SOFTWARE_WORKER_REF,
+                            )
+                        }),
                     worker: worker.clone(),
                     instructions: instructions.cloned(),
                     binding: binding.clone(),
@@ -97,8 +121,12 @@ fn collect_planned_nodes(
             return Err(NodeRunnerError::InvalidRole);
         }
     }
+    let namespace = match node {
+        GraphNode::Profile(profile) => Some(&profile.name),
+        _ => namespace,
+    };
     for child in openengine_cluster_server::graph_verifier::graph_node_children(node) {
-        collect_planned_nodes(child, bindings, nodes)?;
+        collect_planned_nodes(child, bindings, nodes, namespace)?;
     }
     Ok(())
 }

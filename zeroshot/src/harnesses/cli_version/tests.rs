@@ -130,7 +130,7 @@ async fn every_declared_minimum_admits_the_boundary_and_refuses_older_or_unreada
 #[tokio::test]
 async fn distinct_provider_lanes_probe_the_same_executable_once() {
     let root = tempfile::tempdir().assert_value();
-    install(root.path(), "codex", "codex-cli 0.155.0", 0);
+    install(root.path(), "codex", "codex-cli 0.178.0", 0);
     let versions = check_lane_versions(
         &plan("codex", &["openai", "openrouter", "gateway"]),
         &environment(root.path()),
@@ -141,13 +141,13 @@ async fn distinct_provider_lanes_probe_the_same_executable_once() {
     .assert_value();
     let probes = std::fs::read_to_string(root.path().join("probes")).assert_value();
     assert_eq!(probes.lines().collect::<Vec<_>>(), ["probe"]);
-    assert_eq!(versions, reported_versions(&[("codex", "0.155.0")]));
+    assert_eq!(versions, reported_versions(&[("codex", "0.178.0")]));
 }
 
 #[tokio::test]
 async fn every_harness_of_a_mixed_plan_has_the_version_of_its_own_executable() {
     let root = tempfile::tempdir().assert_value();
-    install(root.path(), "codex", &reported("codex", "0.155.0"), 0);
+    install(root.path(), "codex", &reported("codex", "0.178.0"), 0);
     install(root.path(), "claude", &reported("claude", "999.1.2"), 0);
     let mixed = json!({
         "harness": "codex", "provider": "openai", "nodes": {
@@ -166,14 +166,14 @@ async fn every_harness_of_a_mixed_plan_has_the_version_of_its_own_executable() {
     .assert_value();
     assert_eq!(
         versions,
-        reported_versions(&[("claude", "999.1.2"), ("codex", "0.155.0")])
+        reported_versions(&[("claude", "999.1.2"), ("codex", "0.178.0")])
     );
 }
 
 #[tokio::test]
 async fn a_valid_version_with_a_failed_command_is_refused() {
     let root = tempfile::tempdir().assert_value();
-    install(root.path(), "codex", "codex-cli 0.155.0", 7);
+    install(root.path(), "codex", "codex-cli 0.178.0", 7);
     let detail = check_lane_versions(
         &plan("codex", &["openai"]),
         &environment(root.path()),
@@ -183,13 +183,13 @@ async fn a_valid_version_with_a_failed_command_is_refused() {
     .await
     .assert_error()
     .to_string();
-    assert!(detail.contains("0.155.0"));
+    assert!(detail.contains("0.178.0"));
     assert!(detail.contains("7"));
 }
 
 #[cfg(feature = "contributed-harnesses")]
 #[tokio::test]
-async fn opencode_refuses_1x_and_releases_before_2_2_3() {
+async fn opencode_refuses_1x_and_releases_before_2_4_0() {
     let root = tempfile::tempdir().assert_value();
     for version in ["1.19.3", "2.0.32", "2.2.3", "2.3.9"] {
         install(root.path(), "opencode", &reported("opencode", version), 0);
@@ -204,7 +204,7 @@ async fn opencode_refuses_1x_and_releases_before_2_2_3() {
         .to_string();
         assert!(detail.contains("2.4.0"), "{detail}");
     }
-    for version in ["2.4.0", "2.4.1"] {
+    for version in ["2.4.0", "2.4.1", "2.6.4"] {
         install(root.path(), "opencode", &reported("opencode", version), 0);
         check_lane_versions(
             &plan("opencode", &["openai"]),
@@ -219,9 +219,9 @@ async fn opencode_refuses_1x_and_releases_before_2_2_3() {
 
 #[cfg(feature = "contributed-harnesses")]
 #[tokio::test]
-async fn hermes_refuses_the_known_incompatible_release_and_newer_versions() {
+async fn hermes_refuses_releases_outside_the_verified_bridge_contract() {
     let root = tempfile::tempdir().assert_value();
-    for version in ["0.22.6", "0.22.7", "0.23.0", "0.23.1", "0.24.0", "1.0.0"] {
+    for version in ["0.22.5", "0.22.6", "1.0.6", "1.0.8", "1.1.0"] {
         install(root.path(), "hermes", &reported("hermes", version), 0);
         let detail = check_lane_versions(
             &plan("hermes", &["openai"]),
@@ -232,7 +232,7 @@ async fn hermes_refuses_the_known_incompatible_release_and_newer_versions() {
         .await
         .assert_error()
         .to_string();
-        assert!(detail.contains(">=0.22.5, <0.22.6"), "{detail}");
+        assert!(detail.contains(">=1.0.7, <1.0.8"), "{detail}");
     }
 }
 
@@ -240,9 +240,9 @@ async fn hermes_refuses_the_known_incompatible_release_and_newer_versions() {
 async fn probe_deadline_refuses_a_stalled_command_even_after_a_valid_version() {
     let root = tempfile::tempdir().assert_value();
     #[cfg(unix)]
-    let script = "#!/bin/sh\nprintf 'codex-cli 0.155.0\\n'\nexec /bin/sleep 60\n";
+    let script = "#!/bin/sh\nprintf 'codex-cli 0.178.0\\n'\nexec /bin/sleep 60\n";
     #[cfg(windows)]
-    let script = "@echo off\r\necho codex-cli 0.155.0\r\n\"%SystemRoot%\\System32\\ping.exe\" -n 61 127.0.0.1 >NUL\r\n";
+    let script = "@echo off\r\necho codex-cli 0.178.0\r\n\"%SystemRoot%\\System32\\ping.exe\" -n 61 127.0.0.1 >NUL\r\n";
     #[cfg(unix)]
     let path = root.path().join("codex");
     #[cfg(windows)]
@@ -303,7 +303,7 @@ fn native_version_syntax_rejects_prereleases_and_wrong_harness_output() {
 #[tokio::test]
 async fn probe_uses_the_captured_native_environment_and_bounds_its_output() {
     let root = tempfile::tempdir().assert_value();
-    let executable = install(root.path(), "codex", "codex-cli 0.155.0", 0);
+    let executable = install(root.path(), "codex", "codex-cli 0.178.0", 0);
     let source = std::fs::read_to_string(&executable).assert_value();
     #[cfg(unix)]
     let capture = "printf '%s\\n' \"$CODEX_HOME\" \"$HOME\" \"$PATH\" \"${UNDECLARED_SECRET-}\" > native-environment\n";
@@ -359,7 +359,7 @@ fn truncated_version_diagnostics_omit_partial_credentials_across_byte_and_chunk_
     let lane = RuntimeLane::new("codex", "openai").assert_value();
     let range = registry.cli_version(&lane).assert_value().assert_value();
     for prefix_length in [1000, MAX_REPORTED_BYTES - 1] {
-        let prefix = "codex-cli 0.155.0\n";
+        let prefix = "codex-cli 0.178.0\n";
         let output = format!(
             "{prefix}{}{secret}",
             "x".repeat(prefix_length - prefix.len())
@@ -369,11 +369,40 @@ fn truncated_version_diagnostics_omit_partial_credentials_across_byte_and_chunk_
             for chunk in output.as_bytes().chunks(chunk_size) {
                 reported.push(chunk);
             }
-            assert_eq!(reported.accepted_version(range), Some([0, 155, 0]));
+            assert_eq!(reported.accepted_version(range), Some([0, 178, 0]));
             let diagnostic = reported.diagnostic();
             assert!(diagnostic.contains("omitted"));
             assert!(!diagnostic.contains(&secret[..8]));
             assert!(!diagnostic.contains("xxxxxxxx"));
         }
+    }
+}
+
+#[tokio::test]
+async fn local_mcp_requires_qualified_versions_only_on_selected_harnesses() {
+    for (name, executable, provider, old, qualified) in [
+        ("pi", "pi", "openai", "1.9.0", "1.10.0"),
+        ("antigravity", "agy", "google", "1.5.20", "1.6.1"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        let env = environment(&dir);
+        let plain = plan(name, &[provider]);
+        let mut value = serde_json::to_value(&plain).unwrap();
+        value["nodes"]["node0"]["mcp"] = json!({"demo":["read_card"]});
+        let selected: RuntimePlan = serde_json::from_value(value).unwrap();
+        install(&dir, executable, &reported(name, old), 0);
+        check_lane_versions(&plain, &env, &dir, None)
+            .await
+            .assert_value();
+        assert!(
+            check_lane_versions(&selected, &env, &dir, None)
+                .await
+                .is_err()
+        );
+        install(&dir, executable, &reported(name, qualified), 0);
+        check_lane_versions(&selected, &env, &dir, None)
+            .await
+            .assert_value();
     }
 }

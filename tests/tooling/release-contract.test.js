@@ -65,6 +65,22 @@ describe('v8 hard cutover contract', () => {
   });
 });
 
+describe('Publishing toolchain action contract', () => {
+  for (const [filename, job] of [
+    ['docs.yml', 'publish'],
+    ['release.yml', 'binaries'],
+  ]) {
+    it(`pins the Rust toolchain action to a full commit SHA in ${filename}`, () => {
+      const workflow = yaml.load(read(`.github/workflows/${filename}`));
+      const toolchains = workflow.jobs[job].steps.filter((step) =>
+        step.uses?.startsWith('dtolnay/rust-toolchain@')
+      );
+      assert.equal(toolchains.length, 1);
+      assert.match(toolchains[0].uses, /^dtolnay\/rust-toolchain@[0-9a-f]{40}$/);
+    });
+  }
+});
+
 describe('Release-note publication contract', () => {
   it('generates one immutable notes artifact and republishes it exactly', () => {
     const workflow = yaml.load(read('.github/workflows/release.yml'));
@@ -261,7 +277,22 @@ describe('Embedded UI distribution', () => {
     const assets = commands.indexOf('npm --prefix ui run build');
     const binary = commands.indexOf('cargo build --release --locked');
     assert.ok(install >= 0 && assets > install && binary > assets);
-    assert.match(commands, /cargo build[^\n]+--features ui[^\n]+--target/);
+    const worldInstall = commands.indexOf('npm --prefix world/web ci --ignore-scripts');
+    const worldAssets = commands.indexOf('npm --prefix world/web run build');
+    assert.ok(worldInstall >= 0 && worldAssets > worldInstall && binary > worldAssets);
+    assert.match(commands, /cargo build[^\n]+--features ui,world[^\n]+--target/);
+  });
+
+  it('keeps immutable pre-World releases on the original UI build', () => {
+    const { steps } = yaml.load(read('.github/workflows/release.yml')).jobs.binaries;
+    const world = steps.find((step) => step.run?.includes('npm --prefix world/web run build'));
+    const binaries = steps.filter((step) => step.run?.includes('cargo build --release --locked'));
+    assert.equal(world.if, "hashFiles('world/Cargo.toml') != ''");
+    assert.equal(binaries.length, 2);
+    assert.equal(binaries[0].if, world.if);
+    assert.match(binaries[0].run, /--features ui,world --target/);
+    assert.equal(binaries[1].if, "hashFiles('world/Cargo.toml') == ''");
+    assert.match(binaries[1].run, /--features ui --target/);
   });
 
   it('links the Windows release executable reproducibly before packaging it', () => {
@@ -292,6 +323,35 @@ describe('Embedded UI distribution', () => {
     assert.match(dockerfile, /cargo build[^\n]+--features ui/);
     assert.match(ignore, /^ui\/dist$/m);
     assert.match(ignore, /^\*\*\/node_modules$/m);
+  });
+
+  it('supplies shared Rust fixture includes before compiling target tests', () => {
+    const builder = read('docker/zeroshot-target/Dockerfile')
+      .replaceAll('\r\n', '\n')
+      .split('FROM rust-toolchain AS builder\n')[1]
+      .split(/^FROM /m)[0];
+    const compile = builder.indexOf('RUN export CARGO_BUILD_JOBS=');
+    assert.ok(compile >= 0, 'target tests are compiled');
+    const inputs = builder.slice(0, compile);
+    const copied = [...inputs.matchAll(/^COPY (?!-)(.+) \S+$/gm)]
+      .flatMap((match) => match[1].split(/\s+/))
+      .map((source) => path.resolve(root, source));
+    let checked = 0;
+    for (const directory of ['crates/openengine-cluster-testkit/src', 'zeroshot/src']) {
+      for (const file of fs.globSync(`${directory}/**/*.rs`, { cwd: root })) {
+        for (const match of read(file).matchAll(/include_(?:str|bytes)!\(\s*"([^"]+)"/g)) {
+          const included = path.resolve(root, path.dirname(file), match[1]);
+          if (!included.startsWith(path.join(root, 'tests', 'fixtures') + path.sep)) continue;
+          assert.ok(fs.existsSync(included), `${file}: missing ${match[1]}`);
+          assert.ok(
+            copied.some((source) => included === source || included.startsWith(source + path.sep)),
+            `${file}: ${match[1]} is absent from the target test build`
+          );
+          checked++;
+        }
+      }
+    }
+    assert.ok(checked > 0, 'shared Rust fixture inputs were checked');
   });
 
   it('includes contributed adapters locally and excludes them from the default target image', () => {
@@ -330,6 +390,8 @@ describe('CI efficiency contract', () => {
     assert.match(read('.github/select-ci-lanes.sh'), /git diff --no-renames --name-only -z/);
     assert.deepEqual(Object.keys(workflow.jobs.classify.outputs), [
       'native',
+      'world',
+      'world_rust',
       'python',
       'tooling',
       'npm',

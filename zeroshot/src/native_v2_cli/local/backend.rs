@@ -665,9 +665,14 @@ impl NativeV2CliBackend for LocalCliBackend {
     async fn run_list(
         &self,
         target: Option<&str>,
-        _params: RunListParams,
+        params: HostedRunListPageParams,
     ) -> Result<CliRunListResult, NativeV2CliError> {
         require_local(target)?;
+        if params.is_explicit() {
+            return Err(NativeV2CliError::Usage(
+                "--limit and --cursor require a hosted target".to_owned(),
+            ));
+        }
         self.logical_list().await.map(Into::into)
     }
 
@@ -731,7 +736,11 @@ impl NativeV2CliBackend for LocalCliBackend {
         params: RunLogsParams,
     ) -> Result<Self::Logs, NativeV2CliError> {
         require_local(target)?;
-        self.run_stream(params).await
+        if params.selects_history() {
+            self.selected_logs(params).await
+        } else {
+            self.run_stream(params).await
+        }
     }
 
     async fn run_attach(
@@ -1292,9 +1301,10 @@ impl NativeV2CliBackend for LocalCliBackend {
                 },
                 ..params.clone()
             };
-            let mut receipt = self
-                .resume_or_answer_local(physical, discard_workspace_changes)
-                .await?;
+            // Keep live-answer transport state out of the suspended continuation's
+            // bounded CLI frame while it decodes the recovery graph.
+            let mut receipt =
+                Box::pin(self.resume_or_answer_local(physical, discard_workspace_changes)).await?;
             receipt.run_id = lineage.root().clone();
             Ok(receipt)
         }

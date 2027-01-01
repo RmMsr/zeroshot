@@ -37,7 +37,7 @@
           "name": "protocolVersion",
           "required": true,
           "schema": {
-            "const": "openengine.cluster/v5",
+            "const": "openengine.cluster/v6",
             "type": "string"
           }
         }
@@ -686,6 +686,39 @@
               "null"
             ]
           }
+        },
+        {
+          "name": "noFollow",
+          "required": false,
+          "schema": {
+            "description": "Stop at the captured retained head instead of following new records.",
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "tail",
+          "required": false,
+          "schema": {
+            "description": "Latest matching retained records, from 1 through 10000, before live delivery.",
+            "format": "uint32",
+            "maximum": 10000,
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "throughCursor",
+          "required": false,
+          "schema": {
+            "description": "Inclusive fixed boundary returned by a finite read; preserve on reconnect.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
         }
       ],
       "result": {
@@ -874,7 +907,7 @@
       }
     },
     {
-      "description": "Read-only request inbox. Target discovery advertises request_ask (openengine.request-ask/v1). Targets with request_ids (openengine.request-ids/v1) support per-request selection and an enriched list. Reads leave execution state unchanged.",
+      "description": "Read-only request inbox. Target discovery advertises request_ask (openengine.request-ask/v1). Targets with request_ids (openengine.request-ids/v1) support per-request selection and an enriched list. The optional request_inbox (openengine.request-inbox/v1) extension supports private child requests visible only to their authenticated recipient run with current authority. Reads leave execution state unchanged.",
       "name": "inbox/list",
       "paramStructure": "by-name",
       "params": [
@@ -916,7 +949,7 @@
       }
     },
     {
-      "description": "Read-only request inbox. Target discovery advertises request_ask (openengine.request-ask/v1). Targets with request_ids (openengine.request-ids/v1) support per-request selection and an enriched list. Reads leave execution state unchanged.",
+      "description": "Read-only request inbox. Target discovery advertises request_ask (openengine.request-ask/v1). Targets with request_ids (openengine.request-ids/v1) support per-request selection and an enriched list. The optional request_inbox (openengine.request-inbox/v1) extension supports private child requests visible only to their authenticated recipient run with current authority. Reads leave execution state unchanged.",
       "name": "inbox/show",
       "paramStructure": "by-name",
       "params": [
@@ -1252,6 +1285,9 @@
     }
   ],
   "openrpc": "1.3.2",
+  "x-delivery-status": {
+    "description": "Set `includeDeliveryStatus` to `true` on the JSON-RPC request envelope, alongside `params`, for `run/status`, `run/list`, `run/watch`, `run/force` or `run/suspend`. The flag applies to that request or watch subscription only. Each run projection can then include `deliveryStatus`, the last confirmed observation for its published head. Use `observedAt` to judge freshness. An absent field means no observation was provided. Only `mergeQueue: queued` confirms queue membership. Pending checks alone say nothing about admission."
+  },
   "x-generic-subscription-framing": {
     "description": "`watch`, `logs`, and `agent/attach` each establish a subscription through one JSON-RPC result. `run/watch`, `run/logs`, and `run/attach` use the same framing. The connection layer establishes all six subscriptions; `Dispatcher::dispatch` alone cannot answer them. After establishment, every subscription uses the generic notification methods below. No method-specific event, cancel, or closed names exist on the wire: `watch/event`, `watch/cancel`, `watch/closed`, `logs/event`, `logs/cancel`, `logs/closed`, `agent/attach/event`, `agent/attach/cancel`, and `agent/attach/closed` are not methods. `$/cancelRequest` asks the transport to cancel an in-flight unary request by its RequestId. An unknown or already-completed ID is ignored, and cancellation makes no rollback claim after backend state commits.",
     "notifications": {
@@ -1268,5 +1304,8 @@
         "$ref": "schema.json#/$defs/SubscriptionClosedNotification"
       }
     }
+  },
+  "x-provider-retries": {
+    "description": "Set includeProviderRetries to true on a run/status, run/list, run/watch, run/force or run/suspend request envelope to receive providerRetryAt in Unix milliseconds on waiting active executions."
   }
 }

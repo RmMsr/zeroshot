@@ -13,8 +13,9 @@ use files::FileCliCommand;
 /// Enforce your team's QA process on coding agents: run the graph you define locally or on named
 /// Zeroshot targets.
 ///
-/// Single-result commands write JSON. Foreground `run`, `bench run`, `watch`, `logs`, and `attach`
-/// stream newline-delimited JSON (NDJSON).
+/// Runner and environment commands offer `--json` for scripts. Other single-result commands
+/// write JSON. Foreground `run`, `bench run`, `watch`, `logs`, and `attach` stream
+/// newline-delimited JSON (NDJSON).
 #[derive(Debug, Parser)]
 #[command(
     name = "zeroshot",
@@ -28,7 +29,7 @@ pub struct Cli {
     version: bool,
 
     /// Exact private sidecar contract; obsolete binaries reject this before any command runs.
-    #[arg(long, hide = true, value_parser = ["zeroshot.hosted-runs/v5"])]
+    #[arg(long, hide = true, value_parser = ["zeroshot.hosted-runs/v6"])]
     api_contract: Option<String>,
 
     #[command(subcommand)]
@@ -65,7 +66,7 @@ enum CliCommand {
         #[command(subcommand)]
         command: super::BenchCommand,
     },
-    /// Initialize local Active Memory through the canonical skill.
+    /// Export Active Memory lessons or initialize local memory.
     Memory {
         #[command(subcommand)]
         command: super::MemoryCommand,
@@ -83,6 +84,18 @@ enum CliCommand {
     Target {
         #[command(subcommand)]
         command: TargetCommand,
+    },
+
+    /// Register execution runners and manage them on a hosted target.
+    Runner {
+        #[command(subcommand)]
+        command: super::RunnerCommand,
+    },
+
+    /// Manage saved environments on a hosted target using JSON files.
+    Environment {
+        #[command(subcommand)]
+        command: super::EnvironmentCommand,
     },
 
     /// Manage user or organization machine delegations and API keys.
@@ -168,6 +181,54 @@ enum CliCommand {
 }
 
 #[derive(Debug, Subcommand)]
+enum WorldAction {
+    /// Save a local Git history replay as an MP4 using headless Chrome or Chromium.
+    ///
+    /// Only the selected checkouts contribute to the video. No agent sessions, local runs
+    /// or factory feeds are included. Review visible repository and folder names before sharing.
+    Render(Box<WorldRenderArgs>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Args)]
+pub struct WorldRenderArgs {
+    /// Local Git checkouts. Defaults to the current repository.
+    #[arg(value_name = "PATH", default_value = ".")]
+    pub paths: Vec<PathBuf>,
+
+    /// New MP4 file. Existing files are never overwritten.
+    #[arg(short, long, value_name = "FILE", default_value = "replay.mp4")]
+    pub out: PathBuf,
+
+    /// Video dimensions (square, vertical, 720p, 1080p, 4k or WxH).
+    #[arg(long, default_value = "square")]
+    pub size: String,
+
+    /// Built-in map theme.
+    #[arg(long, default_value = "blueprint", value_parser = ["blueprint", "world", "orbital"])]
+    pub skin: String,
+
+    /// Duration in seconds.
+    #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u32).range(1..=600))]
+    pub duration: u32,
+
+    /// Frames per second.
+    #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=120))]
+    pub fps: u32,
+
+    /// Display this title above the map.
+    #[arg(long, value_name = "TEXT")]
+    pub title: Option<String>,
+
+    /// Optional credit in the lower left during the final hold.
+    #[arg(long, value_name = "TEXT")]
+    pub watermark: Option<String>,
+
+    /// Chrome or Chromium executable. Otherwise use CHROME_BIN or a system installation.
+    #[arg(long, value_name = "PATH")]
+    pub chrome: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
 enum InterfaceCommand {
     /// Serve one local Zeroshot profile as an experimental ACP agent over stdio.
     ///
@@ -176,6 +237,49 @@ enum InterfaceCommand {
     /// harnesses with node-instance sessions, without maps, delivery, connections, MCP, or session
     /// reload.
     Acp(AcpArgs),
+
+    /// Replay your repository's history on a local map (beta).
+    ///
+    /// Opens a browser in a local terminal. Press Space to play or drag the timeline to scrub.
+    /// Reads Git history and local zeroshot runs. Press Ctrl+C to stop the player.
+    /// Use ./render for a checkout named render.
+    #[command(args_conflicts_with_subcommands = true)]
+    World {
+        #[command(subcommand)]
+        action: Option<WorldAction>,
+
+        /// Git checkout to replay. Defaults to the current repository.
+        #[arg(value_name = "PATH", conflicts_with = "all")]
+        path: Option<PathBuf>,
+
+        /// Discover repositories in the workspace, configured targets and local run history.
+        #[arg(long)]
+        all: bool,
+
+        /// Also read local session archives from external coding agents.
+        #[arg(long)]
+        include_agents: bool,
+
+        /// Print the player URL without opening a browser.
+        #[arg(long)]
+        no_open: bool,
+
+        /// Bind this loopback port. Use 0 to pick a free port.
+        #[arg(long)]
+        port: Option<u16>,
+
+        /// Factory feed source (repeatable): a factory-feed-v1 JSON file or executable command.
+        #[arg(long = "factory-feed", value_name = "SOURCE")]
+        factory_feeds: Vec<String>,
+
+        /// Agent feed source (repeatable): an agent-feed-v1 JSON file or executable command (env: ZEROSHOT_WORLD_AGENT_FEED).
+        #[arg(long = "agent-feed", value_name = "SOURCE")]
+        agent_feeds: Vec<String>,
+
+        /// Visualize hosted Platform factories from this configured target (e.g. platform).
+        #[arg(long, value_name = "NAME")]
+        target: Option<String>,
+    },
 
     /// Serve the local profile editor and live or recorded run history.
     ///
@@ -212,11 +316,12 @@ enum UtilityCommand {
     /// updating the executable.
     Update,
 
-    /// List runs as JSON. Local reads never change run state.
+    /// List runs as JSON. Hosted targets return one newest-first page (20 runs by default).
     ///
     /// An unfinished local run whose controller does not answer includes optional controller
     /// metadata: state (lost or unknown) and observedAt (Unix epoch milliseconds). Exit status is 0.
-    List(TargetRouteArgs),
+    /// Hosted pages include nextCursor when older runs remain; pass it with --cursor to continue.
+    List(RunListArgs),
 
     /// Read a run's current status as JSON. While finalizing, graphResult carries the recorded graph outcome; finished runs use terminalResult and separate native delivery evidence.
     ///
@@ -388,6 +493,10 @@ enum TargetCommand {
     /// Register a named target.
     Add(TargetAddArgs),
 
+    /// Manage submissions waiting on this computer for a direct target.
+    #[command(subcommand)]
+    Queue(super::TargetQueueCommand),
+
     /// Authenticate with a hosted named target.
     ///
     /// On Linux, desktop sessions prefer Secret Service and headless sessions use a durable
@@ -400,13 +509,16 @@ enum TargetCommand {
     /// Requested size identifiers are forwarded unchanged; the target decides admission.
     Sizes(TargetSizesArgs),
 
-    /// Serve an unauthenticated direct target.
+    /// Serve an unauthenticated direct target or connect an outbound registered runner.
     ///
-    /// Builds with UI support also serve the profile editor and run history at /ui/.
+    /// With --connect, trusted workloads run as the current user by default.
+    /// Use --contained in the target image. Keep runner storage private.
+    ///
+    /// Direct listeners built with UI support also serve the profile editor and run history at /ui/.
     /// The UI shares this listener and stores profiles under --storage.
     ///
     /// Direct mode is unauthenticated. Bind or publish it only on trusted networks.
-    Serve(TargetServeArgs),
+    Serve(Box<TargetServeArgs>),
 }
 
 #[derive(Debug, Subcommand)]
@@ -514,6 +626,11 @@ struct TargetAddArgs {
     #[arg(long, value_name = "ORIGIN")]
     url: String,
 
+    /// Queue replayable submissions locally when this direct target is offline.
+    /// The queue stores workload input on disk. Inline secrets cannot be queued.
+    #[arg(long, requires = "direct")]
+    allow_offline: bool,
+
     /// Use unauthenticated direct access instead of hosted authentication.
     #[arg(long)]
     direct: bool,
@@ -556,20 +673,67 @@ struct TargetSizesArgs {
 }
 
 #[derive(Debug, Args)]
+#[command(group(ArgGroup::new("enrollment").args(["enrollment_file", "enrollment_code"])))]
 struct TargetServeArgs {
+    #[command(flatten)]
+    policy: super::RunnerPolicy,
+
     /// IP socket address on which the target listens.
-    #[arg(long, value_name = "ADDRESS")]
-    listen: SocketAddr,
+    #[arg(
+        long,
+        value_name = "ADDRESS",
+        required_unless_present = "connect",
+        conflicts_with = "connect"
+    )]
+    listen: Option<SocketAddr>,
 
     /// Public HTTP(S) origin advertised to clients.
     ///
     /// Must match the browser's origin, including the published port, when using the UI.
-    #[arg(long, value_name = "ORIGIN")]
-    public_origin: String,
+    #[arg(
+        long,
+        value_name = "ORIGIN",
+        required_unless_present = "connect",
+        conflicts_with = "connect"
+    )]
+    public_origin: Option<String>,
 
-    /// Directory that stores target state, UI profiles, and run data.
-    #[arg(long, value_name = "DIRECTORY")]
-    storage: PathBuf,
+    /// Connect out to a registration service over HTTPS. Opens no public listener.
+    #[arg(long, value_name = "ORIGIN", conflicts_with = "bootstrap_key_file")]
+    connect: Option<String>,
+
+    /// Bind to this registered target UUID and use its local state directory unless --storage is set.
+    #[arg(long, value_name = "UUID", requires = "connect")]
+    registration: Option<uuid::Uuid>,
+
+    /// One-use enrollment code. Shell history and process listings can expose it. Use --enrollment-file to avoid this.
+    #[arg(
+        long,
+        value_name = "CODE",
+        requires = "connect",
+        allow_hyphen_values = true
+    )]
+    enrollment_code: Option<crate::native_v2_cli::EnrollmentCode>,
+
+    /// File containing a one-use enrollment code. Only needed on first connection.
+    #[arg(long, value_name = "PATH", requires = "connect")]
+    enrollment_file: Option<PathBuf>,
+
+    /// Exchange a fresh enrollment code for this registration and replace its credential.
+    #[arg(long, requires = "enrollment")]
+    rotate: bool,
+
+    /// Execute inside the Linux target image instead of as the current user.
+    #[arg(long, requires = "connect")]
+    contained: bool,
+
+    /// Directory that stores target state, UI profiles, and run data. Required without --registration.
+    #[arg(
+        long,
+        value_name = "DIRECTORY",
+        required_unless_present = "registration"
+    )]
+    storage: Option<PathBuf>,
 
     /// Write private operator diagnostics as JSON lines to stdout.
     #[arg(long)]
@@ -598,11 +762,14 @@ enum TemplateName {
 
     /// Review a PR with parallel specialist reviewers, verify their findings, and post one report.
     CodeReview,
+
+    /// Review a PR for concrete bugs, regressions and severe inefficiencies and post one report.
+    CodeReviewFocused,
 }
 
 #[derive(Debug, Args)]
 struct DeliveryArgs {
-    /// Template delivery mode. Defaults to pull_request for software-change, comment for issue-review, pr-review and code-review, otherwise none.
+    /// Template delivery mode. Defaults to pull_request for software-change, comment for review templates, otherwise none.
     #[arg(long, value_name = "MODE", conflicts_with_all = ["push", "pr", "ship"])]
     delivery: Option<String>,
 
@@ -685,7 +852,7 @@ struct TemplateShowArgs {
     <provider>/<model> locator. Zeroshot does not maintain or validate provider model catalogs.
 
     Size identifiers are target-owned strings. List offered sizes with `zeroshot target sizes NAME`.
-    Omit size to use the target default; the target decides whether a requested size is available.
+    Runtime size overrides environment size. If both are omitted, the target uses its default.
 
     Every executable graph node needs a same-named binding. Agent bindings require kind and model.
     Optional fields are effort (low, medium, high, xhigh, or max when supported), sessionScope
@@ -745,6 +912,9 @@ EXIT STATUS
     1  The run finished failed, or the command failed. A failed run's summary is printed on
        stderr. `zeroshot watch RUN_ID` waits for a detached run and exits the same way."#)]
 struct RunArgs {
+    /// Deliver this ordinary hosted run's requests exclusively to the authenticated calling run.
+    #[arg(long, value_parser = ["invoker"], requires = "target")]
+    requests: Option<String>,
     #[command(flatten)]
     controller: ControllerArgs,
     /// Human-readable title recorded with the run.
@@ -778,6 +948,10 @@ struct RunArgs {
     /// Expand one secret-free agent runtime across every executable graph node.
     #[arg(long, value_name = "FILE")]
     uniform_runtime_config: Option<PathBuf>,
+
+    /// Select a saved user:UUID or org:UUID environment at the named target.
+    #[arg(long, value_name = "SCOPE:UUID", requires = "target", conflicts_with_all = ["environment", "no_environment", "validate_only"])]
+    environment_ref: Option<crate::native_v2_cli::SavedEnvironment>,
 
     /// Load setup, startup, teardown, public variables, and hook connections from JSON.
     ///
@@ -864,8 +1038,10 @@ struct RunArgs {
 
     /// Validate and materialize the run without submitting it or running preparation scripts.
     ///
-    /// Remote profiles still require target access. This does not check dependency installation
-    /// or connection availability.
+    /// Checks structure and known static target restrictions. Remote profiles, script bindings
+    /// and explicit postmortem runtimes on named targets require target access. This does not
+    /// check installed dependencies or connections. Success does not guarantee authentication
+    /// or final admission.
     #[arg(long)]
     validate_only: bool,
 
@@ -928,6 +1104,18 @@ struct TargetRouteArgs {
     /// Use this named target. If omitted, use the local controller.
     #[arg(long, value_name = "NAME")]
     target: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct RunListArgs {
+    #[command(flatten)]
+    route: TargetRouteArgs,
+    /// Maximum hosted runs in this page (1–50; default 20). Hosted targets only.
+    #[arg(long, value_name = "COUNT", value_parser = clap::value_parser!(u32).range(1..=50))]
+    limit: Option<u32>,
+    /// Continue a hosted listing using its opaque nextCursor. Hosted targets only.
+    #[arg(long, value_name = "CURSOR", allow_hyphen_values = true)]
+    cursor: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -1135,6 +1323,14 @@ struct RunWatchArgs {
      read. An unavailable local controller replays recorded logs, then names `zeroshot resume RUN_ID`
      and `zeroshot force-stop RUN_ID`. Inspection leaves durable state unchanged."#)]
 struct RunLogsArgs {
+    /// Print a fixed snapshot and exit, even while the run is active.
+    #[arg(long)]
+    no_follow: bool,
+
+    /// Print the latest N matching retained records (1-10000), then follow.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=10000))]
+    tail: Option<u32>,
+
     #[command(flatten)]
     run: RunSelectorArgs,
 
@@ -1189,7 +1385,7 @@ pub(super) use convert::parse_profile_reference;
 #[derive(Debug, Args)]
 struct RunAnswerArgs {
     /// Select the question by its request ID. Reuse that ID to retry the same answer safely.
-    #[arg(long, value_name = "ID")]
+    #[arg(long, value_name = "ID", allow_hyphen_values = true)]
     request_id: Option<String>,
     #[command(flatten)]
     run: LocalLaunchArgs,
@@ -1221,7 +1417,7 @@ enum InboxCommand {
         #[command(flatten)]
         run: RunSelectorArgs,
         /// Read a particular question by its stable request ID.
-        #[arg(long, value_name = "ID")]
+        #[arg(long, value_name = "ID", allow_hyphen_values = true)]
         request_id: Option<String>,
     },
 }

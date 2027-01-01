@@ -211,6 +211,7 @@ pub struct SourceReviewObservation {
     pub head_revision: String,
     pub state: SourceReviewState,
     pub pull_request_ready: bool,
+    /// Fresh forge policy requires a branch update independently of the current head's CI.
     pub head_update_required: bool,
 }
 
@@ -275,6 +276,10 @@ pub struct SourceConflictMaterialization {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SourceConflictOutcome {
     Materialized(SourceConflictMaterialization),
+    Integrated {
+        target_revision: String,
+        diagnostic: String,
+    },
     ObservationChanged,
 }
 
@@ -345,6 +350,11 @@ pub trait SourceDeliveryAuthority: Send + Sync {
         Ok(None)
     }
 
+    /// Registry identity for public delivery observations. Plain Git has no forge.
+    fn forge_provider(&self) -> Option<&'static str> {
+        None
+    }
+
     /// One provider-owned API credential field. Git-only providers require no forge credential.
     fn forge_credential_field(&self) -> Option<&'static str> {
         None
@@ -357,13 +367,14 @@ pub trait SourceDeliveryAuthority: Send + Sync {
         credential: SourceDeliveryCredential<'_>,
     ) -> Result<SourceDeliverySnapshot, SourceDeliveryError>;
 
-    /// Reconciles the current target, or explicitly defers integration to the forge.
-    /// Deferred integration requires fresh forge policy at later delivery gates.
-    async fn reconcile_delivery_target(
+    /// Observes the authenticated target and finds its unique comparison base with the
+    /// candidate. This may fetch objects but cannot change the branch, index, or worktree.
+    async fn observe_review_base(
         &self,
-        request: SourceTargetReconciliation<'_>,
+        workspace: &std::path::Path,
+        target: &DeliveryTarget,
         credential: SourceDeliveryCredential<'_>,
-    ) -> Result<SourceTargetIntegration, SourceDeliveryError>;
+    ) -> Result<Option<String>, SourceDeliveryError>;
 
     /// Fetches the observed head and preserves local work while reconciling its published ancestry.
     async fn reconcile_delivery_head(
@@ -390,6 +401,18 @@ pub trait SourceDeliveryAuthority: Send + Sync {
         review: &SourceReviewReceipt,
         credential: SourceDeliveryCredential<'_>,
     ) -> Result<SourceReviewObservation, SourceDeliveryError>;
+
+    /// Queue membership sampled alongside the review for this exact head, when known.
+    /// A pending check or a project with a merge queue enabled does not establish membership.
+    async fn inspect_review_with_queue(
+        &self,
+        review: &SourceReviewReceipt,
+        credential: SourceDeliveryCredential<'_>,
+    ) -> Result<(SourceReviewObservation, Option<bool>), SourceDeliveryError> {
+        self.inspect_review(review, credential)
+            .await
+            .map(|observation| (observation, None))
+    }
 
     /// Reads every actionable review surface behind one stable review/head identity fence.
     /// Return only feedback authorized by the forge on the bound repository.
@@ -435,6 +458,19 @@ pub trait SourceDeliveryAuthority: Send + Sync {
         _checkpoint: &dyn crate::source_code_provider::SourceReviewCheckpoint,
     ) -> Result<SourceMergeRequestOutcome, SourceDeliveryError>;
 
+    /// Reports a confirmed queue admission separately from generic merge acceptance.
+    /// A false flag gives no evidence about queue membership.
+    async fn request_merge_with_queue(
+        &self,
+        review: &SourceReviewReceipt,
+        credential: SourceDeliveryCredential<'_>,
+        checkpoint: &dyn crate::source_code_provider::SourceReviewCheckpoint,
+    ) -> Result<(SourceMergeRequestOutcome, bool), SourceDeliveryError> {
+        self.request_merge(review, credential, checkpoint)
+            .await
+            .map(|outcome| (outcome, false))
+    }
+
     /// Confirms that no deferred merge can race a repair/error handoff, or reports an exact merge.
     /// The default is valid only for authorities that never leave autonomous merge effects.
     /// Authorities with queues or deferred auto-merge must override and confirm withdrawal.
@@ -454,6 +490,17 @@ pub trait SourceDeliveryAuthority: Send + Sync {
         _credential: SourceDeliveryCredential<'_>,
     ) -> Result<SourceHeadUpdateOutcome, SourceDeliveryError> {
         Ok(SourceHeadUpdateOutcome::Pending)
+    }
+
+    /// Prepares a forge-required update. Providers that can authenticate the target and
+    /// integrate it in the workspace should return that result before any source-ref update.
+    async fn prepare_review_head(
+        &self,
+        workspace: &std::path::Path,
+        review: &SourceReviewReceipt,
+        credential: SourceDeliveryCredential<'_>,
+    ) -> Result<SourceHeadUpdateOutcome, SourceDeliveryError> {
+        self.update_review_head(workspace, review, credential).await
     }
 
     /// Settles only a previously dispatched head mutation, without starting a new update.
@@ -537,6 +584,7 @@ pub enum SourceMergeWithdrawal {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SourceHeadUpdateOutcome {
     Updated(SourceReviewReceipt),
+    Reconciled(SourceConflictOutcome),
     Pending,
     Conflict,
 }
@@ -587,24 +635,6 @@ pub enum SourceReconciliationOutcome {
     Adopted,
     NeedsWork(String),
     Refused(String),
-}
-
-/// Target integration retains the admitted source revision as provenance.
-#[derive(Clone, Copy)]
-pub struct SourceTargetReconciliation<'a> {
-    pub workspace: &'a std::path::Path,
-    pub target: &'a DeliveryTarget,
-    pub commit_message: &'a str,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SourceTargetIntegration {
-    Integrated {
-        target_revision: String,
-        outcome: SourceReconciliationOutcome,
-    },
-    /// Authoritative forge policy owns integration. No local baseline was established.
-    Deferred,
 }
 
 pub(crate) fn valid_delivery_repository(value: &str) -> bool {

@@ -33,6 +33,17 @@ pub(super) fn document() -> Value {
                 "ArtifactRef": { "$ref": "graph.schema.json#/$defs/ArtifactRef" }
             }
         },
+        "x-provider-retries": {
+            "description": "Set includeProviderRetries to true on a run/status, run/list, run/watch, run/force or run/suspend request envelope to receive providerRetryAt in Unix milliseconds on waiting active executions."
+        },
+        "x-delivery-status": {
+            "description": "Set `includeDeliveryStatus` to `true` on the JSON-RPC request envelope, \
+            alongside `params`, for `run/status`, `run/list`, `run/watch`, `run/force` or `run/suspend`. \
+            The flag applies to that request or watch subscription only. Each run projection can then \
+            include `deliveryStatus`, the last confirmed observation for its published head. \
+            Use `observedAt` to judge freshness. An absent field means no observation was provided. \
+            Only `mergeQueue: queued` confirms queue membership. Pending checks alone say nothing about admission."
+        },
         "x-generic-subscription-framing": {
                 "description": "`watch`, `logs`, and `agent/attach` each establish a subscription \
                 through one JSON-RPC result. `run/watch`, `run/logs`, and `run/attach` use the same \
@@ -64,7 +75,7 @@ fn method_document(descriptor: &MethodDescriptor) -> Value {
         .as_object_mut()
         .assert_value_with("OpenRPC method builders must return objects");
     if matches!(descriptor.name, "inbox/list" | "inbox/show") {
-        object.insert("description".to_owned(),json!("Read-only request inbox. Target discovery advertises request_ask (openengine.request-ask/v1). Targets with request_ids (openengine.request-ids/v1) support per-request selection and an enriched list. Reads leave execution state unchanged."));
+        object.insert("description".to_owned(),json!("Read-only request inbox. Target discovery advertises request_ask (openengine.request-ask/v1). Targets with request_ids (openengine.request-ids/v1) support per-request selection and an enriched list. The optional request_inbox (openengine.request-inbox/v1) extension supports private child requests visible only to their authenticated recipient run with current authority. Reads leave execution state unchanged."));
     }
     object.insert("name".to_owned(), json!(descriptor.name));
     object.insert(
@@ -561,7 +572,10 @@ fn run_logs_method() -> Value {
         "params": [
             { "name": "runId", "required": true, "schema": property_schema(&schema, "runId") },
             { "name": "fromCursor", "required": false, "schema": property_schema(&schema, "fromCursor") },
-            { "name": "execution", "required": false, "schema": property_schema(&schema, "execution") }
+            { "name": "execution", "required": false, "schema": property_schema(&schema, "execution") },
+            { "name": "noFollow", "required": false, "schema": property_schema(&schema, "noFollow") },
+            { "name": "tail", "required": false, "schema": property_schema(&schema, "tail") },
+            { "name": "throughCursor", "required": false, "schema": property_schema(&schema, "throughCursor") }
         ],
         "result": {
             "name": "runLogsResult",

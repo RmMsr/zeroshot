@@ -3,14 +3,28 @@ mod connections;
 mod contract;
 mod control;
 pub(super) mod credentials;
+#[cfg(feature = "world")]
+mod factories;
 pub(super) mod files;
 #[cfg(feature = "ui")]
 mod history;
 mod hosted_runs;
 mod machine;
+mod management;
+mod memory;
 mod profiles;
 mod review;
 
+#[cfg(feature = "world")]
+pub use factories::{
+    HostedFactoriesSnapshot, HostedFactoryExecution, HostedFactoryRecord, HostedFactoryWorkspace,
+    HostedRepositoryWorkspace,
+};
+#[cfg(all(feature = "world", test))]
+pub use factories::{
+    HostedFactoryConfiguration, HostedFactoryProfileRef, HostedRepositoryRef,
+    HostedRepositorySelection,
+};
 #[cfg(feature = "ui")]
 pub use history::TargetRunHistoryTransport;
 
@@ -45,6 +59,12 @@ const DEVICE_LABEL: &str = "zeroshot-cli";
 const ACCESS_TOKEN_EXPIRY_SKEW: Duration = Duration::from_secs(30);
 const ADMIN_AUDIENCE: &str = "admin";
 
+struct DiscoveryExtension {
+    key: &'static str,
+    kind: &'static str,
+    missing: &'static str,
+}
+
 struct HostedLogin<'a> {
     target_id: &'a str,
     device_token: &'a str,
@@ -57,15 +77,22 @@ struct IssuedAccessToken {
     reusable_until: Instant,
 }
 
+/// Only the CLI composition has a login, refresh store or filesystem authority.
+#[derive(Clone)]
+struct LocalCredentials {
+    credentials: Arc<dyn TargetCredentialStore>,
+    notifier: Arc<dyn DeviceCodeNotifier>,
+    refresh_lock_directory: PathBuf,
+}
+
 /// One named-target HTTP authority. Hosted access retains the existing OAuth refresh-family flow;
 /// explicit direct access never touches hosted discovery, the credential store, or Authorization.
 #[derive(Clone)]
 pub struct TargetHttpControlAuthority {
+    environment_ref: Option<zeroshot_engine::native_v2_cli::SavedEnvironment>,
     client: Client,
     stream_client: Client,
-    credentials: Arc<dyn TargetCredentialStore>,
-    notifier: Arc<dyn DeviceCodeNotifier>,
-    refresh_lock_directory: PathBuf,
+    local: Option<LocalCredentials>,
     hosted_access: Arc<tokio::sync::Mutex<Option<CachedHostedAccess>>>,
     machine: Option<machine::MachineCredential>,
 }
@@ -80,6 +107,7 @@ struct RequestCapabilities<'a> {
     issue_references: bool,
     request_ask: bool,
     request_wait: bool,
+    request_inbox: bool,
 }
 
 impl TargetHttpControlAuthority {
@@ -92,28 +120,90 @@ impl TargetHttpControlAuthority {
             .to_owned();
         let credentials =
             production_target_credential_store(refresh_lock_directory.join("credentials"))?;
-        let client = Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("zeroshot/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|_| authority_error("target HTTP client could not be initialized"))?;
-        let stream_client = Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("zeroshot/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|_| authority_error("target HTTP client could not be initialized"))?;
+        let (client, stream_client) = Self::http_clients(None)?;
         Ok(Self {
             client,
             stream_client,
-            credentials,
-            notifier: Arc::new(StderrDeviceCodeNotifier),
-            refresh_lock_directory,
+            local: Some(LocalCredentials {
+                credentials,
+                notifier: Arc::new(StderrDeviceCodeNotifier),
+                refresh_lock_directory,
+            }),
+            environment_ref: None,
             hosted_access: Arc::new(tokio::sync::Mutex::new(None)),
             machine: machine::MachineCredential::from_environment()?,
         })
+    }
+
+    fn http_clients(
+        relay: Option<&reqwest::header::HeaderValue>,
+    ) -> Result<(Client, Client), TargetAuthorityError> {
+        let builder = || {
+            let builder = Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent(concat!("zeroshot/", env!("CARGO_PKG_VERSION")));
+            if let Some(relay) = relay {
+                let mut headers = reqwest::header::HeaderMap::new();
+                headers.insert("x-zeroshot-relay", relay.clone());
+                builder.no_proxy().default_headers(headers)
+            } else {
+                builder
+            }
+        };
+        let error = |_| authority_error("target HTTP client could not be initialized");
+        let client = builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(error)?;
+        Ok((client, builder().build().map_err(error)?))
+    }
+
+    pub(super) fn explicit(
+        key: Option<(String, Option<uuid::Uuid>)>,
+        relay: Option<&reqwest::header::HeaderValue>,
+    ) -> Result<Self, TargetAuthorityError> {
+        let machine = key
+            .map(|(key, org)| machine::MachineCredential::new(key, org))
+            .transpose()?;
+        let (client, stream_client) = Self::http_clients(relay)?;
+        Ok(Self {
+            client,
+            stream_client,
+            local: None,
+            environment_ref: None,
+            hosted_access: Arc::new(tokio::sync::Mutex::new(None)),
+            machine,
+        })
+    }
+
+    pub(super) async fn history_post(
+        &self,
+        origin: &str,
+        path: &'static str,
+        body: serde_json::Value,
+    ) -> Result<serde_json::Value, TargetAuthorityError> {
+        let route = reqwest::Url::parse(&format!("{origin}{path}"))
+            .map_err(|_| authority_error("invalid history endpoint"))?;
+        let response = self
+            .client
+            .post(route.clone())
+            .header(
+                openengine_cluster_protocol::RUN_LAUNCH_NAMES_HEADER,
+                openengine_cluster_protocol::RUN_LAUNCH_NAMES_KIND,
+            )
+            .json(&body)
+            .send()
+            .await
+            .map_err(|error| TargetAuthorityError::request_failed("run history", &error))?;
+        contract::read_success_json_with_limit(response, &route, "run history", 16 * 1024 * 1024)
+            .await
+    }
+
+    fn local(&self) -> Result<&LocalCredentials, TargetAuthorityError> {
+        self.local
+            .as_ref()
+            .ok_or_else(|| authority_error("target has no local credential store"))
     }
 
     #[cfg(test)]
@@ -131,9 +221,12 @@ impl TargetHttpControlAuthority {
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap_or_default(),
-            credentials,
-            notifier,
-            refresh_lock_directory,
+            local: Some(LocalCredentials {
+                credentials,
+                notifier,
+                refresh_lock_directory,
+            }),
+            environment_ref: None,
             hosted_access: Arc::new(tokio::sync::Mutex::new(None)),
             machine: None,
         }
@@ -155,7 +248,7 @@ impl TargetHttpControlAuthority {
         target_id: &str,
     ) -> Result<TargetRefreshGuard, TargetAuthorityError> {
         credential_service(target_id)?;
-        let directory = self.refresh_lock_directory.clone();
+        let directory = self.local()?.refresh_lock_directory.clone();
         let path = directory.join(format!("target-{target_id}-refresh.lock"));
         tokio::task::spawn_blocking(move || open_refresh_lock(&directory, &path))
             .await
@@ -212,17 +305,39 @@ impl TargetHttpControlAuthority {
         &self,
         target: &TargetRecord,
     ) -> Result<(Url, TargetDiscoveryDocument), TargetAuthorityError> {
+        let required = self.environment_ref.as_ref().map(|_| DiscoveryExtension {
+            key: "run_environments",
+            kind: "openengine.run-environments/v1",
+            missing: "target does not support saved run environments",
+        });
+        self.discovery_requiring(target, required).await
+    }
+
+    async fn discovery_requiring(
+        &self,
+        target: &TargetRecord,
+        required: Option<DiscoveryExtension>,
+    ) -> Result<(Url, TargetDiscoveryDocument), TargetAuthorityError> {
         let origin = parse_origin(&target.origin)?;
         let discovery_url = origin
             .join(DISCOVERY_PATH)
             .map_err(|_| authority_error("hosted target discovery URL is invalid"))?;
-        let wire: TargetDiscoveryDocument = self
-            .get_json_with_limit(
-                &discovery_url,
-                "native-v2 target discovery",
-                contract::MAX_DISCOVERY_RESPONSE_BYTES,
-            )
-            .await?;
+        let operation = "native-v2 target discovery";
+        let limit = contract::MAX_DISCOVERY_RESPONSE_BYTES;
+        let wire = if let Some(extension) = required {
+            // Keep optional controller extensions out of the standalone target contract.
+            let document: serde_json::Value = self
+                .get_json_with_limit(&discovery_url, operation, limit)
+                .await?;
+            if document["extensions"][extension.key]["kind"] != extension.kind {
+                return Err(authority_error(extension.missing));
+            }
+            serde_json::from_value(document)
+                .map_err(|_| authority_error("invalid target discovery document"))?
+        } else {
+            self.get_json_with_limit(&discovery_url, operation, limit)
+                .await?
+        };
         Ok((origin, wire))
     }
 
@@ -236,6 +351,7 @@ impl TargetHttpControlAuthority {
 
     async fn login_inner(&self, request: HostedLogin<'_>) -> Result<(), TargetAuthorityError> {
         match self
+            .local()?
             .credentials
             .prepare_for_login(request.target_id)
             .await?
@@ -259,7 +375,7 @@ impl TargetHttpControlAuthority {
             )
             .await?;
         validate_device_code(&code)?;
-        self.notifier.show(
+        self.local()?.notifier.show(
             code.verification_uri_complete
                 .as_deref()
                 .unwrap_or(&code.verification_uri),
@@ -275,7 +391,8 @@ impl TargetHttpControlAuthority {
             .await?;
         self.verify_access(request.auth, request.audience, &token.access_token)
             .await?;
-        self.credentials
+        self.local()?
+            .credentials
             .set(request.target_id, &token.refresh_token)
             .await
     }
@@ -351,6 +468,7 @@ impl TargetHttpControlAuthority {
     ) -> Result<IssuedAccessToken, TargetAuthorityError> {
         let _refresh_guard = self.lock_refresh_family(&target.id).await?;
         let refresh_token = self
+            .local()?
             .credentials
             .get(&target.id)
             .await?
@@ -372,7 +490,8 @@ impl TargetHttpControlAuthority {
         validate_token(&token)?;
         self.verify_access(auth, audience, &token.access_token)
             .await?;
-        self.credentials
+        self.local()?
+            .credentials
             .set(&target.id, &token.refresh_token)
             .await?;
         let reusable_for =
@@ -463,6 +582,11 @@ impl TargetHttpControlAuthority {
         target: &TargetRecord,
         request: &openengine_cluster_protocol::TargetRunRequest,
     ) -> Result<(ControllerDescriptor, Option<AccessToken>), TargetAuthorityError> {
+        if request.requests.is_some() && matches!(target.access, TargetAccess::Direct) {
+            return Err(authority_error(
+                "--requests requires an ordinary hosted launch",
+            ));
+        }
         self.controller_access_inner(
             target,
             TargetSessionPurpose::General,
@@ -485,6 +609,11 @@ impl TargetHttpControlAuthority {
                     &request.submission.graph.root,
                     zeroshot_engine::native_v2_request::ASK_WORKER_REF,
                 ),
+                request_inbox: request.requests.is_some()
+                    || graph_has_worker(
+                        &request.submission.graph.root,
+                        zeroshot_engine::native_v2_request::inbox::INBOX_WORKER_REF,
+                    ),
                 request_wait: graph_has_worker(
                     &request.submission.graph.root,
                     zeroshot_engine::native_v2_wait::WAIT_WORKER_REF,
@@ -613,6 +742,9 @@ fn require_session_capability(
         TargetSessionPurpose::RequestAsk if !controller.request_ask => Err(authority_error(
             "target does not advertise openengine.request-ask/v1",
         )),
+        TargetSessionPurpose::LogSelection if !controller.log_selection => Err(authority_error(
+            "--no-follow and --tail require a direct target advertising openengine.log-selection/v1",
+        )),
         TargetSessionPurpose::RunVectors if !controller.run_vectors => Err(authority_error(
             "target does not advertise openengine.run-vectors/v1",
         )),
@@ -631,6 +763,11 @@ fn require_request_capabilities(
     if capabilities.run_workspaces && !controller.run_workspaces {
         return Err(authority_error(
             "target does not advertise openengine.run-workspaces/v1",
+        ));
+    }
+    if capabilities.request_inbox && !controller.request_inbox {
+        return Err(authority_error(
+            "target does not advertise openengine.request-inbox/v1",
         ));
     }
     if capabilities.request_ask && !controller.request_ask {
@@ -676,20 +813,39 @@ fn require_git_transport(
     Ok(())
 }
 
+fn require_script_bindings(controller: &ControllerDescriptor) -> Result<(), TargetAuthorityError> {
+    if !controller.script_bindings {
+        return Err(authority_error(
+            "target does not advertise openengine.script-bindings/v1",
+        ));
+    }
+    Ok(())
+}
+
 fn require_runtime_capabilities(
     controller: &ControllerDescriptor,
     runtime: &RuntimePlan,
 ) -> Result<(), TargetAuthorityError> {
-    if runtime.nodes().values().any(|binding| {
-        matches!(
-            binding,
-            openengine_cluster_protocol::NodeRuntimeBinding::Script { .. }
-        )
-    }) {
+    if runtime.has_script_effects() {
         return Err(authority_error(
-            "script bindings currently require local execution",
+            openengine_cluster_protocol::SCRIPT_EFFECTS_LOCAL_ONLY,
         ));
     }
+    if runtime.has_scripts() {
+        require_script_bindings(controller)?;
+    }
+    if runtime.global_agents().postmortem.runtime.is_some() && !controller.postmortem_runtime {
+        return Err(authority_error(
+            "target does not advertise openengine.postmortem-runtime/v1",
+        ));
+    }
+    require_profile_capabilities(controller, runtime)
+}
+
+fn require_profile_capabilities(
+    controller: &ControllerDescriptor,
+    runtime: &RuntimePlan,
+) -> Result<(), TargetAuthorityError> {
     if runtime.nodes().values().any(|binding| {
         matches!(
             binding,
@@ -704,6 +860,8 @@ fn require_runtime_capabilities(
     }
     require_node_runtime_lanes(controller, runtime)?;
     require_runtime_harnesses(controller, runtime)?;
+    zeroshot_engine::harnesses::mcp::validate_capability(runtime, controller.managed_mcp.as_ref())
+        .map_err(authority_error)?;
     if !runtime.workspace_checkpoints && !controller.workspace_checkpoint_opt_out {
         return Err(authority_error(
             "this target does not support disabling workspace checkpoints",
@@ -800,7 +958,10 @@ pub(super) use credentials::TargetCredentialStore;
 #[path = "controller_authority/tests.rs"]
 mod tests;
 
-fn graph_has_worker(root: &openengine_cluster_protocol::GraphNode, worker: &str) -> bool {
+pub(super) fn graph_has_worker(
+    root: &openengine_cluster_protocol::GraphNode,
+    worker: &str,
+) -> bool {
     match root {
         openengine_cluster_protocol::GraphNode::Verifier(node)
             if node.worker.as_str() == worker =>

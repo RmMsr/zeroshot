@@ -371,7 +371,7 @@ fn permission_environment_script(
 
 fn assert_harness_arguments(harness: &str, args: &str, bypass: bool) {
     let resume = if harness == "codex" {
-        "resume"
+        "rpc=thread/resume"
     } else {
         "--resume"
     };
@@ -381,7 +381,7 @@ fn assert_harness_arguments(harness: &str, args: &str, bypass: bool) {
     assert!(!args.contains("sandbox_workspace_write.network_access="));
     assert!(!args.contains("--setting-sources"));
     let bypass_flag = if harness == "codex" {
-        "--dangerously-bypass-approvals-and-sandbox"
+        "sandbox_mode=\"danger-full-access\""
     } else {
         "--dangerously-skip-permissions"
     };
@@ -395,9 +395,12 @@ fn assert_harness_arguments(harness: &str, args: &str, bypass: bool) {
             .lines()
             .any(|line| line == "--sandbox" || line == "--permission-mode")
     );
-    assert!(!args.contains("approval_policy="));
+    assert_eq!(
+        args.contains("approval_policy=\"never\""),
+        harness == "codex" && bypass
+    );
     assert!(!args.contains("--safe-mode"));
-    assert!(!args.contains("app-server"));
+    assert_eq!(args.contains("app-server"), harness == "codex");
 }
 
 const CODEX_SCRIPT: &str = r#"#!/bin/sh
@@ -410,6 +413,7 @@ test "$OPENAI_API_BASE" = http://localhost:4002/v1
 test -z "${UNDECLARED_SECRET+x}"
 cat "$CODEX_HOME/config.toml" >> config-capture
 printf '%s\n' "$@" >> harness-args
+printf 'rpc=%s\n' "$CODEX_FIXTURE_REQUEST" >> harness-args
 cat > prompt-capture
 printf '%s\n' '{"type":"thread.started","thread_id":"local-thread"}'
 if test -f first-turn; then
@@ -461,13 +465,14 @@ test -z "${UNDECLARED_SECRET+x}"
 test -z "${OPENAI_API_KEY+x}"
 cat "$CLAUDE_CONFIG_DIR/settings.json" >> config-capture
 printf '%s\n' "$@" >> harness-args
-head -n 1 > prompt-capture
+IFS= read -r prompt
+printf '%s\n' "$prompt" > prompt-capture
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"local-session"}'
 if test -f first-turn; then
   printf '%s%s\n' '{"type":"result","subtype":"success","is_error":false,' \
     '"result":"{\"response\":null}","session_id":"local-session"}'
 else
-  touch first-turn
+  : > first-turn
   printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"invalid","session_id":"local-session"}'
 fi
 "#;
@@ -483,7 +488,13 @@ async fn assert_succeeded(fixture: &LocalFixture, run_id: &str) {
             );
             return;
         }
-        assert!(Instant::now() < deadline, "run did not finish: {status}");
+        assert!(
+            Instant::now() < deadline,
+            "run did not finish (controller alive={}, prompt captured={}, correction requested={}): {status}",
+            process_exists(fixture.ready_pid(run_id)),
+            fixture.repository.join("prompt-capture").exists(),
+            fixture.repository.join("first-turn").exists(),
+        );
         sleep(Duration::from_millis(30)).await;
     }
 }

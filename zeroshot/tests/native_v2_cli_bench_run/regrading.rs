@@ -178,14 +178,14 @@ fn a_recorded_review_is_repeated_and_its_differences_are_named() {
     assert_eq!(same["grading"]["fingerprint"], recorded["fingerprint"]);
     assert_eq!(same["grading"]["result"], recorded["result"]);
 
-    fixture.codex_version("0.156.0");
+    fixture.codex_version("0.179.0");
     let other = graded(&fixture, &arguments);
     assert_eq!(
         other["differences"],
         json!([{
             "part": "nodes.reviewer.harnessVersion",
-            "recorded": "0.155.0",
-            "used": "0.156.0",
+            "recorded": "0.178.0",
+            "used": "0.179.0",
         }, unknown])
     );
     assert_ne!(other["grading"]["fingerprint"], recorded["fingerprint"]);

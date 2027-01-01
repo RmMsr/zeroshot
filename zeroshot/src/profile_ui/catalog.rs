@@ -29,9 +29,9 @@ pub(super) fn templates(workspace_checkpoint_opt_out: bool) -> Result<Vec<Value>
             BuiltinGraphTemplate::IssueReview => {
                 &[TemplateDelivery::Comment, TemplateDelivery::None][..]
             }
-            BuiltinGraphTemplate::PrReview | BuiltinGraphTemplate::CodeReview => {
-                &[TemplateDelivery::Comment][..]
-            }
+            BuiltinGraphTemplate::PrReview
+            | BuiltinGraphTemplate::CodeReview
+            | BuiltinGraphTemplate::CodeReviewFocused => &[TemplateDelivery::Comment][..],
         };
         for delivery in deliveries {
             let graph = materialize(*template, *delivery)?;
@@ -147,25 +147,45 @@ pub(super) fn workers() -> Result<Vec<Value>, ApiError> {
         "workerRefs":[crate::native_v2_comment_delivery::COMMENT_DELIVERY_WORKER_REF],
         "node":named_node(&graph,name.as_str())?, "runtimeBinding":binding,
     }));
-    result.push(json!({
-        "id":"request_wait", "label":"Wait", "runtimeKind":"request",
-        "workerRefs":[crate::native_v2_wait::WAIT_WORKER_REF],
-        "runtimeBinding":{"kind":"request"},
-        "node":{"kind":"verifier", "name":"wait", "worker":crate::native_v2_wait::WAIT_WORKER_REF,
-            "input":crate::native_v2_wait::input_schema().map_err(internal)?,
-            "output":{"kind":"null"}, "signals":crate::native_v2_wait::signal_labels().map_err(internal)?,
-            "diagnostic":crate::native_v2_wait::diagnostic_schema().map_err(internal)?,
-            "inputBindings":[],"writeBindings":[],"attempts":1}
-    }));
-    result.push(json!({
-        "id":"request_ask", "label":"Ask a person", "runtimeKind":"request",
-        "workerRefs":[crate::native_v2_request::ASK_WORKER_REF], "runtimeBinding":{"kind":"request"},
-        "node":{"kind":"verifier", "name":"request", "worker":crate::native_v2_request::ASK_WORKER_REF,
-            "input":crate::native_v2_request::input_schema().map_err(internal)?,
-            "output":{"kind":"record", "fields":{}}, "signals":{"response":["answered"]},
-            "diagnostic":crate::native_v2_wait::diagnostic_schema().map_err(internal)?,
-            "inputBindings":[],"writeBindings":[],"attempts":1}
-    }));
+    use crate::{native_v2_request::inbox, native_v2_request as ask, native_v2_wait as wait};
+    for (id, label, name, worker, input, output, signals) in [
+        (
+            "request_wait",
+            "Wait",
+            "wait",
+            wait::WAIT_WORKER_REF,
+            wait::input_schema(),
+            json!({"kind":"null"}),
+            json!(wait::signal_labels().map_err(internal)?),
+        ),
+        (
+            "request_ask",
+            "Ask a person",
+            "request",
+            ask::ASK_WORKER_REF,
+            ask::input_schema(),
+            json!({"kind":"record","fields":{}}),
+            json!({"response":["answered"]}),
+        ),
+        (
+            "request_inbox",
+            "Wait for inbox",
+            "inbox",
+            inbox::INBOX_WORKER_REF,
+            inbox::input_schema(),
+            json!(inbox::output_schema().map_err(internal)?),
+            json!(inbox::signal_labels().map_err(internal)?),
+        ),
+    ] {
+        result.push(json!({
+            "id":id, "label":label, "runtimeKind":"request",
+            "workerRefs":[worker],"runtimeBinding":{"kind":"request"},
+            "node":{"kind":"verifier", "name":name, "worker":worker,
+                "input":input.map_err(internal)?, "output":output, "signals":signals,
+                "diagnostic":wait::diagnostic_schema().map_err(internal)?,
+                "inputBindings":[],"writeBindings":[],"attempts":1}
+        }));
+    }
     result.push(decision_worker()?);
     Ok(result)
 }
@@ -237,6 +257,7 @@ fn template_label(template: BuiltinGraphTemplate, delivery: TemplateDelivery) ->
                 "PR review"
             }
         }
+        BuiltinGraphTemplate::CodeReviewFocused => "Focused code review · comment",
         BuiltinGraphTemplate::CodeReview => {
             if delivery == TemplateDelivery::Comment {
                 "Code review · comment"

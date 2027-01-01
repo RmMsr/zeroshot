@@ -8,7 +8,7 @@ use crate::native_v2_capsule::provider_process::{
 };
 use crate::native_v2_contract::NodeRuntimeBinding;
 use crate::native_v2_runner::{DriverInvocation, NodeRunnerError};
-use super::{CopilotConfig, auth, provider};
+use super::{CopilotConfig, auth, provider, rpc::Protocol};
 
 pub(super) const LOCAL_ENVIRONMENT: &[&str] = &[
     "OPENAI_API_KEY",
@@ -361,9 +361,38 @@ fn extend_declared_environment(
     Ok(())
 }
 
+// Both protocols merge the user's MCP file even when config discovery is off.
+// Disabled entries suppress that merge for specialists on either protocol.
+// Only actual MCP access requires v4's tool filtering and permission events.
+fn apply_mcp(
+    params: &mut Value,
+    binding: &NodeRuntimeBinding,
+    protocol: &Protocol,
+    servers: &Value,
+) -> Result<(), NodeRunnerError> {
+    let unavailable = || crate::harnesses::mcp::unavailable(binding, "Copilot RPC v4");
+    if binding.mcp().is_empty() {
+        if servers.is_null() {
+            return Ok(());
+        }
+        if !servers
+            .as_object()
+            .is_some_and(|entries| entries.values().all(|server| server["disabled"] == true))
+        {
+            return Err(unavailable());
+        }
+    } else if *protocol != Protocol::V4 || !servers.is_object() {
+        return Err(unavailable());
+    }
+    params["mcpServers"] = servers.clone();
+    Ok(())
+}
+
 pub(super) struct SessionProvider<'a> {
+    pub mcp_servers: &'a Value,
     pub authentication: &'a auth::CopilotAuthentication<'a>,
     pub local: Option<&'a provider::LocalProvider>,
+    pub protocol: Protocol,
 }
 
 pub(super) fn session_parameters(
@@ -386,7 +415,7 @@ pub(super) fn session_parameters(
         "mcpServers":{}, "customAgents":[], "excludedTools":["ask_user"],
         "enableConfigDiscovery":false, "enableFileHooks":false,
         "enableHostGitOperations":false, "enableSkills":false,
-        "enableSessionTelemetry":false, "streaming":false,
+        "enableSessionTelemetry":false, "streaming":true,
         "envValueMode":"direct", "clientName":"zeroshot",
     });
     params
@@ -397,11 +426,20 @@ pub(super) fn session_parameters(
             "copilot",
             super::native_config::validate,
         )?);
+    apply_mcp(
+        &mut params,
+        &invocation.node.binding,
+        &provider.protocol,
+        provider.mcp_servers,
+    )?;
     if let Some(effort) = effort {
         params["reasoningEffort"] = json!(effort_token(*effort));
     }
     if let Some(local) = provider.local {
-        local.configure(&mut params);
+        match provider.protocol {
+            Protocol::V3 => local.configure(&mut params),
+            Protocol::V4 => local.configure_inference(&mut params, session_model),
+        }
         if !local.bypasses_github_auth() {
             provider.authentication.configure(&mut params)?;
         }

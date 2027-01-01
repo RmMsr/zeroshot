@@ -6,11 +6,153 @@ description: 'Target discovery, local harness configuration, permissions and wor
 
 [Targets](../concepts/targets.md) covers choosing and connecting a target.
 
+## Register an outbound runner
+
+For a first job, follow [Register a runner](../guides/registered-runners.md).
+For a custom implementation, see the [registered target protocol](registered-target-protocol.md).
+
+Create a registration with your hosting service. On the runner, paste the command
+it provides. Use a dedicated account. The service can run code with that account’s
+access to files, local logins and the network. For containerized workers see the
+[Docker image](https://github.com/the-open-engine/zeroshot/blob/main/docker/zeroshot-target/README.md) or
+[Helm chart](https://github.com/the-open-engine/zeroshot/blob/main/charts/zeroshot-target/README.md).
+
+```sh
+zeroshot target serve --connect https://example.org --registration "$TARGET_ID" --enrollment-code "$ONE_USE_CODE"
+```
+
+An inline code can appear in shell history and process listings. To avoid this, put the
+one-use code in an owner-only file and replace `--enrollment-code "$ONE_USE_CODE"` with
+`--enrollment-file "$HOME/enroll.code"`. Delete the file after the first connection.
+
+To restart, omit the one-use credential. The same registration UUID selects the same
+state directory and must match the target identity returned by the service.
+
+```sh
+zeroshot target serve --connect https://example.org --registration "$TARGET_ID"
+```
+
+Each registration uses `runners/<UUID>` inside the local state directory. On Unix
+the default is `$HOME/.local/state/zeroshot/runners/<UUID>`. A configured
+`XDG_STATE_HOME` replaces `$HOME/.local/state`, and `ZEROSHOT_STATE_DIR` overrides
+the entire local state directory. To use an existing runner volume, add
+`--storage PATH` to every command. This also works without `--registration`.
+Keep the directory to preserve accepted submissions, history, checkpoints and local
+memory. The runner stores the reusable credential unencrypted in an owner-only
+`registered/identity.json` file there. To rotate it, pass `--rotate` with a fresh
+one-use code for the same registration. On a new machine, omit `--rotate`.
+
+The runner opens an outbound HTTPS connection and serves one attempt at a time.
+It exposes no incoming public listener, editor or login management. HTTP is allowed
+only on loopback for development.
+
+Run each harness's normal login as the service account, or configure named connections
+with `zeroshot connection set` on that machine. Reconnect to refresh advertised names and
+provider availability. A configured native login can still expire. Sign in again as the same
+user if a harness rejects its credentials. Install Restic alongside Zeroshot or on the service
+account's PATH for checkpoint capture. Hosts without Restic require `workspaceCheckpoints: false`.
+
+Registration uses the same run submission, status, log, force-stop and checkpoint operations
+as direct targets. The authenticated upstream can read individual run histories. Workload
+data can pass through the service during submission and observation. A credential proxy scopes
+credential delivery to specified destinations. It does not enforce network isolation.
+
+The built-in runner has one execution slot and 32 [transport streams](registered-target-protocol.md#multiplex-byte-streams).
+Running an attempt does not hold a stream for its lifetime. If a reply is lost,
+[retry with the same submission key and input](runner-operations.md#lost-replies).
+
+### Limit what a registered runner offers
+
+A runner advertises detected features each time it connects. Restart the runner after changing
+credentials or options. Use the same storage directory and omit the one-use enrollment file.
+
+```sh
+zeroshot target serve --connect https://example.org --storage /srv/runner \
+  --hide-provider codex/openai --hide-connection github \
+  --disable-capability memory,checkpoints
+```
+
+Use `--disable-capability` for `native-login`, `connections`, `history`, `memory`, `checkpoints`,
+`upstream-proxy`, `managed-mcp`, `run-workspaces`, `file-inputs` or `files`. Disabling the upstream
+proxy also disables managed MCP.
+A client can provide missing credentials or decline incompatible work. Hiding a login or key
+affects automatic resolution. It cannot isolate code running under your account from your files.
+Disabling history hides history queries. Status and live control still require workload data.
+
+A compatible scheduler can match advertised hardware and operator labels. For example, add
+`--label zone=eu-1 --label pool=lab --gpu-count 2` to the outbound command. Set only the
+number of GPUs available to the workload. A declaration does not provision devices or change
+the single execution slot. Use distinct public keys. The complete advertisement must fit in one 65,541-byte frame. Each key and value can
+contain 1–64 ASCII letters, digits, dots, underscores or hyphens. Never include secrets.
+Leave these options unset when connecting to a server that predates resource metadata.
+
+### Files on a registered runner
+
+A native runner can start without a Git repository. Its three independent capabilities are
+off in contained mode.
+
+- `run-workspaces` accepts a managed workspace in place of a Git source. An empty
+  workspace works even if both file capabilities are disabled.
+- `file-inputs` accepts temporary copies from the authenticated upstream. These can supply
+  file parameters or the initial contents of a managed workspace.
+- `files` lets a submission select named files or directories from this runner’s org library.
+  The runner pins the selected contents when it accepts the submission. While a job waits
+  upstream, edits to the runner’s library may still change those contents.
+
+To populate the library, use the runner account and its registration ID. For instance,
+with an absolute storage path of `/srv/runner` and the registration UUID in `TARGET_ID`, run the following commands.
+
+```sh
+export ZEROSHOT_STATE_DIR="/srv/runner/runner-$TARGET_ID"
+zeroshot file upload --scope org ./build-tools build-tools
+zeroshot file list --scope org
+```
+
+Use a dedicated shell for that state directory. Anyone authorized to submit to this runner
+can ask it to consume those files. Keep secrets out of the library. A selection addresses a
+named tree or member, never a host file path. The org prefix `.zeroshot-staging/` is reserved
+for temporary transfers. Reconnection clears abandoned copies while preserving accepted
+pins. The reverse connection cannot list, download or administer the operator’s library.
+
+### Select a saved environment
+
+On a target that advertises saved environments, add
+`--target platform --environment-ref org:0192af4c-7b8c-744f-92d3-21cfaa1bc671`
+to a `zeroshot run` command. Use `user:UUID` for a personal environment. This works
+with either a Git source or a managed workspace, including saved profiles. The target
+resolves the environment when it accepts the run. The CLI requires an explicit target,
+checks that it offers this capability and never queues the selector locally.
+Use only one of `--environment-ref`, `--environment` and `--no-environment`.
+
+## Queue a direct submission on the CLI machine
+
+```sh
+zeroshot target add lab --direct --allow-offline --url http://127.0.0.1:8080
+zeroshot target queue list
+zeroshot target queue cancel RUN_ID
+```
+
+Register the direct target while it is online. `--allow-offline` opts in to storing replayable
+submissions locally during outages. A busy target can also leave work queued. The CLI returns
+`queuedLocally: true` with the run ID. Its detached dispatcher retries against the same registration.
+Run `target queue list` after a machine restart to resume dispatch. Cancellation of an unconfirmed
+submission waits for the target to report its state before attempting to stop it.
+Resolve pending submissions before removing a target. If a submission stays in `stopping`,
+check the original machine and make sure the attempt has stopped and cannot start later.
+Only then run `zeroshot target queue cancel RUN_ID --confirmed-stopped` to discard the local
+entry. This confirmation sends no stop request and cannot undo work already performed.
+
+The queue stores frozen workload inputs in the local configuration directory. It requires a
+fully resolved submission and refuses remote profile selectors, staged file seeds and forwarded
+credentials. Dispatch replays the same request. The target must resolve any named connection
+requirements. Retries never add credentials from the submitting account's local connection
+store. Hosted targets manage their own queues.
+
 ## Wire compatibility
 
-Clients and targets implement `openengine.cluster/v5` at OECP initialization and
-`zeroshot.hosted-runs/v5` for run operations. The discovery envelope is
-`zeroshot.native-v2-target/v6`. Affected HTTP writes advertise version-specific URLs;
+Clients and targets implement `openengine.cluster/v6` at OECP initialization and
+`zeroshot.hosted-runs/v6` for run operations. The discovery envelope is
+`zeroshot.native-v2-target/v7`. Affected HTTP writes advertise version-specific URLs;
 obsolete write URLs return an upgrade problem before admitting work or publishing files.
 Initialize before any OECP operation, including the first message or concurrent writes.
 
@@ -24,8 +166,10 @@ positions are opaque and run-scoped; pass them back unchanged. A removed replay 
 reset, while a retained position continues strictly after its event.
 
 Named answered requests return the exact accepted `{signals, output}`, `answeredBy` and
-`answeredAt`. The answer-time display label comes from the trusted ingress, independently of the
-submitter or current viewer. Local callers without person identity display “Unidentified local
+`answeredAt`. The host supplies `answeredBy` with a nonempty `kind`, a `displayName` and an
+optional opaque `id` scoped to that kind. A `run` requires its logical run ID. A `person` or
+`service` can omit the ID, and `unknown` has none. Readers preserve unfamiliar kinds and
+display their label. Identity references grant no access. Local callers without person identity display “Unidentified local
 caller”; legacy unknown attribution displays “Answerer unknown.” Identical authorized retries by
 the same question ID return the original success; conflicting answers fail without new work.
 Caller-supplied attribution and retired physical selectors are invalid.
@@ -41,6 +185,17 @@ Targets advertise their enabled harness/provider pairs through the
 requesting an access token or submitting a run or profile, and the target enforces its catalog
 again during admission. Older targets without this extension accept only the established core
 harnesses through client preflight.
+
+A target that can run [script steps and verifiers](runtime-plan.md#script) advertises
+`extensions.script_bindings` as `{"kind":"openengine.script-bindings/v1"}`. The CLI checks this
+marker for named script runs, including `--validate-only`. A script with `effect` remains local.
+
+Targets that can run an [independent postmortem](../guides/active-memory.md#use-an-independent-model)
+advertise `extensions.postmortem_runtime` as `{"kind":"openengine.postmortem-runtime/v1"}`.
+The CLI requires this exact marker when a runtime supplies `globalAgents.postmortem.runtime`,
+including profile runs, validation and runtime replacement on resume. Saving a reusable profile
+does not require the host to execute its scripts or independent postmortem. Automatic selection
+and `sourceNode` still work with earlier targets.
 
 Sizes are target-owned identifiers of 1–128 non-control Unicode characters. A target advertises
 its catalog through `extensions.run_size_catalog`:
@@ -62,8 +217,9 @@ Hosted targets may return the current organization's enabled catalog through aut
 
 The CLI and SDK forward an explicitly requested identifier unchanged. They do not maintain size
 names or reject a request because a discovery list is missing, empty, or stale. The target decides
-availability and rejects unsupported or disabled sizes. An omitted or null size selects the target's
-default at admission; the accepted run stores that concrete size. Requests retain their original
+availability and rejects unsupported or disabled sizes. The target uses the first non-null size from
+the runtime, the selected environment, and its own default. It validates that choice and stores
+the concrete size in the accepted runtime. Requests retain their original
 identity, so an exact retry still returns the accepted run after a catalog/default change.
 
 An empty catalog offers no sizes and has no default. Local execution and `target serve` offer `host`,
@@ -75,6 +231,37 @@ independently of their harness/provider lanes; zeroshot defines no AWS shapes or
 Official local builds include contributed adapters; Platform and the default target image enable
 only core adapters. See [Harness adapters](../project/harness-adapters.md) for availability and
 provider support.
+
+## Managed MCP
+
+A target that supports remote Streamable HTTP servers advertises `extensions.managed_mcp`.
+For example, a target qualified for filtered tool lists on Codex can advertise the following
+extension.
+
+```json
+{
+  "kind": "zeroshot.managed-mcp/v1",
+  "harnesses": {
+    "codex": { "toolFiltering": true }
+  }
+}
+```
+
+A missing marker or harness rejects [managed selections](runtime-plan.md#mcp-servers-and-tools).
+A harness with `toolFiltering` set to false accepts only the explicit `"*"` selection. The same
+checks apply to replacement runtimes. Checking the marker does not authorize an account.
+
+Embedded hosts opt in through `ProductionHostingConfig.mcp_resolver`. Resolve the expanded
+`RuntimePlan::mcp_requirements()` against preauthorized task data, including each node's tool
+selection. Supply one `McpEndpoint` per requested key with the HTTPS proxy URL, an optional
+run-scoped bearer handle and the tool names from authenticated discovery. Reject stale or
+unavailable grants. Lookups must be idempotent and fast because admission and allocation can
+both request a snapshot. A restored task needs its own current bindings.
+
+The host owns consent, token refresh, revocation and upstream authentication. Keep upstream
+credentials out of profiles, bindings and command lines. The standalone target has no managed
+resolver by default. See the [adapter checks](../project/harness-adapters.md#managed-mcp-tests)
+before enabling a new harness version.
 
 ## File workspaces
 
@@ -415,7 +602,7 @@ outer discovery extension alongside the existing `hosted_runs` extension:
 
 `TargetWorkspaceExportDiscovery` is the authoritative Rust type. The extension object is strict;
 unknown outer extension keys remain compatible with older clients. Do not add export fields to
-`zeroshot.hosted-runs/v5` or `openengine.hosted-workspace-recovery/v1`. Export requires the exact
+`zeroshot.hosted-runs/v6` or `openengine.hosted-workspace-recovery/v1`. Export requires the exact
 kind above; an absent or unfamiliar kind disables it without a fallback operation.
 
 The route uses the same-origin `hosted_runs.base_url`, including any installation path prefix,
@@ -558,3 +745,73 @@ The original GitHub task-resolution extension continues to serve clients using i
 [Resource request schema](https://github.com/the-open-engine/zeroshot/blob/main/protocol/openengine-cluster/v1/resource-request.schema.json) · [Prepared resource schema](https://github.com/the-open-engine/zeroshot/blob/main/protocol/openengine-cluster/v1/prepared-resource.schema.json)
 
 A target implementing destination-bound issue and comment nodes advertises `extensions.resourceDelivery` with kind `openengine.resource-delivery/v1`. Clients check this before collecting connection fields. The host provides the native node with exactly its declared fields at execution and uses a durable publication store across controller restarts. Source-independent writes also work in file workspaces. [Delivery bindings](runtime-plan.md#issue_delivery)
+
+## Manage registered runners
+
+Use `zeroshot runner` to manage machines that execute work for a hosted target.
+The commands use your human login on `platform` by default. Pass `--target NAME`
+to select another configured host that advertises runner management. If
+`ZEROSHOT_API_KEY` is set, unset it before using these commands. To inspect
+the local names that you can pass to `--target`, use `zeroshot target list`.
+
+```sh
+zeroshot runner register laptop
+zeroshot runner list
+zeroshot runner show "$RUNNER_ID"
+```
+
+Registration prints a private, single-use command. Run it on the machine you
+want to connect. Keep the separate restart command for later. For mounted
+secrets and persistent storage, see [Register an outbound runner](#register-an-outbound-runner).
+After the first connection, use the registration UUID in a
+[saved environment](environments.md) to route runs to that machine.
+
+By default a runner accepts only your personal work and must be online to
+receive new submissions. An organization owner or administrator can register
+a shared runner. Use an account whose files and logins are safe for everyone
+who can submit work. This example also lets the controller queue submissions
+while the runner is offline after its first connection.
+
+```sh
+zeroshot runner register build-machine --scope org --allow-offline
+```
+
+The controller keeps capacity reserved if a runner disconnects during a run.
+By default it waits indefinitely. To fail a lost run automatically, set a
+positive whole number of hours. The timer starts at loss of contact and resets
+on reconnect. A shorter timeout can affect already lost runs immediately.
+
+```sh
+zeroshot runner set "$RUNNER_ID" --lost-timeout-hours 1
+zeroshot runner set "$RUNNER_ID" --lost-timeout-hours never
+```
+
+You can also set the timeout during registration. Automatic failure releases
+capacity but **cannot stop the process**. Check the machine before repeating
+work with side effects. To resolve a lost run yourself, first verify that the
+process has stopped and cannot start later. Use the run UUID in the lost runs section of `runner list`,
+including for revoked runners.
+
+```sh
+zeroshot runner resolve "$RUN_ID" --confirmed-stopped
+```
+
+If a connected runner reports no record of an attempt that can no longer be
+retried, the same manual confirmation is available. The automatic timeout only
+counts time without contact.
+
+Finish or cancel queued and active work before rotating credentials. Rotation invalidates the old
+credential and prints a fresh enrollment command. Keep the same storage.
+Omit `--rotate` from the printed command if the runner never enrolled.
+Revocation permanently disables the registration, fails queued runs and may leave processes
+running on the machine.
+
+```sh
+zeroshot runner rotate "$RUNNER_ID" --confirm
+zeroshot runner revoke "$RUNNER_ID" --confirm
+```
+
+All runner commands support `--json`. List and show return `enabled`, `targets`
+and `unresolved`. Show filters both lists to one registration UUID. Register
+and rotate return `targetId`, `expiresAt` and the secret `enrollmentCode`.
+Keep that output out of logs.

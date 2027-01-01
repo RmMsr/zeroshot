@@ -13,6 +13,9 @@ mod measurement;
 #[path = "tests/unicode.rs"]
 mod unicode;
 
+#[path = "tests/output_limit.rs"]
+mod output_limit;
+
 // A steer sent at a tool call is handed over when Pi puts it into the conversation as a user
 // message: the transcript reports every user message, and only those.
 #[test]
@@ -92,7 +95,7 @@ fn retry_progress_redacts_before_bounding_without_shortening_final_failure() {
         let super::PiAttempt::Failed(failure) = transcript.finish(None).unwrap() else {
             panic!("expected a failed attempt");
         };
-        assert!(failure.retryable);
+        assert!(failure.hint.is_some());
         assert_eq!(failure.diagnostic, message.replace(secret, "[REDACTED]"));
     }
 }
@@ -251,7 +254,7 @@ fn a_failure_after_the_final_answer_still_fails() {
 }
 
 #[test]
-fn a_failed_stop_reason_settles_as_a_retryable_provider_failure() {
+fn a_failed_stop_reason_does_not_classify_the_native_message_text() {
     let mut transcript = PiTranscript::new(Vec::new());
     transcript.push(
         json!({
@@ -265,8 +268,8 @@ fn a_failed_stop_reason_settles_as_a_retryable_provider_failure() {
     let super::PiAttempt::Failed(failure) = transcript.finish(None).unwrap() else {
         panic!("expected a failure");
     };
-    assert!(failure.retryable);
     assert!(failure.diagnostic.contains("529"));
+    assert!(failure.hint.is_none());
 }
 
 #[test]
@@ -307,7 +310,7 @@ fn a_process_failure_wins_over_a_complete_message() {
     else {
         panic!("expected a failure");
     };
-    assert!(!failure.retryable);
+    assert!(failure.hint.is_none());
     assert!(failure.diagnostic.contains("exited with 1"));
 }
 
@@ -318,6 +321,7 @@ fn failed_native_messages_preserve_process_evidence_and_input_retry_policy() {
         (ProviderProcessFailureKind::IncompleteInput, false),
     ] {
         let mut transcript = PiTranscript::new(vec!["private-key".to_owned()]);
+        transcript.push(b"{\"type\":\"auto_retry_start\",\"attempt\":1}\n");
         transcript.push(
             format!(
                 "{}\n{}\n",
@@ -336,7 +340,7 @@ fn failed_native_messages_preserve_process_evidence_and_input_retry_policy() {
         else {
             panic!("expected failed attempt");
         };
-        assert_eq!(failure.retryable, retryable);
+        assert_eq!(failure.hint.is_some(), retryable);
         assert_eq!(failure.session_id.as_deref(), Some("session-1"));
         assert_eq!(
             failure.diagnostic,
@@ -352,7 +356,7 @@ fn no_terminal_event_settles_as_a_non_retryable_failure() {
     let super::PiAttempt::Failed(failure) = transcript.finish(None).unwrap() else {
         panic!("expected a failure");
     };
-    assert!(!failure.retryable);
+    assert!(failure.hint.is_none());
 }
 
 #[test]
@@ -396,7 +400,8 @@ fn an_unterminated_trailing_fragment_is_kept_bounded_and_settles_as_a_failure() 
     let super::PiAttempt::Failed(failure) = transcript.finish(None).unwrap() else {
         panic!("expected a failure");
     };
-    assert!(!failure.retryable);
+    assert_eq!(failure.session_id.as_deref(), Some("s1"));
+    assert!(failure.hint.is_none());
 }
 
 #[test]
@@ -956,4 +961,22 @@ fn tool_activity_deduplication_survives_user_and_tool_result_messages() {
     }
     assert_eq!(receiver.try_recv().unwrap(), "delivered guidance");
     assert!(receiver.try_recv().is_err());
+}
+
+#[test]
+fn aborted_and_prior_retry_sequences_never_authorize_continuation() {
+    for (stop, recovered) in [("aborted", false), ("error", true)] {
+        let mut transcript = PiTranscript::new(Vec::new());
+        transcript.push(b"{\"type\":\"auto_retry_start\",\"attempt\":1}\n");
+        if recovered {
+            transcript.push(b"{\"type\":\"auto_retry_end\",\"success\":true}\n");
+        }
+        let event = json!({"type":"message_end","message":{
+            "role":"assistant","stopReason":stop,"errorMessage":"429 Too Many Requests"}});
+        transcript.push(event.to_string().as_bytes());
+        let super::PiAttempt::Failed(failure) = transcript.finish(None).unwrap() else {
+            panic!("expected final failure");
+        };
+        assert!(failure.hint.is_none());
+    }
 }

@@ -6,7 +6,7 @@
 //! conflict and CI failure remain routable attempt results.
 
 mod adapter;
-pub(crate) use adapter::validate_delivery_input;
+pub(crate) use adapter::{validate_delivery_input, validate_review_responses};
 mod authority_error;
 pub(crate) mod command;
 pub(crate) mod contract;
@@ -548,6 +548,20 @@ fn valid_observation(review: &SourceReviewReceipt, observation: &SourceReviewObs
         && observation.target_branch == review.target_branch
         && observation.head_branch == review.head_branch
         && observation.head_revision == review.head_revision
+}
+
+/// Unidentified Git sources may store a transport locator as their repository ID.
+/// Match the local source fallback so public progress never copies that locator.
+pub(crate) fn progress_repository(repository: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let fingerprint = repository
+        .strip_prefix("git:")
+        .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    if !fingerprint && openengine_cluster_protocol::GitRemoteUrl::new(repository).is_ok() {
+        format!("git:{:x}", Sha256::digest(repository.as_bytes()))
+    } else {
+        repository.to_owned()
+    }
 }
 
 /// Head branch that Git delivery pushes for a delivery run and opens its pull request from.

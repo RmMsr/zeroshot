@@ -1,4 +1,5 @@
 //! One agent configuration in place of all agents of an exact plan.
+use openengine_cluster_protocol::SessionScope;
 use openengine_cluster_testkit::assertions::AssertValue as _;
 use serde_json::{Value, json};
 

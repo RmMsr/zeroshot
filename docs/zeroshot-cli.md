@@ -9,7 +9,7 @@ Regenerate it with `cargo run -p zeroshot --example generate_cli_docs -- --write
 ```text
 Enforce your team's QA process on coding agents: run the graph you define locally or on named Zeroshot targets.
 
-Single-result commands write JSON. Foreground `run`, `bench run`, `watch`, `logs`, and `attach` stream newline-delimited JSON (NDJSON).
+Runner and environment commands offer `--json` for scripts. Other single-result commands write JSON. Foreground `run`, `bench run`, `watch`, `logs`, and `attach` stream newline-delimited JSON (NDJSON).
 
 Usage: zeroshot [COMMAND]
 
@@ -18,10 +18,13 @@ Commands:
   effect             Inspect and reconcile durable local script effects
   file               Manage files and named directory trees on the selected target. Bytes stream outside graph JSON
   bench              Create, list and run the benchmark scenarios of this checkout, grade and compare the results
-  memory             Initialize local Active Memory through the canonical skill
+  memory             Export Active Memory lessons or initialize local memory
   acp                Serve one local Zeroshot profile as an experimental ACP agent over stdio
+  world              Replay your repository's history on a local map (beta)
   ui                 Serve the local profile editor and live or recorded run history
   target             Manage named targets or serve a direct target
+  runner             Register execution runners and manage them on a hosted target
+  environment        Manage saved environments on a hosted target using JSON files
   delegation         Manage user or organization machine delegations and API keys
   connection         Inspect and manage named runtime connections
   profile            Manage reusable graph/runtime profiles
@@ -30,7 +33,7 @@ Commands:
   stack              Validate, submit, and observe hosted stacks of dependent runs
   run                Submit a graph run locally or to a named target
   update             Update this executable and managed agent skills to the newest canonical release
-  list               List runs as JSON. Local reads never change run state
+  list               List runs as JSON. Hosted targets return one newest-first page (20 runs by default)
   status             Read a run's current status as JSON. While finalizing, graphResult carries the recorded graph outcome; finished runs use terminalResult and separate native delivery evidence
   history            Read one bounded page of retained run history as JSON, without starting or recovering a controller
   watch              Follow durable status as NDJSON. graphResult appears when the graph ends; following continues until the run finishes, including its postmortem and finalization
@@ -601,15 +604,48 @@ Commands:
 ### `zeroshot memory`
 
 ```text
-Initialize local Active Memory through the canonical skill
+Export Active Memory lessons or initialize local memory
 
 Usage: zeroshot memory <COMMAND>
 
 Commands:
+  list  Export active lessons as one JSON snapshot. Defaults to JSON
   init  Initialize local Active Memory or resume its saved work
   help  Print this message or the help of the given subcommand(s)
 
 Options:
+  -h, --help
+          Print help
+```
+
+#### `zeroshot memory list`
+
+```text
+Export active lessons as one JSON snapshot. Defaults to JSON
+
+Usage: zeroshot memory list [OPTIONS]
+
+Options:
+      --json
+          Print JSON (also the default)
+
+      --target <NAME>
+          Named direct or hosted target; omitted selects local memory
+
+      --repository <OWNER/REPO>
+          GitHub owner/name; ambiguous identities require --repository-id
+
+      --repository-id <ID>
+          Exact opaque repository identity
+
+      --scope <SCOPE>
+          Limit to repository or graph lessons; omitted selects both
+
+          [possible values: repository, graph]
+
+      --graph-hash <HASH>
+          Lowercase SHA-256 of the compiled graph; implies graph scope
+
   -h, --help
           Print help
 ```
@@ -645,6 +681,7 @@ Print this message or the help of the given subcommand(s)
 Usage: zeroshot memory help [COMMAND]
 
 Commands:
+  list  Export active lessons as one JSON snapshot. Defaults to JSON
   init  Initialize local Active Memory or resume its saved work
   help  Print this message or the help of the given subcommand(s)
 ```
@@ -664,6 +701,117 @@ Options:
 
   -h, --help
           Print help (see a summary with '-h')
+```
+
+### `zeroshot world`
+
+```text
+Replay your repository's history on a local map (beta).
+
+Opens a browser in a local terminal. Press Space to play or drag the timeline to scrub. Reads Git history and local zeroshot runs. Press Ctrl+C to stop the player. Use ./render for a checkout named render.
+
+Usage: zeroshot world [OPTIONS] [PATH]
+       zeroshot world <COMMAND>
+
+Commands:
+  render  Save a local Git history replay as an MP4 using headless Chrome or Chromium
+  help    Print this message or the help of the given subcommand(s)
+
+Arguments:
+  [PATH]
+          Git checkout to replay. Defaults to the current repository
+
+Options:
+      --all
+          Discover repositories in the workspace, configured targets and local run history
+
+      --include-agents
+          Also read local session archives from external coding agents
+
+      --no-open
+          Print the player URL without opening a browser
+
+      --port <PORT>
+          Bind this loopback port. Use 0 to pick a free port
+
+      --factory-feed <SOURCE>
+          Factory feed source (repeatable): a factory-feed-v1 JSON file or executable command
+
+      --agent-feed <SOURCE>
+          Agent feed source (repeatable): an agent-feed-v1 JSON file or executable command (env: ZEROSHOT_WORLD_AGENT_FEED)
+
+      --target <NAME>
+          Visualize hosted Platform factories from this configured target (e.g. platform)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### `zeroshot world render`
+
+```text
+Save a local Git history replay as an MP4 using headless Chrome or Chromium.
+
+Only the selected checkouts contribute to the video. No agent sessions, local runs or factory feeds are included. Review visible repository and folder names before sharing.
+
+Usage: zeroshot world render [OPTIONS] [PATH]...
+
+Arguments:
+  [PATH]...
+          Local Git checkouts. Defaults to the current repository
+
+          [default: .]
+
+Options:
+  -o, --out <FILE>
+          New MP4 file. Existing files are never overwritten
+
+          [default: replay.mp4]
+
+      --size <SIZE>
+          Video dimensions (square, vertical, 720p, 1080p, 4k or WxH)
+
+          [default: square]
+
+      --skin <SKIN>
+          Built-in map theme
+
+          [default: blueprint]
+          [possible values: blueprint, world, orbital]
+
+      --duration <DURATION>
+          Duration in seconds
+
+          [default: 15]
+
+      --fps <FPS>
+          Frames per second
+
+          [default: 30]
+
+      --title <TEXT>
+          Display this title above the map
+
+      --watermark <TEXT>
+          Optional credit in the lower left during the final hold
+
+      --chrome <PATH>
+          Chrome or Chromium executable. Otherwise use CHROME_BIN or a system installation
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### `zeroshot world help`
+
+```text
+Print this message or the help of the given subcommand(s)
+
+Usage: zeroshot world help [COMMAND]
+
+Commands:
+  render  Save a local Git history replay as an MP4 using headless Chrome or Chromium
+  help    Print this message or the help of the given subcommand(s)
 ```
 
 ### `zeroshot ui`
@@ -701,9 +849,10 @@ Commands:
   list    List local target names, origins and access kinds without login data
   remove  Remove a local target, its stored login and resume permissions
   add     Register a named target
+  queue   Manage submissions waiting on this computer for a direct target
   login   Authenticate with a hosted named target
   sizes   List the target's offered size identifiers and descriptions
-  serve   Serve an unauthenticated direct target
+  serve   Serve an unauthenticated direct target or connect an outbound registered runner
   help    Print this message or the help of the given subcommand(s)
 
 Options:
@@ -760,11 +909,75 @@ Options:
       --url <ORIGIN>
           Target origin URL
 
+      --allow-offline
+          Queue replayable submissions locally when this direct target is offline. The queue stores workload input on disk. Inline secrets cannot be queued
+
       --direct
           Use unauthenticated direct access instead of hosted authentication
 
   -h, --help
           Print help
+```
+
+#### `zeroshot target queue`
+
+```text
+Manage submissions waiting on this computer for a direct target
+
+Usage: zeroshot target queue <COMMAND>
+
+Commands:
+  list    List pending submissions and restart the local dispatcher if needed
+  cancel  Cancel one pending submission by its run ID
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+```
+
+##### `zeroshot target queue list`
+
+```text
+List pending submissions and restart the local dispatcher if needed
+
+Usage: zeroshot target queue list
+
+Options:
+  -h, --help
+          Print help
+```
+
+##### `zeroshot target queue cancel`
+
+```text
+Cancel one pending submission by its run ID
+
+Usage: zeroshot target queue cancel [OPTIONS] <RUN_ID>
+
+Arguments:
+  <RUN_ID>
+
+
+Options:
+      --confirmed-stopped
+          Clear a stopping entry only after verifying the attempt cannot start or still be running
+
+  -h, --help
+          Print help
+```
+
+##### `zeroshot target queue help`
+
+```text
+Print this message or the help of the given subcommand(s)
+
+Usage: zeroshot target queue help [COMMAND]
+
+Commands:
+  list    List pending submissions and restart the local dispatcher if needed
+  cancel  Cancel one pending submission by its run ID
+  help    Print this message or the help of the given subcommand(s)
 ```
 
 #### `zeroshot target login`
@@ -809,15 +1022,34 @@ Options:
 #### `zeroshot target serve`
 
 ```text
-Serve an unauthenticated direct target.
+Serve an unauthenticated direct target or connect an outbound registered runner.
 
-Builds with UI support also serve the profile editor and run history at /ui/. The UI shares this listener and stores profiles under --storage.
+With --connect, trusted workloads run as the current user by default. Use --contained in the target image. Keep runner storage private.
+
+Direct listeners built with UI support also serve the profile editor and run history at /ui/. The UI shares this listener and stores profiles under --storage.
 
 Direct mode is unauthenticated. Bind or publish it only on trusted networks.
 
-Usage: zeroshot target serve [OPTIONS] --listen <ADDRESS> --public-origin <ORIGIN> --storage <DIRECTORY>
+Usage: zeroshot target serve [OPTIONS]
 
 Options:
+      --disable-capability <DISABLED>
+          Withhold an optional runner capability. Repeat to disable more than one
+
+          [possible values: native-login, connections, history, checkpoints, memory, upstream-proxy, managed-mcp, run-workspaces, file-inputs, files]
+
+      --hide-connection <KEY>
+          Exclude a named local connection from runner resolution. Repeat for more keys
+
+      --hide-provider <HARNESS/PROVIDER>
+          Exclude one login from native provider discovery. Repeat for more providers
+
+      --label <KEY=VALUE>
+          Public scheduling label. Repeat with distinct keys
+
+      --gpu-count <GPU_COUNT>
+          Declare the number of GPUs accessible to a run
+
       --listen <ADDRESS>
           IP socket address on which the target listens
 
@@ -826,8 +1058,26 @@ Options:
 
           Must match the browser's origin, including the published port, when using the UI.
 
+      --connect <ORIGIN>
+          Connect out to a registration service over HTTPS. Opens no public listener
+
+      --registration <UUID>
+          Bind to this registered target UUID and use its local state directory unless --storage is set
+
+      --enrollment-code <CODE>
+          One-use enrollment code. Shell history and process listings can expose it. Use --enrollment-file to avoid this
+
+      --enrollment-file <PATH>
+          File containing a one-use enrollment code. Only needed on first connection
+
+      --rotate
+          Exchange a fresh enrollment code for this registration and replace its credential
+
+      --contained
+          Execute inside the Linux target image instead of as the current user
+
       --storage <DIRECTORY>
-          Directory that stores target state, UI profiles, and run data
+          Directory that stores target state, UI profiles, and run data. Required without --registration
 
       --operator-diagnostics-json
           Write private operator diagnostics as JSON lines to stdout
@@ -847,9 +1097,376 @@ Commands:
   list    List local target names, origins and access kinds without login data
   remove  Remove a local target, its stored login and resume permissions
   add     Register a named target
+  queue   Manage submissions waiting on this computer for a direct target
   login   Authenticate with a hosted named target
   sizes   List the target's offered size identifiers and descriptions
-  serve   Serve an unauthenticated direct target
+  serve   Serve an unauthenticated direct target or connect an outbound registered runner
+  help    Print this message or the help of the given subcommand(s)
+```
+
+### `zeroshot runner`
+
+```text
+Register execution runners and manage them on a hosted target
+
+Usage: zeroshot runner <COMMAND>
+
+Commands:
+  list      List registered runners, slot usage and lost runs you can resolve
+  show      Inspect one runner's capabilities, settings and lost runs
+  register  Register a runner and print its one-time enrollment command. Keep the output private
+  set       Change automatic failure for lost runs. A shorter timeout can release capacity immediately
+  rotate    Invalidate the current credential and print a new one-time enrollment command
+  revoke    Permanently revoke a runner. Queued runs fail. Active processes may continue
+  resolve   Mark a lost run failed and release capacity after verifying that the process stopped
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+```
+
+#### `zeroshot runner list`
+
+```text
+List registered runners, slot usage and lost runs you can resolve
+
+Usage: zeroshot runner list [OPTIONS]
+
+Options:
+      --target <NAME>
+          Hosted target with management support. Uses your existing human login
+
+          [default: platform]
+
+      --json
+          Write the result as JSON
+
+  -h, --help
+          Print help
+```
+
+#### `zeroshot runner show`
+
+```text
+Inspect one runner's capabilities, settings and lost runs
+
+Usage: zeroshot runner show [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+          Registration UUID from runner list
+
+Options:
+      --target <NAME>
+          Hosted target with management support. Uses your existing human login
+
+          [default: platform]
+
+      --json
+          Write the result as JSON
+
+  -h, --help
+          Print help
+```
+
+#### `zeroshot runner register`
+
+```text
+Register a runner and print its one-time enrollment command. Keep the output private
+
+Usage: zeroshot runner register [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>
+          Display name. Use a dedicated machine account trusted with the workload
+
+Options:
+      --target <NAME>
+          Hosted target with management support. Uses your existing human login
+
+          [default: platform]
+
+      --json
+          Write the result as JSON
+
+      --scope <SCOPE>
+          Personal or shared registration. An organization registration requires an owner or admin
+
+          [default: user]
+          [possible values: user, org]
+
+      --allow-offline
+          Allow the controller to queue work while this runner is offline after its first connection
+
+      --lost-timeout-hours <HOURS|never>
+          Fail lost runs and release capacity after this many hours, even if the process is still running
+
+          [default: never]
+
+  -h, --help
+          Print help
+```
+
+#### `zeroshot runner set`
+
+```text
+Change automatic failure for lost runs. A shorter timeout can release capacity immediately
+
+Usage: zeroshot runner set [OPTIONS] --lost-timeout-hours <HOURS|never> <ID>
+
+Arguments:
+  <ID>
+          Registration UUID from runner list
+
+Options:
+      --target <NAME>
+          Hosted target with management support. Uses your existing human login
+
+          [default: platform]
+
+      --json
+          Write the result as JSON
+
+      --lost-timeout-hours <HOURS|never>
+          Hours since contact was lost, or never. Does not stop the remote process
+
+  -h, --help
+          Print help
+```
+
+#### `zeroshot runner rotate`
+
+```text
+Invalidate the current credential and print a new one-time enrollment command
+
+Usage: zeroshot runner rotate [OPTIONS] --confirm <ID>
+
+Arguments:
+  <ID>
+          Registration UUID from runner list
+
+Options:
+      --target <NAME>
+          Hosted target with management support. Uses your existing human login
+
+          [default: platform]
+
+      --json
+          Write the result as JSON
+
+      --confirm
+          Confirm invalidation. Finish or cancel queued and active work before rotating
+
+  -h, --help
+          Print help
+```
+
+#### `zeroshot runner revoke`
+
+```text
+Permanently revoke a runner. Queued runs fail. Active processes may continue
+
+Usage: zeroshot runner revoke [OPTIONS] --confirm <ID>
+
+Arguments:
+  <ID>
+          Registration UUID from runner list
+
+Options:
+      --target <NAME>
+          Hosted target with management support. Uses your existing human login
+
+          [default: platform]
+
+      --json
+          Write the result as JSON
+
+      --confirm
+          Confirm permanent revocation
+
+  -h, --help
+          Print help
+```
+
+#### `zeroshot runner resolve`
+
+```text
+Mark a lost run failed and release capacity after verifying that the process stopped
+
+Usage: zeroshot runner resolve [OPTIONS] --confirmed-stopped <RUN_ID>
+
+Arguments:
+  <RUN_ID>
+          Lost run UUID from runner list
+
+Options:
+      --target <NAME>
+          Hosted target with management support. Uses your existing human login
+
+          [default: platform]
+
+      --json
+          Write the result as JSON
+
+      --confirmed-stopped
+          Confirm you verified the process has stopped and cannot start later. This action is irreversible
+
+  -h, --help
+          Print help
+```
+
+#### `zeroshot runner help`
+
+```text
+Print this message or the help of the given subcommand(s)
+
+Usage: zeroshot runner help [COMMAND]
+
+Commands:
+  list      List registered runners, slot usage and lost runs you can resolve
+  show      Inspect one runner's capabilities, settings and lost runs
+  register  Register a runner and print its one-time enrollment command. Keep the output private
+  set       Change automatic failure for lost runs. A shorter timeout can release capacity immediately
+  rotate    Invalidate the current credential and print a new one-time enrollment command
+  revoke    Permanently revoke a runner. Queued runs fail. Active processes may continue
+  resolve   Mark a lost run failed and release capacity after verifying that the process stopped
+  help      Print this message or the help of the given subcommand(s)
+```
+
+### `zeroshot environment`
+
+```text
+Manage saved environments on a hosted target using JSON files
+
+Usage: zeroshot environment <COMMAND>
+
+Commands:
+  list    List saved environments and their execution order
+  show    Inspect an environment. Use --json to export the complete editable document
+  set     Create or fully replace a saved environment from JSON. Use - for standard input
+  remove  Delete a saved environment at the revision returned by list or show
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+```
+
+#### `zeroshot environment list`
+
+```text
+List saved environments and their execution order
+
+Usage: zeroshot environment list [OPTIONS]
+
+Options:
+      --target <NAME>
+          Hosted target with management support. Uses your existing human login
+
+          [default: platform]
+
+      --json
+          Write the result as JSON
+
+      --scope <user|org>
+          Select your own environments or those of the current organization
+
+          [default: user]
+
+  -h, --help
+          Print help
+```
+
+#### `zeroshot environment show`
+
+```text
+Inspect an environment. Use --json to export the complete editable document
+
+Usage: zeroshot environment show [OPTIONS] <SCOPE:UUID>
+
+Arguments:
+  <SCOPE:UUID>
+
+
+Options:
+      --target <NAME>
+          Hosted target with management support. Uses your existing human login
+
+          [default: platform]
+
+      --json
+          Write the result as JSON
+
+  -h, --help
+          Print help
+```
+
+#### `zeroshot environment set`
+
+```text
+Create or fully replace a saved environment from JSON. Use - for standard input.
+
+Create with scope, name and definition. To replace, edit the output of environment show --json and retain its id and revision. The target refuses stale revisions. Hosted fallback can use paid capacity before queueing.
+
+Usage: zeroshot environment set [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>
+
+
+Options:
+      --target <NAME>
+          Hosted target with management support. Uses your existing human login
+
+          [default: platform]
+
+      --json
+          Write the result as JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### `zeroshot environment remove`
+
+```text
+Delete a saved environment at the revision returned by list or show
+
+Usage: zeroshot environment remove [OPTIONS] --revision <UUID> <SCOPE:UUID>
+
+Arguments:
+  <SCOPE:UUID>
+
+
+Options:
+      --target <NAME>
+          Hosted target with management support. Uses your existing human login
+
+          [default: platform]
+
+      --json
+          Write the result as JSON
+
+      --revision <UUID>
+
+
+  -h, --help
+          Print help
+```
+
+#### `zeroshot environment help`
+
+```text
+Print this message or the help of the given subcommand(s)
+
+Usage: zeroshot environment help [COMMAND]
+
+Commands:
+  list    List saved environments and their execution order
+  show    Inspect an environment. Use --json to export the complete editable document
+  set     Create or fully replace a saved environment from JSON. Use - for standard input
+  remove  Delete a saved environment at the revision returned by list or show
   help    Print this message or the help of the given subcommand(s)
 ```
 
@@ -874,7 +1491,7 @@ Options:
   -h, --help
           Print help (see a summary with '-h')
 
-API keys act with their owner's current permissions and support every target command except delegation management. User-owned delegations follow the user's memberships; organization-owned delegations stay in one organization and require an owner or admin to manage. Keys expire after 90 days by default, with a maximum of 365 days. Creation prints the secret once. Store it in your CI secret store; do not put it in profiles, connections, or run input.
+API keys use their owner's current permissions. Managing delegations, runners or saved environments requires a human login. User-owned delegations follow the user's memberships; organization-owned delegations stay in one organization and require an owner or admin to manage. Keys expire after 90 days by default, with a maximum of 365 days. Creation prints the secret once. Store it in your CI secret store; do not put it in profiles, connections, or run input.
 ```
 
 #### `zeroshot delegation list`
@@ -1292,12 +1909,13 @@ Options:
 
       --template <TEMPLATE>
           Possible values:
-          - single-worker:   A single general-purpose worker
-          - software-change: A review, validation, and optional delivery workflow for code changes
-          - auto-research:   Research with ten iterations by default and independent evidence gates
-          - issue-review:    Inspect an issue proposal and post a review report
-          - pr-review:       Review a PR diff, conditionally reproduce behavior, and post a concise report
-          - code-review:     Review a PR with parallel specialist reviewers, verify their findings, and post one report
+          - single-worker:       A single general-purpose worker
+          - software-change:     A review, validation, and optional delivery workflow for code changes
+          - auto-research:       Research with ten iterations by default and independent evidence gates
+          - issue-review:        Inspect an issue proposal and post a review report
+          - pr-review:           Review a PR diff, conditionally reproduce behavior, and post a concise report
+          - code-review:         Review a PR with parallel specialist reviewers, verify their findings, and post one report
+          - code-review-focused: Review a PR for concrete bugs, regressions and severe inefficiencies and post one report
 
       --runtime-config <FILE>
 
@@ -1309,7 +1927,7 @@ Options:
 
 
       --delivery <MODE>
-          Template delivery mode. Defaults to pull_request for software-change, comment for issue-review, pr-review and code-review, otherwise none
+          Template delivery mode. Defaults to pull_request for software-change, comment for review templates, otherwise none
 
       --push
           Commit and push the run's working branch without opening a pull request: the checked-out branch locally, or the managed run branch with --worktree or on a target
@@ -1464,19 +2082,20 @@ Arguments:
           Built-in graph template to render
 
           Possible values:
-          - single-worker:   A single general-purpose worker
-          - software-change: A review, validation, and optional delivery workflow for code changes
-          - auto-research:   Research with ten iterations by default and independent evidence gates
-          - issue-review:    Inspect an issue proposal and post a review report
-          - pr-review:       Review a PR diff, conditionally reproduce behavior, and post a concise report
-          - code-review:     Review a PR with parallel specialist reviewers, verify their findings, and post one report
+          - single-worker:       A single general-purpose worker
+          - software-change:     A review, validation, and optional delivery workflow for code changes
+          - auto-research:       Research with ten iterations by default and independent evidence gates
+          - issue-review:        Inspect an issue proposal and post a review report
+          - pr-review:           Review a PR diff, conditionally reproduce behavior, and post a concise report
+          - code-review:         Review a PR with parallel specialist reviewers, verify their findings, and post one report
+          - code-review-focused: Review a PR for concrete bugs, regressions and severe inefficiencies and post one report
 
 Options:
       --json
           Write the complete graph as JSON even when stdout is a terminal
 
       --delivery <MODE>
-          Template delivery mode. Defaults to pull_request for software-change, comment for issue-review, pr-review and code-review, otherwise none
+          Template delivery mode. Defaults to pull_request for software-change, comment for review templates, otherwise none
 
       --push
           Commit and push the run's working branch without opening a pull request: the checked-out branch locally, or the managed run branch with --worktree or on a target
@@ -1758,6 +2377,11 @@ A foreground run follows NDJSON events until completion or suspension. Suspensio
 Usage: zeroshot run [OPTIONS] --title <TITLE>
 
 Options:
+      --requests <REQUESTS>
+          Deliver this ordinary hosted run's requests exclusively to the authenticated calling run
+
+          [possible values: invoker]
+
       --controller <MODE>
           Local controller launch policy (default: detached). On Windows, contained keeps caller Job policy; host closure promises neither termination nor survival. Use force-stop for explicit cleanup. Linux/macOS retain their usual launch behavior. Independent of --detach observation
 
@@ -1773,12 +2397,13 @@ Options:
           Materialize and run this built-in graph template
 
           Possible values:
-          - single-worker:   A single general-purpose worker
-          - software-change: A review, validation, and optional delivery workflow for code changes
-          - auto-research:   Research with ten iterations by default and independent evidence gates
-          - issue-review:    Inspect an issue proposal and post a review report
-          - pr-review:       Review a PR diff, conditionally reproduce behavior, and post a concise report
-          - code-review:     Review a PR with parallel specialist reviewers, verify their findings, and post one report
+          - single-worker:       A single general-purpose worker
+          - software-change:     A review, validation, and optional delivery workflow for code changes
+          - auto-research:       Research with ten iterations by default and independent evidence gates
+          - issue-review:        Inspect an issue proposal and post a review report
+          - pr-review:           Review a PR diff, conditionally reproduce behavior, and post a concise report
+          - code-review:         Review a PR with parallel specialist reviewers, verify their findings, and post one report
+          - code-review-focused: Review a PR for concrete bugs, regressions and severe inefficiencies and post one report
 
       --input <FILE>
           Load graph input from JSON. With --task-from, supply only additional graph fields
@@ -1794,6 +2419,9 @@ Options:
 
       --uniform-runtime-config <FILE>
           Expand one secret-free agent runtime across every executable graph node
+
+      --environment-ref <SCOPE:UUID>
+          Select a saved user:UUID or org:UUID environment at the named target
 
       --environment <FILE>
           Load setup, startup, teardown, public variables, and hook connections from JSON.
@@ -1865,7 +2493,7 @@ Options:
       --validate-only
           Validate and materialize the run without submitting it or running preparation scripts.
 
-          Remote profiles still require target access. This does not check dependency installation or connection availability.
+          Checks structure and known static target restrictions. Remote profiles, script bindings and explicit postmortem runtimes on named targets require target access. This does not check installed dependencies or connections. Success does not guarantee authentication or final admission.
 
       --forward-gh-token
           Send the GH_TOKEN from this shell with the submission.
@@ -1873,7 +2501,7 @@ Options:
           Without this flag the target uses its own stored GitHub connection, and a GH_TOKEN in this shell is not sent. Fails when GH_TOKEN is unset.
 
       --delivery <MODE>
-          Template delivery mode. Defaults to pull_request for software-change, comment for issue-review, pr-review and code-review, otherwise none
+          Template delivery mode. Defaults to pull_request for software-change, comment for review templates, otherwise none
 
       --push
           Commit and push the run's working branch without opening a pull request: the checked-out branch locally, or the managed run branch with --worktree or on a target
@@ -1925,7 +2553,7 @@ RUNTIME CONFIGURATION
     <provider>/<model> locator. Zeroshot does not maintain or validate provider model catalogs.
 
     Size identifiers are target-owned strings. List offered sizes with `zeroshot target sizes NAME`.
-    Omit size to use the target default; the target decides whether a requested size is available.
+    Runtime size overrides environment size. If both are omitted, the target uses its default.
 
     Every executable graph node needs a same-named binding. Agent bindings require kind and model.
     Optional fields are effort (low, medium, high, xhigh, or max when supported), sessionScope
@@ -2003,15 +2631,21 @@ Options:
 ### `zeroshot list`
 
 ```text
-List runs as JSON. Local reads never change run state.
+List runs as JSON. Hosted targets return one newest-first page (20 runs by default).
 
-An unfinished local run whose controller does not answer includes optional controller metadata: state (lost or unknown) and observedAt (Unix epoch milliseconds). Exit status is 0.
+An unfinished local run whose controller does not answer includes optional controller metadata: state (lost or unknown) and observedAt (Unix epoch milliseconds). Exit status is 0. Hosted pages include nextCursor when older runs remain; pass it with --cursor to continue.
 
 Usage: zeroshot list [OPTIONS]
 
 Options:
       --target <NAME>
           Use this named target. If omitted, use the local controller
+
+      --limit <COUNT>
+          Maximum hosted runs in this page (1–50; default 20). Hosted targets only
+
+      --cursor <CURSOR>
+          Continue a hosted listing using its opaque nextCursor. Hosted targets only
 
   -h, --help
           Print help (see a summary with '-h')
@@ -2109,6 +2743,12 @@ Arguments:
           Public run ID
 
 Options:
+      --no-follow
+          Print a fixed snapshot and exit, even while the run is active
+
+      --tail <N>
+          Print the latest N matching retained records (1-10000), then follow
+
       --target <NAME>
           Use this named target. If omitted, use the local controller
 
@@ -2563,10 +3203,13 @@ Commands:
   effect             Inspect and reconcile durable local script effects
   file               Manage files and named directory trees on the selected target. Bytes stream outside graph JSON
   bench              Create, list and run the benchmark scenarios of this checkout, grade and compare the results
-  memory             Initialize local Active Memory through the canonical skill
+  memory             Export Active Memory lessons or initialize local memory
   acp                Serve one local Zeroshot profile as an experimental ACP agent over stdio
+  world              Replay your repository's history on a local map (beta)
   ui                 Serve the local profile editor and live or recorded run history
   target             Manage named targets or serve a direct target
+  runner             Register execution runners and manage them on a hosted target
+  environment        Manage saved environments on a hosted target using JSON files
   delegation         Manage user or organization machine delegations and API keys
   connection         Inspect and manage named runtime connections
   profile            Manage reusable graph/runtime profiles
@@ -2575,7 +3218,7 @@ Commands:
   stack              Validate, submit, and observe hosted stacks of dependent runs
   run                Submit a graph run locally or to a named target
   update             Update this executable and managed agent skills to the newest canonical release
-  list               List runs as JSON. Local reads never change run state
+  list               List runs as JSON. Hosted targets return one newest-first page (20 runs by default)
   status             Read a run's current status as JSON. While finalizing, graphResult carries the recorded graph outcome; finished runs use terminalResult and separate native delivery evidence
   history            Read one bounded page of retained run history as JSON, without starting or recovering a controller
   watch              Follow durable status as NDJSON. graphResult appears when the graph ends; following continues until the run finishes, including its postmortem and finalization

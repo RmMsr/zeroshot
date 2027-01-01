@@ -23,7 +23,7 @@ impl NativeV2PlatformController {
     ) -> Result<(RunLogsResult, RunLogEventStream), BackendError> {
         let (result, source) = self
             .observability
-            .logs_part(params, None)
+            .logs_single_ledger(params)
             .await
             .map_err(|error| platform_backend_error(error.into()))?;
         Ok((result, RunSubscriptionStream::new(LogsSource(source))))
@@ -95,7 +95,9 @@ impl NativeV2PlatformController {
                 .await
                 .map_err(|error| platform_backend_error(error.into()))?
                 .ok_or_else(|| platform_backend_error(RunLedgerError::RunNotFound.into()))?;
-            let rows = crate::v2_run_ledger::inbox::entries(&stored.snapshot, &run.run_id, now);
+            let rows =
+                crate::v2_run_ledger::inbox::unsettled_entries(&stored.snapshot, &run.run_id, now)
+                    .collect();
             if crate::v2_run_ledger::inbox::append_page(&mut requests, rows, &params) {
                 break;
             }
@@ -140,18 +142,8 @@ impl NativeV2PlatformController {
                 submission_key,
             )?;
             self.validate_harnesses(&submission.runtime)?;
-            let mut admission = crate::native_v2_admission::NativeV2AdmissionContext::new(
-                &self.harnesses,
-                self.delivery_policy,
-            );
-            admission.checkpointless_requests = self.checkpointless_requests;
-            admission.hosted_workspace_checkpoint_opt_out =
-                self.hosted_workspace_checkpoint_opt_out;
-            if let Some(catalog) = self.run_sizes.as_deref() {
-                admission = admission.with_run_sizes(catalog);
-            }
             admitted = NativeV2Admission
-                .admit_with_context(submission, admission)
+                .admit_with_context(submission, self.admission_context())
                 .await?;
             crate::v2_run_ledger::validate_admitted_run(&admitted)?;
         }
@@ -685,13 +677,10 @@ pub(crate) fn platform_backend_error(error: NativeV2PlatformError) -> BackendErr
         NativeV2PlatformError::Admission(error) => {
             BackendError::invalid_params(GRAPH_INVALID, error.to_string(), None)
         }
-        NativeV2PlatformError::Allocation(CapsuleAllocationUnavailable::SourceCheckout) => {
-            BackendError::application(
-                "source_checkout_unavailable",
-                "source checkout failed: repository access, branch, or revision is unavailable",
-                None,
-            )
-        }
+        NativeV2PlatformError::Allocation(
+            failure @ (CapsuleAllocationUnavailable::SourceCheckout
+            | CapsuleAllocationUnavailable::GitHubAccess),
+        ) => BackendError::application(failure.failure_code(), failure.to_string(), None),
         NativeV2PlatformError::Allocation(CapsuleAllocationUnavailable::ContextCheckout) => {
             BackendError::application(
                 "context_checkout_unavailable",

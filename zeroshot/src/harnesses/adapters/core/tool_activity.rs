@@ -6,7 +6,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use crate::native_v2_capsule::provider_process::{ProviderEmission, text::ProviderText};
-use crate::native_v2_runner::LiveOutputStream;
+use crate::native_v2_runner::{DriverControl, LiveOutputStream};
 
 pub(crate) const TOOL_ENTRY_BYTES: usize = 8 * 1024;
 const TRUNCATED: &str = "\n...[truncated]...\n";
@@ -21,10 +21,58 @@ pub(crate) struct ToolIdentity {
 #[derive(Default)]
 pub(crate) struct ToolActivity {
     seen: BTreeMap<String, (String, bool, bool)>,
+    anonymous: usize,
     clock: ToolClock,
 }
 
 impl ToolActivity {
+    /// An end-only receipt must never settle another tool or reopen on a late start.
+    pub(crate) fn observe(
+        &mut self,
+        identity: ToolIdentity,
+        completed: bool,
+        control: Option<&DriverControl>,
+    ) -> Option<ToolIdentity> {
+        let receipt_only = match (&identity.id, completed) {
+            (Some(id), true) => !self.seen.contains_key(id),
+            (None, true) if self.anonymous == 0 => true,
+            (None, true) => {
+                self.anonymous -= 1;
+                false
+            }
+            (None, false) => {
+                self.anonymous += 1;
+                false
+            }
+            _ => false,
+        };
+        let identity = self.record(identity, completed)?;
+        if let Some(control) = control {
+            if receipt_only {
+                control.provider_tool_receipt();
+            } else {
+                control.provider_tool(completed);
+            }
+        }
+        Some(identity)
+    }
+
+    /// Like `observe` for the call behind a completion, see `record_call_of_completion`.
+    pub(crate) fn observe_call_of_completion(
+        &mut self,
+        identity: ToolIdentity,
+        control: Option<&DriverControl>,
+    ) -> Option<ToolIdentity> {
+        let identity = self.record_call_of_completion(identity)?;
+        if identity.id.is_none() {
+            self.anonymous += 1;
+        }
+        if let Some(control) = control {
+            control.provider_tool(false);
+        }
+        Some(identity)
+    }
+
     /// Records the start or the completion of a call as the harness reports it. Returns `None` for
     /// a repeated report.
     pub(crate) fn record(
@@ -32,7 +80,7 @@ impl ToolActivity {
         identity: ToolIdentity,
         completed: bool,
     ) -> Option<ToolIdentity> {
-        let identity = self.observe(identity, completed)?;
+        let identity = self.admit(identity, completed)?;
         self.clock.record(identity.id.as_deref(), completed);
         Some(identity)
     }
@@ -42,7 +90,7 @@ impl ToolActivity {
         &mut self,
         identity: ToolIdentity,
     ) -> Option<ToolIdentity> {
-        let identity = self.observe(identity, false)?;
+        let identity = self.admit(identity, false)?;
         self.clock.untimed = true;
         Some(identity)
     }
@@ -63,7 +111,7 @@ impl ToolActivity {
         self.clock.time(ended)
     }
 
-    fn observe(&mut self, mut identity: ToolIdentity, completed: bool) -> Option<ToolIdentity> {
+    fn admit(&mut self, mut identity: ToolIdentity, completed: bool) -> Option<ToolIdentity> {
         if let Some(id) = &identity.id {
             let (name, call_seen, completion_seen) = self
                 .seen
@@ -73,6 +121,9 @@ impl ToolActivity {
                 identity.name.clone_from(name);
             } else if name == "unknown" {
                 name.clone_from(&identity.name);
+            }
+            if !completed && *completion_seen {
+                return None;
             }
             let seen = if completed {
                 completion_seen
@@ -136,6 +187,10 @@ pub(crate) struct ToolEntry {
 }
 
 impl ToolEntry {
+    pub(crate) fn is_completed(&self) -> bool {
+        self.phase == "completed"
+    }
+
     pub(crate) fn call(harness: &'static str, identity: ToolIdentity, input: Value) -> Self {
         Self {
             harness,

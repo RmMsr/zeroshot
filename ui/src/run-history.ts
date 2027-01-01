@@ -47,13 +47,15 @@ export type RunSummary = {
   phase: string;
   suspendRequested?: boolean;
   suspension?: {
-    reason: 'command' | 'wait' | 'request';
+    reason: 'command' | 'wait' | 'request' | 'inbox';
     node: string;
     createdAt: number;
     wait?: { dueAt: number };
+    inbox?: { occurrenceId: string; fromRunId?: string; warmUntil: number; dueAt: number };
     request?: {
       id: string;
       text: string;
+      values?: Record<string, unknown>;
       signals: Record<string, string[]>;
       output: unknown;
       expiresAt: number;
@@ -233,6 +235,8 @@ export function finishRunHistory(
 export type NodeState = 'idle' | 'running' | 'suspended' | 'succeeded' | 'failed' | 'skipped';
 export type Invocation = {
   partId?: string;
+  /** Definition occurrences that explicitly restored this same execution. */
+  restoredIn?: string[];
   /** The original step represented by this part’s checkpoint prerequisite. */
   originalId?: string;
   id: ExecutionId;
@@ -267,6 +271,7 @@ export type PersonRequest = {
   id: string;
   node: string;
   text: string;
+  values?: Record<string, unknown>;
   /** The labels each answer signal allows. */
   signals: Record<string, string[]>;
   output: unknown;
@@ -295,7 +300,7 @@ type PriorExecution = {
   input?: unknown;
   state: 'Active' | { Settled: { outcome: Outcome } } | { Voided: { reason: string } };
 };
-export type AnsweredBy = { kind: 'person' | 'service' | 'unknown'; displayName: string };
+export type AnsweredBy = { kind: string; id?: string; displayName: string };
 const unknownAnswerer: AnsweredBy = { kind: 'unknown', displayName: 'Answerer unknown' };
 
 type VectorRecord = {
@@ -305,6 +310,7 @@ type VectorRecord = {
   kind: string;
   node?: string;
   text?: string;
+  values?: Record<string, unknown>;
   signals?: Record<string, string[]>;
   output?: unknown;
   expiresAt?: number;
@@ -344,7 +350,7 @@ export function excerpt(text: string, limit = 60): string {
  * readable; the request node's inspector shows it in full.
  */
 export function suspensionStatus(suspension: RunSummary['suspension']): string {
-  const wait = suspension?.wait,
+  const wait = suspension?.wait ?? suspension?.inbox,
     request = suspension?.request;
   return `Suspended (${suspension?.reason ?? 'command'}) at ${suspension?.node ?? 'checkpoint'}${wait ? ` until ${new Date(wait.dueAt).toISOString()}` : ''}${request ? `: ${excerpt(request.text)} (deadline ${new Date(request.expiresAt).toISOString()})` : ''}`;
 }
@@ -469,6 +475,8 @@ function continuationLabel(record: HistoryEvent): string | undefined {
       return 'Continued after a request';
     case 'wait':
       return 'Continued after a wait';
+    case 'inbox':
+      return 'Continued for an inbox request';
     case 'command':
       return 'Resumed after a pause';
     case 'retry':
@@ -865,6 +873,8 @@ function restoreExecution(
   )
     return;
   projection.byId.set(id, restored);
+  if (projection.partId && projection.partId !== restored.partId)
+    (restored.restoredIn ??= []).push(projection.partId);
   projection.references.set(id, reference);
   projection.latestVisit.set(JSON.stringify([restored.node, restored.mapIndices]), restored);
   if (event.active) {
@@ -955,6 +965,7 @@ function linkOriginal(work: Invocation, projection: HistoryProjection, execution
   const original = projection.origins.get(earlier) ?? earlier;
   projection.origins.set(work, original);
   work.originalId = original.id;
+  if (projection.partId) (original.restoredIn ??= []).push(projection.partId);
   work.request = original.request;
 }
 
@@ -1020,6 +1031,7 @@ function readVector(vector: VectorRecord, index: number, projection: HistoryProj
       id: vector.id,
       node: vector.node,
       text: vector.text,
+      values: vector.values,
       signals: vector.signals ?? {},
       output: vector.output,
       createdAt: at,

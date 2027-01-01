@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use openengine_cluster_protocol::{
-    RunAttachParams, RunForceParams, RunId, RunListParams, RunLogsParams, RunStatusParams,
-    RunSubmitResult, RunWatchParams,
+    RunAttachParams, RunForceParams, RunId, HostedRunListPageParams, RunLogsParams,
+    RunStatusParams, RunSubmitResult, RunWatchParams,
 };
 use openengine_cluster_testkit::assertions::AssertValue as _;
 use serde_json::{Value, json};
@@ -228,7 +228,7 @@ impl NativeV2CliBackend for ScriptedBackend {
     async fn run_list(
         &self,
         _: Option<&str>,
-        _: RunListParams,
+        _: HostedRunListPageParams,
     ) -> Result<CliRunListResult, NativeV2CliError> {
         unavailable()
     }

@@ -144,6 +144,7 @@ async fn proxy_terminal_lane_overflow_is_sticky_and_marks_usage_incomplete() {
     while let Ok(event) = durable.recv().await {
         match event {
             crate::native_v2_runner::DurableNodeEvent::DeliveryState(_)
+            | crate::native_v2_runner::DurableNodeEvent::DeliveryProgress(_)
             | crate::native_v2_runner::DurableNodeEvent::InvocationMeasured(_) => {
                 panic!("unexpected delivery receipts or measurements")
             }

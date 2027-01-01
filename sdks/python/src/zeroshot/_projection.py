@@ -25,7 +25,7 @@ from .runs import (
     RunVector,
     RunVectorsPage,
 )
-from .source import ResolvedGitRemote, ResolvedSource, SourceForgeIdentity
+from .source import DeliveryStatus, ResolvedGitRemote, ResolvedSource, SourceForgeIdentity
 from .stacks import StackRunStatus, StackStatus
 from .targets import NamedTarget
 from .values import JsonValue
@@ -82,6 +82,7 @@ def _status(value: object, *, watch: bool = False) -> RunStatus:
             node=_string(item, "node", "active execution"),
             map_indices=_map_indices(item),
             started_at=_optional_timestamp(item, "startedAt", "active execution"),
+            provider_retry_at=_optional_timestamp(item, "providerRetryAt", "active execution"),
         )
         for item in _mapping_list(
             native_status.get("activeExecutions", []),
@@ -116,6 +117,7 @@ def _status(value: object, *, watch: bool = False) -> RunStatus:
         omitted_steers=_steer_count(root, "omittedSteers", default=0),
         result=result,
         graph_result=graph_result,
+        delivery_status=_delivery_status(root.get("deliveryStatus")),
         controller=_controller(root.get("controller")),
         **_suspension(native_status, phase),
     )
@@ -132,6 +134,7 @@ def _summary(status: RunStatus) -> RunSummary:
         phase=status.phase,
         force_stop_requested=status.phase == "stopping" or failure == "force_stopped",
         graph_result=status.graph_result,
+        delivery_status=status.delivery_status,
         controller=status.controller,
         suspend_requested=status.suspend_requested,
         reason=status.reason,
@@ -139,7 +142,34 @@ def _summary(status: RunStatus) -> RunSummary:
         created_at=status.created_at,
         due_at=status.due_at,
         request=status.request,
+        inbox_wait=status.inbox_wait,
         workspace=status.workspace,
+    )
+
+
+def _delivery_status(value: object) -> DeliveryStatus | None:
+    if value is None:
+        return None
+    kind = "run status.deliveryStatus"
+    root = _mapping(value, kind)
+    state = _enum_string(root, "state", {"pushed", "open", "conflict", "closed", "merged"}, kind)
+    checks = None
+    if "checks" in root:
+        checks = _enum_string(root, "checks", {"not_required", "pending", "passed", "failed"}, kind)
+    queue = None
+    if "mergeQueue" in root:
+        queue = _enum_string(root, "mergeQueue", {"queued", "inactive"}, kind)
+    return DeliveryStatus(
+        state=cast(Literal["pushed", "open", "conflict", "closed", "merged"], state),
+        repository=_string(root, "repository", kind),
+        head_branch=_string(root, "headBranch", kind),
+        head_revision=_string(root, "headRevision", kind),
+        observed_at=_positive_javascript_safe_integer(root, "observedAt", kind),
+        provider=_string(root, "provider", kind) if "provider" in root else None,
+        pull_request_id=_string(root, "pullRequestId", kind) if "pullRequestId" in root else None,
+        url=_string(root, "url", kind) if "url" in root else None,
+        checks=cast(Literal["not_required", "pending", "passed", "failed"] | None, checks),
+        merge_queue=cast(Literal["queued", "inactive"] | None, queue),
     )
 
 
@@ -463,11 +493,12 @@ def _nullable_string(value: Mapping[str, object], name: str, kind: str) -> str |
 
 class _SuspensionFields(TypedDict, total=False):
     suspend_requested: bool
-    reason: Literal["command", "wait", "request"]
+    reason: Literal["command", "wait", "request", "inbox"]
     node: str
     created_at: int
     due_at: int | None
     request: HumanRequest | None
+    inbox_wait: JsonValue
 
 
 def _suspension(value: Mapping[str, object], phase: str) -> _SuspensionFields:
@@ -478,9 +509,19 @@ def _suspension(value: Mapping[str, object], phase: str) -> _SuspensionFields:
         return {"suspend_requested": requested}
     wait = value.get("wait")
     reason = cast(
-        Literal["command", "wait", "request"],
-        _enum_string(value, "reason", {"command", "wait", "request"}, "suspension"),
+        Literal["command", "wait", "request", "inbox"],
+        _enum_string(value, "reason", {"command", "wait", "request", "inbox"}, "suspension"),
     )
+    inbox = value.get("inbox")
+    if (reason == "inbox") != (inbox is not None):
+        raise ProtocolError("Zeroshot emitted malformed suspension.inbox")
+    if inbox is not None:
+        inbox_record = _mapping(inbox, "suspension.inbox")
+        _string(inbox_record, "occurrenceId", "suspension.inbox")
+        _positive_javascript_safe_integer(inbox_record, "warmUntil", "suspension.inbox")
+        _positive_javascript_safe_integer(inbox_record, "dueAt", "suspension.inbox")
+        if "fromRunId" in inbox_record:
+            _string(inbox_record, "fromRunId", "suspension.inbox")
     request = value.get("request")
     if (reason == "request") != (request is not None):
         raise ProtocolError("Zeroshot emitted malformed suspension.request")
@@ -489,13 +530,14 @@ def _suspension(value: Mapping[str, object], phase: str) -> _SuspensionFields:
     return {
         "suspend_requested": requested,
         "reason": reason,
+        "inbox_wait": cast(JsonValue, inbox),
         "request": None if request is None else _human_request(request),
         "node": _string(value, "node", "suspension"),
         "created_at": _positive_javascript_safe_integer(value, "createdAt", "suspension"),
         "due_at": None
-        if wait is None
+        if wait is None and inbox is None
         else _positive_javascript_safe_integer(
-            _mapping(wait, "suspension.wait"), "dueAt", "suspension.wait"
+            _mapping(inbox if inbox is not None else wait, "suspension"), "dueAt", "suspension"
         ),
     }
 
@@ -531,6 +573,9 @@ def _human_request(value: object) -> HumanRequest:
         output=cast(JsonValue, dict(_mapping(request.get("output"), "request.output"))),
         expires_at=_positive_javascript_safe_integer(request, "expiresAt", "request"),
         artifacts=_published_files(request.get("artifacts", {})),
+        values=cast(
+            dict[str, JsonValue], dict(_mapping(request.get("values", {}), "request.values"))
+        ),
     )
 
 
@@ -680,10 +725,15 @@ def _answered_by(value: object) -> AnsweredBy | None:
     if value is None:
         return None
     actor = _mapping(value, "answerer")
+    kind = _string(actor, "kind", "answerer")
+    identity = _nullable_string(actor, "id", "answerer") if "id" in actor else None
+    if (
+        not kind.strip()
+        or (identity is not None and not identity.strip())
+        or (kind == "run" and identity is None)
+        or (kind == "unknown" and identity is not None)
+    ):
+        raise ProtocolError("Zeroshot returned invalid answerer identity")
     return AnsweredBy(
-        kind=cast(
-            Literal["person", "service", "unknown"],
-            _enum_string(actor, "kind", {"person", "service", "unknown"}, "answerer"),
-        ),
-        display_name=_string(actor, "displayName", "answerer"),
+        kind=kind, id=identity, display_name=_string(actor, "displayName", "answerer")
     )

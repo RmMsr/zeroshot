@@ -93,6 +93,9 @@ pub enum RunVectorContent {
         artifacts: crate::PublishedFiles,
         node: NodeName,
         text: String,
+        /// Immutable selections captured before request publication.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        values: std::collections::BTreeMap<crate::FieldName, serde_json::Value>,
         signals: std::collections::BTreeMap<crate::FieldName, crate::NonEmptyEnumSet>,
         output: crate::PayloadType,
         #[serde(rename = "expiresAt")]
@@ -171,6 +174,7 @@ impl RunVectorContent {
             let Some(actor) = answered_by else {
                 return Err("answer event omitted the accepted answer receipt");
             };
+            actor.validate()?;
             if (answer.is_none() != *answer_unavailable)
                 || (*answer_unavailable && actor.kind != crate::AnswererKind::Unknown)
             {
@@ -290,6 +294,7 @@ impl From<RunVector> for RunVectorResult {
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VectorSuspensionReason {
+    Inbox,
     Command,
     Wait,
     Request,

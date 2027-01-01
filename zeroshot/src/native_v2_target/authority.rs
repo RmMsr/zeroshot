@@ -9,8 +9,8 @@ use openengine_cluster_protocol::{
 };
 use openengine_cluster_protocol::{Stack, StackId, StackSubmitRequest};
 use openengine_cluster_protocol::{
-    RunForceParams, RunListParams, RunLogEventNotification, RunLogsParams, RunStatusParams,
-    RunSubmitResult, RunWatchParams, TargetOecpSessionRequest, TargetRunRequest,
+    RunForceParams, HostedRunListPageParams, RunLogEventNotification, RunLogsParams,
+    RunStatusParams, RunSubmitResult, RunWatchParams, TargetOecpSessionRequest, TargetRunRequest,
 };
 use openengine_cluster_protocol::{
     RunProfile, RunProfileDefaultRequest, RunProfileDefaultResult, RunProfileDeleteResult,
@@ -27,6 +27,29 @@ use super::{TargetAuthorityError, TargetOecpAccess, TargetRecord};
 /// The external contract which hosting must implement before the native-v2 CLI can reach Platform.
 #[async_trait]
 pub trait TargetControlAuthority: Send + Sync {
+    /// Bind a saved environment to one submission, including any replay of that submission.
+    fn with_saved_environment(
+        &self,
+        _environment: zeroshot_engine::native_v2_cli::SavedEnvironment,
+    ) -> Result<Self, TargetAuthorityError>
+    where
+        Self: Sized,
+    {
+        Err(TargetAuthorityError::new(
+            "target does not support saved run environments",
+        ))
+    }
+
+    async fn memory_export(
+        &self,
+        _target: &TargetRecord,
+        _request: openengine_cluster_protocol::MemoryExportRequest,
+    ) -> Result<openengine_cluster_protocol::MemoryExportResponse, TargetAuthorityError> {
+        Err(TargetAuthorityError::new(
+            "target does not advertise openengine.memory-export/v1",
+        ))
+    }
+
     async fn release_staged_uploads(
         &self,
         _target: &TargetRecord,
@@ -91,6 +114,15 @@ pub trait TargetControlAuthority: Send + Sync {
     ) -> Result<openengine_cluster_protocol::ConnectionScope, TargetAuthorityError> {
         Ok(openengine_cluster_protocol::ConnectionScope::User)
     }
+    async fn management(
+        &self,
+        _target: &TargetRecord,
+        _request: zeroshot_engine::native_v2_cli::ManagementRequest,
+    ) -> Result<zeroshot_engine::native_v2_cli::ManagementResponse, TargetAuthorityError> {
+        Err(TargetAuthorityError::new(
+            "target does not support this management operation",
+        ))
+    }
     async fn delegation(
         &self,
         _target: &TargetRecord,
@@ -147,6 +179,15 @@ pub trait TargetControlAuthority: Send + Sync {
         ))
     }
 
+    async fn validate_request_inbox(
+        &self,
+        _target: &TargetRecord,
+    ) -> Result<(), TargetAuthorityError> {
+        Err(TargetAuthorityError::new(
+            "target does not advertise openengine.request-inbox/v1",
+        ))
+    }
+
     async fn steering_session(
         &self,
         _target: &TargetRecord,
@@ -174,6 +215,16 @@ pub trait TargetControlAuthority: Send + Sync {
     ) -> Result<TargetOecpAccess, TargetAuthorityError> {
         Err(TargetAuthorityError::new(
             "target does not advertise openengine.request-ask/v1",
+        ))
+    }
+
+    async fn log_selection_session(
+        &self,
+        _target: &TargetRecord,
+        _request: &openengine_cluster_protocol::TargetOecpSessionRequest,
+    ) -> Result<TargetOecpAccess, TargetAuthorityError> {
+        Err(TargetAuthorityError::new(
+            "target does not advertise openengine.log-selection/v1",
         ))
     }
 
@@ -218,6 +269,27 @@ pub trait TargetControlAuthority: Send + Sync {
     ) -> Result<RunProfileListResult, TargetAuthorityError> {
         profile_unavailable()
     }
+    async fn defers_provider_access(
+        &self,
+        _target: &TargetRecord,
+    ) -> Result<bool, TargetAuthorityError> {
+        Ok(false)
+    }
+
+    async fn validate_runtime_capabilities(
+        &self,
+        _target: &TargetRecord,
+        runtime: &openengine_cluster_protocol::RuntimePlan,
+    ) -> Result<(), TargetAuthorityError> {
+        Err(TargetAuthorityError::new(
+            if runtime.global_agents().postmortem.runtime.is_some() {
+                "target does not advertise openengine.postmortem-runtime/v1"
+            } else {
+                "target does not advertise openengine.script-bindings/v1"
+            },
+        ))
+    }
+
     async fn validate_profile_imports(
         &self,
         _target: &TargetRecord,
@@ -406,7 +478,7 @@ pub trait TargetControlAuthority: Send + Sync {
     async fn hosted_run_list(
         &self,
         target: &TargetRecord,
-        params: RunListParams,
+        params: HostedRunListPageParams,
     ) -> Result<CliRunListResult, TargetAuthorityError>;
     async fn hosted_run_status(
         &self,

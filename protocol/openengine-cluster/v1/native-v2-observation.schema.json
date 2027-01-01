@@ -25,6 +25,15 @@
           "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$",
           "type": "string"
         },
+        "providerRetryAt": {
+          "description": "Scheduled end of an in-place provider wait in Unix milliseconds. Omitted outside a wait.",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "startedAt": {
           "description": "Ledger recording time of this execution's `NodeStarted`, in Unix milliseconds.\nOmitted when unknown; not a precise provider start measurement.",
           "maximum": 9007199254740991,
@@ -101,8 +110,16 @@
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$",
           "type": "string"
         },
+        "id": {
+          "description": "Stable identity within this kind. A run uses its original logical run ID.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "kind": {
-          "$ref": "#/$defs/AnswererKind"
+          "description": "Open identifier. Readers display unfamiliar kinds using the supplied label.",
+          "type": "string"
         }
       },
       "required": [
@@ -110,14 +127,6 @@
         "displayName"
       ],
       "type": "object"
-    },
-    "AnswererKind": {
-      "enum": [
-        "person",
-        "service",
-        "unknown"
-      ],
-      "type": "string"
     },
     "CheckpointId": {
       "description": "Opaque run-scoped checkpoint identity. Clients must not interpret its spelling.",
@@ -152,6 +161,196 @@
         "unknown"
       ],
       "type": "string"
+    },
+    "DeliveryChecks": {
+      "description": "The delivery adapter's evaluation of checks required for the observed head.",
+      "enum": [
+        "not_required",
+        "pending",
+        "passed",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "DeliveryQueue": {
+      "description": "Explicit queue evidence. Absence means membership is unknown or unsupported.",
+      "enum": [
+        "queued",
+        "inactive"
+      ],
+      "type": "string"
+    },
+    "DeliveryReviewState": {
+      "description": "Observed publication or review state for one exact candidate.",
+      "enum": [
+        "pushed",
+        "open",
+        "conflict",
+        "closed",
+        "merged"
+      ],
+      "type": "string"
+    },
+    "DeliveryStatus": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "else": {
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "pullRequestId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider",
+              "pullRequestId"
+            ]
+          },
+          "if": {
+            "properties": {
+              "state": {
+                "const": "pushed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "checks": {
+                "type": "null"
+              },
+              "mergeQueue": {
+                "type": "null"
+              },
+              "pullRequestId": {
+                "type": "null"
+              },
+              "url": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mergeQueue": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "mergeQueue"
+            ]
+          },
+          "then": {
+            "properties": {
+              "provider": {
+                "const": "source.github"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mergeQueue": {
+                "const": "queued"
+              }
+            },
+            "required": [
+              "mergeQueue"
+            ]
+          },
+          "then": {
+            "properties": {
+              "state": {
+                "const": "open"
+              }
+            }
+          }
+        }
+      ],
+      "properties": {
+        "checks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeliveryChecks"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "headBranch": {
+          "maxLength": 255,
+          "minLength": 1,
+          "type": "string"
+        },
+        "headRevision": {
+          "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+          "type": "string"
+        },
+        "mergeQueue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeliveryQueue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observedAt": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "provider": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pullRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repository": {
+          "maxLength": 255,
+          "minLength": 1,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/DeliveryReviewState"
+        },
+        "url": {
+          "maxLength": 2048,
+          "minLength": 8,
+          "pattern": "^https://[^\\s?#@]+$",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "repository",
+        "headBranch",
+        "headRevision",
+        "state",
+        "observedAt"
+      ],
+      "type": "object"
     },
     "DomainErrorData": {
       "properties": {
@@ -635,9 +834,18 @@
       "type": "object"
     },
     "JsonRpcRequest": {
+      "description": "Optional JSON-RPC envelope extension for run/list, status, watch, force and suspend.\nStrict v5 clients omit the flag. Older servers ignore it and return the original shape.",
       "properties": {
         "id": {
           "$ref": "#/$defs/RequestId"
+        },
+        "includeDeliveryStatus": {
+          "description": "Request the latest confirmed delivery status on this result or watch subscription.",
+          "type": "boolean"
+        },
+        "includeProviderRetries": {
+          "description": "Include a scheduled retry time on waiting executions for this request or watch.",
+          "type": "boolean"
         },
         "jsonrpc": {
           "type": "string"
@@ -658,9 +866,18 @@
       "type": "object"
     },
     "JsonRpcRequest2": {
+      "description": "Optional JSON-RPC envelope extension for run/list, status, watch, force and suspend.\nStrict v5 clients omit the flag. Older servers ignore it and return the original shape.",
       "properties": {
         "id": {
           "$ref": "#/$defs/RequestId"
+        },
+        "includeDeliveryStatus": {
+          "description": "Request the latest confirmed delivery status on this result or watch subscription.",
+          "type": "boolean"
+        },
+        "includeProviderRetries": {
+          "description": "Include a scheduled retry time on waiting executions for this request or watch.",
+          "type": "boolean"
         },
         "jsonrpc": {
           "type": "string"
@@ -819,9 +1036,18 @@
       "type": "object"
     },
     "JsonRpcRequest9": {
+      "description": "Optional JSON-RPC envelope extension for run/list, status, watch, force and suspend.\nStrict v5 clients omit the flag. Older servers ignore it and return the original shape.",
       "properties": {
         "id": {
           "$ref": "#/$defs/RequestId"
+        },
+        "includeDeliveryStatus": {
+          "description": "Request the latest confirmed delivery status on this result or watch subscription.",
+          "type": "boolean"
+        },
+        "includeProviderRetries": {
+          "description": "Include a scheduled retry time on waiting executions for this request or watch.",
+          "type": "boolean"
         },
         "jsonrpc": {
           "type": "string"
@@ -1660,6 +1886,17 @@
           ],
           "description": "Omitted for responding controllers and finished runs. Never durable run state."
         },
+        "deliveryStatus": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeliveryStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Last confirmed delivery observation as of this cursor."
+        },
         "omittedSteers": {
           "format": "uint64",
           "minimum": 0,
@@ -1727,6 +1964,40 @@
       ],
       "type": "object"
     },
+    "RunInboxWait": {
+      "additionalProperties": false,
+      "description": "A host-owned inbox occurrence. Restore preserves its identity and original absolute dates.",
+      "properties": {
+        "dueAt": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "fromRunId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "occurrenceId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$",
+          "type": "string"
+        },
+        "warmUntil": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "occurrenceId",
+        "warmUntil",
+        "dueAt"
+      ],
+      "type": "object"
+    },
     "RunLogEventNotification": {
       "additionalProperties": false,
       "description": "One durable, reconnectable safe log record. Run-wide system records have no execution;\nexecution output carries the stable opaque selector used by status and attach.",
@@ -1779,7 +2050,7 @@
     },
     "RunLogsParams": {
       "additionalProperties": false,
-      "description": "Establishes durable run log replay followed by live delivery.\n\nAn optional execution filter selects one active or settled execution using the exact opaque\nreference advertised by status. `fromCursor` is exclusive, with the same reconnect semantics\nas [`RunWatchParams`]. Omitting both fields after `runId` replays the run's complete retained\nsafe log history.",
+      "description": "Establishes durable run log replay followed by live delivery.\n\nAn optional execution filter selects one active or settled execution using the exact opaque\nreference advertised by status. `fromCursor` is exclusive, with the same reconnect semantics\nas [`RunWatchParams`]. Omitting both fields after `runId` replays the run's complete retained\nsafe log history. Source-side selection requires `openengine.log-selection/v1` on direct\ntarget discovery. `noFollow` captures a fixed retained boundary and closes with `done`, even\nwhen no logs match. `tail` selects the latest 1..=10000 matching retained records after both\nfilters, in chronological order, then follows unless `noFollow` is true. Reconnect with the\nresult's `atCursor` (or last delivered cursor), omit `tail`, and preserve `throughCursor` for\nfinite reads. Unselected requests and notifications retain their original wire shape.",
       "properties": {
         "execution": {
           "maxLength": 128,
@@ -1796,8 +2067,29 @@
             "null"
           ]
         },
+        "noFollow": {
+          "description": "Stop at the captured retained head instead of following new records.",
+          "type": "boolean"
+        },
         "runId": {
           "type": "string"
+        },
+        "tail": {
+          "description": "Latest matching retained records, from 1 through 10000, before live delivery.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "throughCursor": {
+          "description": "Inclusive fixed boundary returned by a finite read; preserve on reconnect.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1816,6 +2108,13 @@
         },
         "subscriptionId": {
           "type": "string"
+        },
+        "throughCursor": {
+          "description": "Fixed finite replay boundary, present only for selected finite requests.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1898,6 +2197,14 @@
         },
         "text": {
           "type": "string"
+        },
+        "values": {
+          "additionalProperties": false,
+          "description": "Exact prepared input fields other than text. Filepath values grant no file access.",
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_.-]*$": true
+          },
+          "type": "object"
         }
       },
       "required": [
@@ -1993,6 +2300,35 @@
         {
           "description": "Durable end of an attempt whose graph can continue in a successor.",
           "oneOf": [
+            {
+              "properties": {
+                "createdAt": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "inbox": {
+                  "$ref": "#/$defs/RunInboxWait"
+                },
+                "node": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$",
+                  "type": "string"
+                },
+                "reason": {
+                  "const": "inbox",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "reason",
+                "node",
+                "createdAt",
+                "inbox"
+              ],
+              "type": "object"
+            },
             {
               "properties": {
                 "createdAt": {
@@ -2150,6 +2486,17 @@
             }
           ],
           "description": "Omitted for responding controllers and finished runs. Never durable run state."
+        },
+        "deliveryStatus": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeliveryStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Last confirmed delivery observation as of this cursor."
         },
         "omittedSteers": {
           "format": "uint64",
@@ -2423,6 +2770,14 @@
             },
             "text": {
               "type": "string"
+            },
+            "values": {
+              "additionalProperties": false,
+              "description": "Immutable selections captured before request publication.",
+              "patternProperties": {
+                "^[A-Za-z_][A-Za-z0-9_.-]*$": true
+              },
+              "type": "object"
             }
           },
           "required": [
@@ -2920,6 +3275,17 @@
         "cursor": {
           "type": "string"
         },
+        "deliveryStatus": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeliveryStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Last confirmed delivery observation as of this cursor."
+        },
         "recordedAt": {
           "description": "Ledger recording time of the event producing this projection, in Unix milliseconds.\nCursor alone defines ordering. Imported history carries its import time; old times\nremain unknown rather than estimated.",
           "maximum": 9007199254740991,
@@ -3247,6 +3613,7 @@
     },
     "VectorSuspensionReason": {
       "enum": [
+        "inbox",
         "command",
         "wait",
         "request"

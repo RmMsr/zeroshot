@@ -3,6 +3,7 @@
 //! Source selection is immutable before this boundary. HTTP submission is the only creation seam;
 //! OECP observes and controls runs already admitted to the target's ledger namespace.
 
+pub(crate) mod browser;
 mod operator_diagnostics;
 mod private_access;
 mod transport;
@@ -39,6 +40,7 @@ pub enum TargetAuthorityErrorKind {
     Invalid,
     Unauthorized,
     Conflict,
+    Busy,
     Unavailable,
 }
 
@@ -93,6 +95,25 @@ impl TargetAuthorityError {
 /// environment, exact source checkout, and private capsule allocator for this target process.
 #[async_trait]
 pub trait TargetControllerFactory: Send + Sync {
+    fn exposes_history(&self) -> bool {
+        true
+    }
+
+    fn supports_memory_export(&self) -> bool {
+        false
+    }
+
+    /// The standalone listener exports only the host's explicitly configured store.
+    async fn export_memory(
+        &self,
+        _request: openengine_cluster_protocol::MemoryExportRequest,
+    ) -> Result<
+        openengine_cluster_protocol::MemoryExportResponse,
+        crate::active_memory::ActiveMemoryError,
+    > {
+        Err(crate::active_memory::ActiveMemoryError::Unavailable)
+    }
+
     /// Read the diagnostics recorded by this host for one run. The private HTTP route
     /// authenticates the operator before calling this method.
     fn operator_diagnostics(
@@ -109,6 +130,10 @@ pub trait TargetControllerFactory: Send + Sync {
         None
     }
 
+    fn managed_mcp(&self) -> Option<openengine_cluster_protocol::TargetMcpDiscovery> {
+        None
+    }
+
     /// Host-enabled lanes; absent only for older or custom factories without a catalog.
     fn runtime_harnesses(
         &self,
@@ -121,6 +146,14 @@ pub trait TargetControllerFactory: Send + Sync {
     }
 
     fn supports_comment_delivery(&self) -> bool {
+        false
+    }
+
+    fn supports_script_bindings(&self) -> bool {
+        false
+    }
+
+    fn supports_postmortem_runtime(&self) -> bool {
         false
     }
 
@@ -158,6 +191,10 @@ pub trait TargetControllerFactory: Send + Sync {
     }
 
     /// Reports whether controllers from this factory can recover retained workspaces.
+    fn supports_request_inbox(&self) -> bool {
+        false
+    }
+
     fn supports_request_ask(&self) -> bool {
         false
     }
@@ -243,7 +280,7 @@ struct AuthorityState {
 pub struct NativeV2TargetAuthority {
     factory: Arc<dyn TargetControllerFactory>,
     state: Mutex<AuthorityState>,
-    submission_turn: Mutex<()>,
+    submission_turn: Arc<Mutex<()>>,
 }
 
 impl NativeV2TargetAuthority {
@@ -282,8 +319,12 @@ impl NativeV2TargetAuthority {
         Self {
             factory,
             state: Mutex::new(AuthorityState { controller: None }),
-            submission_turn: Mutex::new(()),
+            submission_turn: Arc::default(),
         }
+    }
+
+    fn supports_request_inbox(&self) -> bool {
+        self.factory.supports_request_inbox()
     }
 
     fn supports_request_ask(&self) -> bool {
@@ -316,6 +357,9 @@ impl NativeV2TargetAuthority {
 
     /// Reads only an existing controller. History must never trigger reconciliation or recovery.
     async fn history(&self) -> Option<crate::native_v2_observability::history::RunHistoryService> {
+        if !self.factory.exposes_history() {
+            return None;
+        }
         self.state
             .lock()
             .await
@@ -342,6 +386,20 @@ impl NativeV2TargetAuthority {
         &self,
         request: TargetRunRequest,
     ) -> Result<TargetRunReceipt, TargetAuthorityError> {
+        self.submit_in_turn(request, self.submission_turn().await)
+            .await
+    }
+
+    // Serialize staging cleanup with the entire admission, including any pending proxy setup.
+    pub(crate) async fn submission_turn(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.submission_turn.clone().lock_owned().await
+    }
+
+    async fn submit_in_turn(
+        &self,
+        request: TargetRunRequest,
+        _turn: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<TargetRunReceipt, TargetAuthorityError> {
         if !request.submission.runtime.workspace_checkpoints
             && !self.factory.supports_workspace_checkpoint_opt_out()
         {
@@ -349,6 +407,11 @@ impl NativeV2TargetAuthority {
                 "this target does not support disabling workspace checkpoints",
             ));
         }
+        require_binding_support(
+            &request.submission.runtime,
+            self.factory.supports_script_bindings(),
+            self.factory.supports_postmortem_runtime(),
+        )?;
         if !self.factory.supports_resource_delivery()
             && request
                 .submission
@@ -365,11 +428,17 @@ impl NativeV2TargetAuthority {
         // The target factory's durable retry preflight, mutable source resolution, and ledger
         // create must be one host turn. Otherwise two identical retries can resolve different
         // branch heads and turn the losing retry into a false submission conflict.
-        let _turn = self.submission_turn.lock().await;
         let controller = self.controller().await?;
         let receipt = self.factory.submit(&controller, request).await?;
+        Self::public_receipt(&controller, &receipt.run_id).await
+    }
+
+    async fn public_receipt(
+        controller: &NativeV2PlatformController,
+        run_id: &openengine_cluster_protocol::RunId,
+    ) -> Result<TargetRunReceipt, TargetAuthorityError> {
         let family = controller
-            .run_lineage(&receipt.run_id)
+            .run_lineage(run_id)
             .await
             .map_err(|_| TargetAuthorityError::unavailable("run lineage is unavailable"))?;
         Ok(TargetRunReceipt {
@@ -377,6 +446,36 @@ impl NativeV2TargetAuthority {
             current_part_id: family.current().clone(),
         })
     }
+}
+
+fn require_binding_support(
+    runtime: &openengine_cluster_protocol::RuntimePlan,
+    scripts: bool,
+    postmortem: bool,
+) -> Result<(), TargetAuthorityError> {
+    if runtime.has_script_effects() {
+        return Err(TargetAuthorityError::invalid(
+            openengine_cluster_protocol::SCRIPT_EFFECTS_LOCAL_ONLY,
+        ));
+    }
+    if !scripts && runtime.has_scripts() {
+        return Err(TargetAuthorityError::invalid(
+            "target does not advertise openengine.script-bindings/v1",
+        ));
+    }
+    require_postmortem_support(runtime.global_agents(), postmortem)
+}
+
+fn require_postmortem_support(
+    agents: &openengine_cluster_protocol::GlobalAgentsConfig,
+    supported: bool,
+) -> Result<(), TargetAuthorityError> {
+    if !supported && agents.postmortem.runtime.is_some() {
+        return Err(TargetAuthorityError::invalid(
+            "target does not advertise openengine.postmortem-runtime/v1",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn require_issue_records(

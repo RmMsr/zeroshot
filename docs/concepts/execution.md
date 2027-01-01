@@ -79,7 +79,7 @@ binding. Agent steps and verifiers are model judgement. A `step` or `verifier` c
 [script](../reference/runtime-plan.md#script) you own, which takes the node's JSON input and
 returns typed output. Script verifiers also return declared signals for graph routing and typed
 diagnostics. A non-zero exit is an error, and the graph's error and retry rules apply.
-Script bindings are local only.
+Scripts run locally or on targets that advertise `openengine.script-bindings/v1`.
 
 Outside the graph, delivery waits on your CI and required checks and cannot override them, and
 local runs can add a [delivery check command](delivery-validation.md).
@@ -141,6 +141,7 @@ to export the complete `GraphSpec`.
 | `single-worker`   | Run one agent without a review loop                       |
 | `pr-review`       | Review a PR and post a concise comment                    |
 | `code-review`     | Review a PR in depth and post verified findings           |
+| `code-review-focused` | Review a PR for bugs, regressions and costly inefficiencies |
 | `issue-review`    | Review an issue proposal                                  |
 | `auto-research`   | Run experiments and retain results accepted by a reviewer |
 

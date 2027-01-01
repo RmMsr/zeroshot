@@ -1,4 +1,5 @@
-//! Host-owned human requests. No provider, session, timer or separate inbox storage.
+//! Host-owned requests and private inbox waits.
+pub mod inbox;
 use openengine_cluster_protocol::{
     ContractValueError, FieldName, PayloadType, RecordField, RequestAnswer, RequestResolution,
     RunId, RunRequest, RunResumeFrom, RunSuspension, UnixTimestampMillis, WorkerErrorCode,
@@ -25,7 +26,21 @@ pub fn input_schema() -> Result<PayloadType, ContractValueError> {
     })
 }
 
+/// Request inputs may include any typed selections beside the required question.
+pub fn valid_input(input: &PayloadType) -> bool {
+    matches!(input, PayloadType::Record { fields }
+        if fields.iter().any(|(name, field)| name.as_str() == "text"
+            && field.required && field.value_type == PayloadType::String))
+}
+
 pub(crate) fn has_live_file_answers(root: &openengine_cluster_protocol::GraphNode) -> bool {
+    needs_live_file_inputs(root, false)
+}
+
+pub(crate) fn needs_live_file_inputs(
+    root: &openengine_cluster_protocol::GraphNode,
+    include_serial: bool,
+) -> bool {
     use openengine_cluster_protocol::GraphNode;
     fn has_filepath(schema: &PayloadType) -> bool {
         match schema {
@@ -42,18 +57,18 @@ pub(crate) fn has_live_file_answers(root: &openengine_cluster_protocol::GraphNod
             | PayloadType::Enum { .. } => false,
         }
     }
-    fn visit(node: &GraphNode, parallel: bool) -> bool {
+    fn visit(node: &GraphNode, live: bool) -> bool {
         if let GraphNode::Verifier(verifier) = node {
-            return parallel
+            return live
                 && verifier.worker.as_str() == ASK_WORKER_REF
                 && has_filepath(&verifier.output);
         }
-        let parallel = parallel || matches!(node, GraphNode::Par(_) | GraphNode::Map(_));
+        let live = live || matches!(node, GraphNode::Par(_) | GraphNode::Map(_));
         openengine_cluster_server::graph_verifier::graph_node_children(node)
             .into_iter()
-            .any(|child| visit(child, parallel))
+            .any(|child| visit(child, live))
     }
-    visit(root, false)
+    visit(root, include_serial)
 }
 
 pub fn valid_output(output: &PayloadType) -> bool {

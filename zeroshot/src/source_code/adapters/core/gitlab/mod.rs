@@ -186,6 +186,10 @@ impl SourceDeliveryAuthority for GitLabDeliveryAuthority {
         review::normalized_title(title).0
     }
 
+    fn forge_provider(&self) -> Option<&'static str> {
+        Some(super::GITLAB_PROVIDER_ID)
+    }
+
     fn forge_credential_field(&self) -> Option<&'static str> {
         Some(TOKEN_FIELD)
     }
@@ -211,23 +215,20 @@ impl SourceDeliveryAuthority for GitLabDeliveryAuthority {
             })
     }
 
-    async fn reconcile_delivery_target(
+    async fn observe_review_base(
         &self,
-        request: SourceTargetReconciliation<'_>,
+        workspace: &std::path::Path,
+        target: &DeliveryTarget,
         credential: SourceDeliveryCredential<'_>,
-    ) -> Result<SourceTargetIntegration, SourceDeliveryError> {
+    ) -> Result<Option<String>, SourceDeliveryError> {
         let revision = self
-            .branch_revision(
-                &request.target.repository,
-                &request.target.target_branch,
-                credential,
-            )
+            .branch_revision(&target.repository, &target.target_branch, credential)
             .await?
             .ok_or_else(|| api::identity_error(format!(
                 "GitLab target branch is absent: branch {} in project {} (admitted source revision {}). Restore the target branch before resuming.",
-                request.target.target_branch, request.target.repository, request.target.base_revision,
+                target.target_branch, target.repository, target.base_revision,
             ), credential))?;
-        transport::reconcile_target(self.git()?, request, &revision, credential).await
+        transport::observe_review_base(self.git()?, workspace, &revision, credential).await
     }
 
     async fn reconcile_delivery_head(
@@ -345,6 +346,9 @@ impl SourceDeliveryAuthority for GitLabDeliveryAuthority {
         credential: SourceDeliveryCredential<'_>,
     ) -> Result<SourceConflictOutcome, SourceDeliveryError> {
         let value = self.merge_request(&request.review, credential).await?;
+        if !review::target_integration_required(&value) {
+            return Ok(SourceConflictOutcome::ObservationChanged);
+        }
         let revision = self
             .branch_revision(
                 &request.review.repository,

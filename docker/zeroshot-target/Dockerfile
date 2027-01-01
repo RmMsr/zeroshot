@@ -17,12 +17,12 @@ RUN --mount=type=secret,id=github_token \
         "gh_${GH_VERSION}_linux_${TARGETARCH}.deb" "/out/github-cli/gh_${GH_VERSION}_linux_${TARGETARCH}.deb" \
     && cd /out/github-cli && sha256sum --check --ignore-missing checksums.txt
 # Antigravity publishes one executable per platform; its release manifest names the digest.
-ARG ANTIGRAVITY_RELEASE=1.5.20-6722198040346624
+ARG ANTIGRAVITY_RELEASE=1.6.1-5833254750781440
 RUN case "$TARGETARCH" in \
       amd64) asset=linux-x64/cli_linux_x64.tar.gz \
-        sha512=18f3e9fde2aa605762b1b0950915fa6675ec19c2fbc207119ef20b1e8ff02ff6a85e5c7b90e3db44004127dc32bd0b5da717284624d339b7c559a143a30f2f4c ;; \
+        sha512=30b9f46b8d3574f6b264ea4599d98ef026e32b46e0bcb1605221d8e2796968adf7ab5e5fafefde73719bca5fc3cc481fdc2716061d0463c76961533e3ebcf2c0 ;; \
       arm64) asset=linux-arm/cli_linux_arm64.tar.gz \
-        sha512=03b1ead36217ab57eb10ab7ddeb2957133da12011b8b579786419a35c51a94757a66240af2cbd0e6de20a29020f9c8447d46baf8e812330f3f351e247f3755df ;; \
+        sha512=285b61051acd1d6ff45caf837e7ec8c967fd19ebaae3f9f497f1e1518d90c7eed0cff59a5d210d59f52488655868e405f4fef4cd3d9c9908cd7288edf75cd474 ;; \
       *) echo "unsupported Antigravity architecture: $TARGETARCH" >&2; exit 2 ;; \
     esac \
     && node -e 'fetch(process.argv[1]).then(async (response) => { \
@@ -70,6 +70,11 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY zeroshot ./zeroshot
+# Cargo resolves optional path dependencies even for the headless target.
+COPY world/Cargo.toml world/Cargo.lock ./world/
+COPY world/cli ./world/cli
+COPY world/core ./world/core
+COPY world/contract ./world/contract
 COPY docs/assets/code-review/runtime.json ./docs/assets/code-review/runtime.json
 COPY docs/assets/pr-review/runtime.json ./docs/assets/pr-review/runtime.json
 COPY --from=ui-builder /src/ui/dist ./ui/dist
@@ -83,6 +88,7 @@ RUN apt-get update \
 COPY docs ./docs
 COPY protocol ./protocol
 COPY ui/src/fixtures ./ui/src/fixtures
+COPY tests/fixtures ./tests/fixtures
 RUN export CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
     && cargo test --locked --package zeroshot --lib --no-default-features --features ui \
         native_v2_local::contract_tests::worktrees -- --test-threads=2 \
@@ -92,7 +98,10 @@ RUN export CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARG
         native_v2_local::contract_tests::local_git_metadata_rejects_invalid_records_and_bounds_untrusted_output -- --exact \
     && cargo test --locked --package zeroshot --lib --no-default-features --features ui \
         -- delivery_metadata native_v2_delivery::adapter::input::tests \
+        native_v2_runner::response::tests::review_responses \
+        native_v2_runner::tests::profile_identity \
         native_v2_delivery::tests::metadata_diagnostics native_v2_delivery::tests::conversations \
+        source_code_provider::adapters::core::github::feedback::tests \
         --test-threads=2 \
     && cargo test --locked --package zeroshot --lib --no-default-features --features ui \
         -- native_v2_delivery::adapter::head native_v2_delivery::tests::head_update \
@@ -106,10 +115,10 @@ FROM python:3.12.14-slim-trixie@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c
 
 FROM node:24-trixie-slim AS tooling
 
-ARG COPILOT_VERSION=1.0.103
-ARG CODEX_VERSION=0.164.0
-ARG CLAUDE_CODE_VERSION=2.1.310
-ARG PI_VERSION=1.4.0
+ARG COPILOT_VERSION=1.0.129
+ARG CODEX_VERSION=0.179.0
+ARG CLAUDE_CODE_VERSION=2.1.353
+ARG PI_VERSION=1.10.0
 ARG TARGETARCH
 ARG GH_VERSION
 ARG NPM_VERSION=11.19.1
@@ -184,6 +193,8 @@ RUN install -d /opt/zeroshot/bin /opt/zeroshot/harness/lib/node_modules \
         "@openai/codex@${CODEX_VERSION}" \
         "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
         "@earendil-works/pi-coding-agent@${PI_VERSION}" \
+    && ln -s /opt/zeroshot/harness/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-*/vendor/*-unknown-linux-musl/bin/codex /opt/zeroshot/bin/codex \
+    && test -x /opt/zeroshot/bin/codex \
     && npm cache clean --force \
     && for tool in codex claude copilot pi; do \
         ln -s /usr/local/libexec/zeroshot-harness "/usr/local/bin/$tool"; \

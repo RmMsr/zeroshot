@@ -26,35 +26,52 @@ Workspace replacement finishes once begun; the CLI's extra stop grace allows cle
 ACP retains an independent 60-second limit per probe. An older, incompatible or unreadable version
 is refused with the lane, executable, reported version, supported range and installation step.
 
-| Harness       | Minimum | First unsupported release | Basis                                                                     |
-| ------------- | ------- | ------------------------- | ------------------------------------------------------------------------- |
-| `claude`      | 2.1.310 | Open                      | Per-result usage and stopped-subagent fields                              |
-| `codex`       | 0.155.0 | Open                      | Verified adapter fixtures                                                 |
-| `copilot`     | 1.0.70  | Open                      | Oldest CLI explicitly handled by the adapter                              |
-| `pi`          | 1.4.0   | Open                      | Tested hosted release                                                     |
-| `antigravity` | 1.5.20  | Open                      | Session settings and stream-json input in headless mode                   |
-| `hermes`      | 0.22.5  | 0.22.6                    | Live memory/session/verifier contract; 0.22.6 breaks native agent cleanup |
-| `opencode`    | 2.4.0   | Open                      | Declared Copilot token and native plugin hooks                            |
+| Harness       | Minimum | Tested  | First unsupported release | Basis                                                    |
+| ------------- | ------- | ------- | ------------------------- | -------------------------------------------------------- |
+| `claude`      | 2.1.310 | 2.1.353 | Open                      | Per-result usage and stopped-subagent fields             |
+| `codex`       | 0.178.0 | 0.179.0 | Open                      | Private stdio app-server turns and native typed failures |
+| `copilot`     | 1.0.70  | 1.0.129 | Open                      | RPC protocols 3 and 4                                    |
+| `pi`          | 1.4.0   | 1.10.0  | Open                      | Earliest tested hosted release                           |
+| `antigravity` | 1.5.20  | 1.6.1   | Open                      | Session settings and stream-json input in headless mode  |
+| `hermes`      | 1.0.7   | 1.0.7   | 1.0.8                     | Private persistence, delegation and process cleanup APIs |
+| `opencode`    | 2.4.0   | 2.6.4   | Open                      | Declared Copilot token and native plugin hooks           |
 
-An open upper bound accepts newer releases at version preflight; an exclusive upper bound marks a
-known incompatibility. Version preflight requires a stable numeric `MAJOR.MINOR.PATCH` release and
+The target image pins the five core CLIs to the tested releases. For local contributed adapters,
+use [OpenCode 2.6.4](https://github.com/anomalyco/opencode/releases/tag/v2.6.4) and
+[Hermes 1.0.7](https://github.com/NousResearch/hermes-agent/tree/v1.0.7).
+
+An open upper bound accepts newer releases at version preflight. An exclusive upper bound limits
+admission to versions covered by the adapter. Version preflight requires a stable numeric `MAJOR.MINOR.PATCH` release and
 rejects prerelease builds such as `-alpha` or `-beta`. Claude retains its first-turn check using
 the same range declaration.
 Contained Claude launches disable the native auto-updater to preserve the image's exact tested pin.
 
-Copilot independently requires numeric integer `protocolVersion: 3` at session connection. Passing
-version preflight does not establish RPC compatibility. Isolated, unauthenticated headless connections
-on Linux x86_64 verified these exact releases:
+Codex is tested with the official CLI and bundled app-server at **0.179.0**. Install it with
+`npm install -g @openai/codex@0.179.0` and verify `codex --version`.
+Codex uses one private `codex app-server --listen stdio://` process per turn attempt. It
+initializes the protocol, starts or resumes the exact native thread, and correlates turn events
+by thread and turn ID. Native configuration, credentials and hooks retain their existing owner. API keys use the private
+login RPC with ephemeral native storage; saved user logins are preserved.
+Remote control is disabled for every owned child, including configuration inspection, without
+changing saved preferences. `--remote-control` is reserved by Zeroshot.
+Codex app-server cannot selectively skip user configuration or user/project rules. Zeroshot rejects
+`--ignore-user-config` and `--ignore-rules` in `harnessConfig.args` before launching a child;
+remove the named option from the reported node's configuration. Neither option is dropped or emulated.
+The adapter constrains output with `turn/start.outputSchema`; there is no exec fallback. On
+cancellation it requests `turn/interrupt`, then confirms contained descendant cleanup with the
+existing bounded kill fallback. Protocol records are bounded to 64 MiB and request exchanges
+have a 30-second deadline. Native cumulative token updates replace provisional observations;
+settlement records one reconciled delta. Durable live totals and status/watch visibility are
+tracked separately in #1404. See the [official app-server protocol](https://developers.openai.com/codex/app-server).
 
-| Copilot CLI | RPC protocol | Negotiation result |
-| ----------- | ------------ | ------------------ |
-| 1.0.103     | 3            | Accepted           |
-| 1.0.117     | 4            | Rejected           |
+Copilot must report the integer `3` or `4` in `protocolVersion` when it connects. CLI version
+preflight alone cannot establish RPC compatibility. Copilot 1.0.103 uses protocol 3 and accepts
+top-level provider settings. Copilot 1.0.129 uses protocol 4. On that protocol, Zeroshot sends
+custom connections and model settings in `inference.providers` and `inference.models` when
+creating or resuming a session. Keep the original provider model ID in the runtime plan.
 
-These checks verify negotiation only, not authenticated model execution. They do not establish a
-contiguous supported range. For the verified protocol-3 release, install
-`npm install -g @github/copilot@1.0.103` and check `copilot --no-auto-update --version` using the same
-executable selected for Zeroshot.
+Install `npm install -g @github/copilot@1.0.129` and check `copilot --no-auto-update --version`
+using the same executable selected for Zeroshot.
 
 The Copilot launcher can select a newer, previously downloaded runtime from its cache, even after
 installing an older npm package. Zeroshot passes `--no-auto-update` and sets
@@ -121,6 +138,13 @@ remain native. Declared connections override native dotenv values. Remote backen
 containment limits. Missing native acknowledgement makes cleanup unconfirmed and fails execution;
 unreported child usage makes totals incomplete.
 
+Hermes 1.0.7 provides GitHub authentication through its `github-copilot` plugin. For
+`hermes/github`, run `hermes plugins install github-copilot` and enable the plugin in-process
+in the selected Hermes profile. Other connections do not require it. When restoring an older
+checkpoint, Zeroshot uses SQLite to commit the private write-ahead log to `hermes.sqlite`
+before renaming that database to `state.db`. Conflicting databases or leftover legacy
+sidecars stop the restore. The user's profile database stays separate.
+
 Antigravity's `google` lane runs `agy` as its user set it up when no connection is declared: the
 saved Google sign-in, or the user's own Gemini API key setting. A declared `GEMINI_API_KEY` selects
 the Gemini API for that run through a session-only setting, so the user's settings file and sign-in
@@ -145,6 +169,43 @@ the same process, and that turn's result is the node's answer. A native subagent
 its tool calls nor its token usage, so the totals of a turn that used one are
 incomplete. Every launch turns off Antigravity's self-update, so no turn replaces the release its
 run checked.
+
+## Managed MCP tests
+
+Run `npm run test:mcp -- IMAGE` with the local target image containing the tested versions above.
+The test renders settings through the Rust adapters, starts all five real CLIs in a network-disabled
+container and uses a loopback proxy, two Streamable HTTP servers and scripted model responses.
+It checks the effective tool catalog, an allowed call on each server, a forced call to an excluded
+tool, and a narrower selection on resume after the server adds a tool. Each CLI runs with
+host-provided bindings and again with a synthetic [local profile](../reference/runtime-plan.md#local-mcp-logins).
+The local cases also check that omitted user servers receive no discovery requests and the
+original server definitions survive resume.
+
+| Harness     | Hosted configuration                                                                                                                                                    |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex       | A private `config.toml` sets `required`, `enabled_tools` and a bearer environment reference. Approval is configured per managed server.                                 |
+| Claude Code | A strict MCP file and a main agent with an explicit tool list preserve structured output and ToolSearch. Permission flags alone do not filter discovery.                |
+| Copilot     | RPC v4 sends `mcpServers` on create and resume. Approve once only when the prompt and dispatch identities agree, the node selected the pair and host policy permits it. |
+| Pi          | Enable `builtin:mcp` explicitly. Combine hidden exposure and direct tool overrides with the qualified names in `--tools`.                                               |
+| Antigravity | A private `mcp_config.json` sets `enabledTools` for eager and deferred calls. The tested version omits dotted names, so those selections are rejected.                  |
+
+For local selections, Codex uses process overrides. Claude Code receives a strict file containing
+only the selected definitions. Copilot merges user configuration into RPC sessions, so omitted
+entries get disabled placeholders without credentials. Pi disables automatic MCP loading and
+registers the selected definitions through its native extension. The fixture checks refresh of a
+synthetic expired grant and preserves the user's built-in tool permissions. Antigravity reads a
+private configuration with migration disabled and links the original account directory. Local
+selection keeps native server names so the CLI can locate an existing login.
+
+The fixture also returns HTTP 401 and 503 during initialization. Codex stops before sending
+a model request. The other four clients can continue without the unavailable tools. Hosts need
+authenticated discovery at admission and a way to report proxy failures after admission.
+A successful harness exit does not prove the server connected.
+
+Before enabling support in a deployment, retest discovery, calls and resume with live models,
+the production proxy and its CA. Test an expired grant and a failed server startup. Retain
+sanitized evidence for each pinned version. The offline fixture cannot establish those results.
+Prior turns can mention a removed tool after resume even when dispatch rejects new calls.
 
 ## Execution environment
 
@@ -244,11 +305,24 @@ Run focused fixtures and shared registry/session tests. The ignored contract in
 `ZEROSHOT_LIVE_PROVIDER`, `ZEROSHOT_LIVE_MODEL` and `ZEROSHOT_LIVE_WORKSPACE` values. Set
 `ZEROSHOT_LIVE_CLI_BINARY` to a separately built CLI's absolute path for memory callbacks. Optional
 `ZEROSHOT_LIVE_CONNECTION_FIELDS` lists additional declared field names, separated by commas.
-Test native bridges too, and check the core-only library:
+For the Hermes bridge tests, set `HERMES_SOURCE` to the Hermes source directory and
+`HERMES_COPILOT_PLUGIN` to the installed plugin directory. With the Hermes Python environment
+active, run the native suite and check the core-only library from the repository root.
 
 ```bash
+python -m unittest discover -s zeroshot/src/harnesses/adapters/contributed/hermes/tests -p 'native_*_test.py'
 cargo check --locked --package zeroshot --lib --no-default-features
 ```
+
+## Provider recovery
+
+Keep native error parsing, credential eligibility, account checks and session continuation in
+the adapter. Pass a single semantic `RetryHint` to the runner only after a failed turn. Use
+`Unclassified` only when one safe continuation is supported. Leave the hint absent for ordinary
+process failures. Report native retries and tool lifecycles through `DriverControl`. The runner
+owns elapsed time, jitter, cancellation and wait reporting. A reset requires evidence from the
+active account, a blocking limit and an exact timestamp. Exercise ambiguous evidence, success
+after warnings and unsafe replay with native protocol fixtures.
 
 ## Native configuration ownership
 

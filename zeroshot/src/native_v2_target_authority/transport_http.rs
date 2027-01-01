@@ -160,7 +160,16 @@ pub(super) async fn read_http_request(
         Some(value) => value.parse::<usize>().map_err(invalid_http)?,
         None => 0,
     };
-    if content_length > MAX_PRIVATE_REQUEST_BYTES {
+    let limit = if head.path == openengine_cluster_protocol::MEMORY_EXPORT_PATH {
+        openengine_cluster_protocol::MAX_MEMORY_EXPORT_REQUEST_BYTES
+    } else {
+        MAX_PRIVATE_REQUEST_BYTES
+    };
+    if content_length > limit {
+        if head.path == openengine_cluster_protocol::MEMORY_EXPORT_PATH {
+            let mut headers = vec![0; head.encoded_len];
+            stream.read_exact(&mut headers).await?;
+        }
         return Err(invalid_http("request body exceeds limit"));
     }
     let mut encoded = vec![0_u8; head.encoded_len.saturating_add(content_length)];
@@ -255,6 +264,9 @@ pub(super) fn authority_error_response(error: TargetAuthorityError) -> HttpRespo
         }
         TargetAuthorityErrorKind::Conflict => {
             HttpResponse::problem(409, CONFLICT_CODE, error.message())
+        }
+        TargetAuthorityErrorKind::Busy => {
+            HttpResponse::problem(409, "target.busy", error.message())
         }
         TargetAuthorityErrorKind::Unavailable => unavailable_response(),
     }

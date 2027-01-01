@@ -111,8 +111,8 @@ fn insert(fixture: &Fixture, (id, advice): (&str, &str), scope: Value) {
     database
         .execute(
             "INSERT INTO active_memory_records
-             (id,revision,deleted,kind,repository,graph_hash,node_id,body)
-             VALUES(?1,1,0,?2,?3,?4,?5,?6)",
+             (id,revision,deleted,kind,repository,graph_hash,node_id,body,timestamp_revision)
+             VALUES(?1,1,0,?2,?3,?4,?5,?6,1)",
             params![
                 id,
                 of("kind"),

@@ -174,6 +174,9 @@ async fn force_reconstructed_active_nodes_records_stopped_and_preserves_complete
     let records = read_logs(
         &harness.controller,
         RunLogsParams {
+            no_follow: false,
+            tail: None,
+            through_cursor: None,
             part_id: None,
             run_id,
             from_cursor: None,
@@ -209,6 +212,9 @@ async fn restarted_active_nodes_keep_public_failure_logs_and_replay_without_dupl
         .await
         .assert_value();
     let params = || RunLogsParams {
+        no_follow: false,
+        tail: None,
+        through_cursor: None,
         part_id: None,
         run_id: run_id.clone(),
         from_cursor: None,
@@ -248,6 +254,9 @@ async fn restarted_active_nodes_keep_public_failure_logs_and_replay_without_dupl
     let filtered = read_logs(
         &controller,
         RunLogsParams {
+            no_follow: false,
+            tail: None,
+            through_cursor: None,
             execution: records[0].execution.clone(),
             ..params()
         },
@@ -259,6 +268,9 @@ async fn restarted_active_nodes_keep_public_failure_logs_and_replay_without_dupl
     let replay = read_logs(
         &controller,
         RunLogsParams {
+            no_follow: false,
+            tail: None,
+            through_cursor: None,
             from_cursor: Some(records[0].cursor.clone()),
             ..params()
         },
@@ -268,6 +280,9 @@ async fn restarted_active_nodes_keep_public_failure_logs_and_replay_without_dupl
     let filtered_replay = read_logs(
         &controller,
         RunLogsParams {
+            no_follow: false,
+            tail: None,
+            through_cursor: None,
             from_cursor: Some(records[0].cursor.clone()),
             execution: records[0].execution.clone(),
             ..params()
@@ -292,6 +307,9 @@ async fn restarted_active_nodes_keep_public_failure_logs_and_replay_without_dupl
     let persisted = read_logs(
         &reconstructed,
         RunLogsParams {
+            no_follow: false,
+            tail: None,
+            through_cursor: None,
             part_id: None,
             run_id: after.run_id,
             from_cursor: None,

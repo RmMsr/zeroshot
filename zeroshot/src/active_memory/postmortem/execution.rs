@@ -379,7 +379,9 @@ fn global_event(role: Role, event: DurableNodeEvent) -> Result<Option<RunEvent>,
     Ok(Some(match event {
         // Auxiliary agents have no graph node to attribute the time or cost to.
         DurableNodeEvent::InvocationMeasured(_) => return Ok(None),
-        DurableNodeEvent::DeliveryState(_) => return Err(PostmortemError::Storage),
+        DurableNodeEvent::DeliveryState(_) | DurableNodeEvent::DeliveryProgress(_) => {
+            return Err(PostmortemError::Storage);
+        }
         DurableNodeEvent::TokenUsage(usage) => RunEvent::RunTokenUsageObserved { usage },
         DurableNodeEvent::Output { output, timestamp } => RunEvent::SafeLog {
             execution: None,

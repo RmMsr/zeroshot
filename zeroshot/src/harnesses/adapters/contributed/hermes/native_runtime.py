@@ -145,20 +145,23 @@ class Costs:
 
     The session total of Hermes is no substitute: it silently leaves out calls without a price, and
     auxiliary calls such as the session title are not part of it. Hermes writes the cost of each
-    call to a session store, and a delegated agent has a store of its own, so observe the class of
-    the stores. NousResearch/hermes-agent at v0.22.5: agent/turn_usage.py (record_response_usage),
-    agent/aux_accounting.py (record_aux_usage) and tools/delegate_tool.py (_open_child_session_db)."""
+    call to the usage repository of a session store, and a delegated agent can have a store of its
+    own, so observe the class of the repositories. NousResearch/hermes-agent at v1.0.7:
+    agent/turn_usage.py (queue_usage), agent/aux_accounting.py (record_aux_usage) and
+    agent/subagents/spawn.py (_open_child_session_db)."""
 
-    def __init__(self, manager, store_class):
+    def __init__(self, manager, usage_class):
         self.lock = threading.Lock()
         self.main, self.auxiliary = Calls(), defaultdict(Calls)  # auxiliary calls by task
         self.usd, self.unpriced = 0.0, False
         for hook, callback in (("pre_api_request", self.start), ("pre_auxiliary_call", self.start_auxiliary)):
             manager._hooks.setdefault(hook, []).append(callback)
-        for method, calls in (("queue_token_counts", self.main_calls), ("record_auxiliary_usage", self.auxiliary_calls)):
-            # A store without the method states no cost, which leaves the started calls unpriced.
-            if hasattr(store_class, method):
-                setattr(store_class, method, self.observed(getattr(store_class, method), calls))
+        for method, observed, calls in (
+                ("queue_usage", self.queued, self.main_calls),
+                ("record_auxiliary_usage", self.observed, self.auxiliary_calls)):
+            # A repository without the method states no cost, which leaves the started calls unpriced.
+            if hasattr(usage_class, method):
+                setattr(usage_class, method, observed(getattr(usage_class, method), calls))
 
     def start(self, **_):
         with self.lock:
@@ -171,15 +174,24 @@ class Costs:
     def main_calls(self, *_, **__):
         return self.main
 
+    def queued(self, native, calls):
+        @wraps(native)
+        def record(repository, session_id, delta):
+            with self.lock:
+                self.record(calls(), {"estimated_cost_usd": delta.estimated_cost_usd,
+                                      "cost_status": delta.cost_status})
+            return native(repository, session_id, delta)
+        return record
+
     def auxiliary_calls(self, session_id, task=None, **_):
         return self.auxiliary[task]
 
     def observed(self, native, calls):
         @wraps(native)
-        def record(store, *args, **usage):
+        def record(repository, *args, **usage):
             with self.lock:
                 self.record(calls(*args, **usage), usage)
-            return native(store, *args, **usage)
+            return native(repository, *args, **usage)
         return record
 
     def record(self, calls, usage):
@@ -475,6 +487,34 @@ def merge_options(config, options):
             config[key] = value
 
 
+def migrate_store(path):
+    from contextlib import closing
+    import sqlite3
+
+    legacy = path.with_name("hermes.sqlite")
+    sidecars = [legacy.with_name(legacy.name + suffix) for suffix in ("-wal", "-shm")]
+    if not legacy.exists():
+        if any(file.exists() for file in sidecars):
+            raise BridgeError("Hermes private session contains orphaned legacy database files.")
+        return
+    if any(path.with_name(path.name + suffix).exists() for suffix in ("", "-wal", "-shm")):
+        raise BridgeError("Hermes private session contains conflicting databases.")
+
+    # Let SQLite recover committed WAL frames under their original name. Until the
+    # single rename succeeds, the complete database can be reopened at the old path.
+    with closing(sqlite3.connect(legacy, timeout=0)) as db:
+        busy, _, _ = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    if busy or any(file.exists() for file in sidecars):
+        raise BridgeError("Hermes private session could not checkpoint the legacy database.")
+    legacy.rename(path)
+
+
+def open_store(path):
+    from persistence_assembly import open_persistence, profile_scope
+    migrate_store(path)
+    return open_persistence(profile_scope(home=path.parent), eager=True)
+
+
 class Runtime:
     def __init__(self, emit):
         self.emit = emit
@@ -490,6 +530,10 @@ class Runtime:
         self.remote_kernels = None
 
     def initialize(self, frame):
+        from hermes_cli import process_identity
+        # This bridge exits after cleanup. Release the supervisor as soon as its last
+        # group is gone instead of keeping an idle shell for Hermes' next command.
+        process_identity._SUPERVISOR_IDLE_EXIT_S = 0
         from agent.ssl_verify import install_truststore
         install_truststore()
         sibling("native_environment").install(
@@ -501,7 +545,6 @@ class Runtime:
         from hermes_cli.cli_config_load import _load_prefill_messages, _resolve_prefill_messages_file
         from hermes_cli.personality import resolve_ephemeral_system_prompt
         from hermes_constants import get_hermes_home
-        from hermes_state import SessionDB
         from utils import env_var_enabled
         require_parseable_user_config(ignore_user_config=env_var_enabled("HERMES_IGNORE_USER_CONFIG"))
         authority = frame.get("authority") or {}
@@ -521,16 +564,16 @@ class Runtime:
         from hermes_cli.plugins import get_plugin_manager
         self.usage = Usage(get_plugin_manager(), self.emit)
         sibling("native_memory").install(frame.get("memoryCapability"), self.tool, frame["memoryContextBytes"])
-        self.costs = Costs(get_plugin_manager(), SessionDB)
-        self.db = SessionDB(db_path=Path(frame["dbPath"]))
-        session_id = self.db.resolve_resume_session_id(frame["sessionId"])
+        self.db = open_store(Path(frame["dbPath"]))
+        self.costs = Costs(get_plugin_manager(), type(self.db.usage))
+        session_id = self.db.lineage.resolve_resume_target(frame["sessionId"])
         from gateway.session_policy import policy_scope
         from agent.managed_worker import discover_profile_mcp
         config = self.policy.config()
         with policy_scope(self.policy), self.authority.auxiliary_scope():
             discover_profile_mcp(self.policy)
             self.agent = self.authority.agent_class(
-                model=frame["model"], session_id=session_id, session_db=self.db,
+                model=frame["model"], session_id=session_id, session_db=self.db, persistence=self.db,
                 cwd=self.policy.cwd, enabled_toolsets=list(self.policy.toolsets),
                 max_iterations=self.policy.max_turns, run_budget_seconds=self.policy.run_budget_seconds,
                 reasoning_config=self.policy.reasoning_config, platform="cli", quiet_mode=True,
@@ -539,13 +582,13 @@ class Runtime:
                 ephemeral_system_prompt=os.getenv("HERMES_EPHEMERAL_SYSTEM_PROMPT") or resolve_ephemeral_system_prompt(config),
                 prefill_messages=_load_prefill_messages(_resolve_prefill_messages_file(config), get_hermes_home()),
                 stream_delta_callback=lambda text: self.emit("text", text=text) if text else None,
-                tool_start_callback=self.tool_calls.started, tool_complete_callback=self.tool_calls.completed,
+                tool_start_callback=self.tool_started, tool_complete_callback=self.tool_completed,
                 **kwargs, **checkpoint_agent_kwargs(config),
                 **routing_agent_kwargs(config, frame["model"], self.authority.provider, kwargs.get("base_url")))
-        from tools.approval_context import set_current_session_key
+        from approval.context import set_current_session_key
         set_current_session_key(self.agent.session_id)
         if frame["contained"]:
-            from tools.approval_yolo import apply_launch_yolo
+            from approval.yolo import apply_launch_yolo
             apply_launch_yolo(self.agent.session_id)
         self.usage.agent, self.usage.initialized = self.agent, True
         self.observe_models(get_plugin_manager())
@@ -553,6 +596,19 @@ class Runtime:
 
     def observe_models(self, manager):
         self.models = ResponseModels(manager, self.agent, self.emit)
+
+    def tool_started(self, call_id, *_):
+        self.tool_calls.started(call_id)
+        self.tool_activity(call_id, False)
+
+    def tool_completed(self, call_id, *_):
+        self.tool_calls.completed(call_id)
+        self.tool_activity(call_id, True)
+
+    def tool_activity(self, call_id, completed):
+        # Never send tool arguments, output or display metadata over the private activity stream.
+        if isinstance(call_id, str) and 0 < len(call_id) <= 1024:
+            self.emit("tool_activity", callId=call_id, completed=completed)
 
     def tool(self, name):
         if self.usage is not None and name == "delegate_task":
@@ -569,7 +625,7 @@ class Runtime:
         second = self.stop.is_set()
         self.stop.set()
         if second:
-            from tools.environments.base import kill_live_foreground_processes
+            from terminal_backends.environment_foreground import kill_live_foreground_processes
             kill_live_foreground_processes(now=True)
         threading.Thread(target=self.interrupt, daemon=True).start()
 
@@ -602,7 +658,7 @@ class Runtime:
                 return
             self.usage.begin(self.agent)
             with policy_scope(self.policy), self.authority.auxiliary_scope(self.agent):
-                history = self.db.get_messages_as_conversation(self.agent.session_id)
+                history = [row.as_openai_message() for row in self.db.messages.read_conversation(self.agent.session_id)]
                 try:
                     result = self.agent.run_conversation(text, conversation_history=history)
                 finally:
@@ -623,7 +679,12 @@ class Runtime:
             return {}
         fields = {}
         reason = result.get("failure_reason")
-        if reason in ("auth", "auth_permanent", "model_not_found", "model_entitlement"):
+        if reason in ("auth", "auth_permanent", "model_not_found", "model_entitlement",
+                      "billing", "ssl_cert_verification", "context_overflow", "payload_too_large",
+                      "provider_policy_blocked", "content_policy_blocked", "data_policy_denied", "format_error"):
+            fields["failure_reason"] = reason
+        elif (reason in ("rate_limit", "upstream_rate_limit", "overloaded", "server_error", "timeout")
+              and result.get("failed") is True and not result.get("partial") and not result.get("interrupted")):
             fields["failure_reason"] = reason
         error = result.get("error")
         if error is not None:
@@ -639,7 +700,7 @@ class Runtime:
             title_generator.wait_for_title_upgrades(timeout=0.1)
 
     def settle_delegations(self):
-        from tools import async_delegation
+        from agent.subagents import background as async_delegation
         if self.agent is not None:
             async_delegation.refuse_for_session(
                 self, session_key=self.agent.session_id, parent_session_ids=(self.agent.session_id,))
@@ -665,10 +726,10 @@ class Runtime:
             from agent.background_review import cancel_background_review_for_live_turn
             clean("background-review-cancel", lambda: cancel_background_review_for_live_turn(
                 self.agent, message="execution ended", tool_reason="execution ended"))
-        from tools.environments.base import kill_live_foreground_processes
-        from tools.process_registry import process_registry
-        from tools.terminal_tool_lifecycle import cleanup_all_environments
-        from tools.mcp_tool_lifecycle import shutdown_mcp_servers
+        from terminal_backends.environment_foreground import kill_live_foreground_processes
+        from terminal_backends.process_registry import process_registry
+        from terminal_backends.lifecycle import cleanup_all_environments
+        from tools.mcp.runtime import shutdown_mcp_servers
         clean("delegations", self.settle_delegations)
         clean("foreground-tools", kill_live_foreground_processes)
         clean("background-tools", lambda: process_registry.kill_all(source="zeroshot.shutdown", consume_output=True))
@@ -708,7 +769,7 @@ class Runtime:
     def close_agent(self, clean, failures):
         if self.agent is None:
             return
-        from tools.browser_tool_lifecycle import cleanup_browser
+        from browser.session_lifecycle import cleanup_browser
         for owner in getattr(self.agent, "_process_owner_task_ids", ()):
             clean("browser-session", lambda owner=owner: cleanup_browser(owner))
         clean("agent-close", self.agent.close)
@@ -718,9 +779,11 @@ class Runtime:
 
     def close_store(self, clean, failures):
         if self.db is not None:
-            if not self.db.flush_token_counts():
-                failures.append("usage-writer")
-            clean("database-close", self.db.close)
+            try:
+                if not self.db.usage.flush_usage():
+                    failures.append("usage-writer")
+            finally:
+                clean("database-close", self.db.close)
 
     def sanitize_child(self, name):
         if self.authority is None:
@@ -806,7 +869,7 @@ def shutdown_native_lsp():
 def settle_environment_probe():
     # Hermes eagerly warms its native pip/Python capability probe in a daemon thread.
     # Its children share our process group; let its bounded native probe settle first.
-    probe = sys.modules.get("tools.env_probe")
+    probe = sys.modules.get("agent.environment_probe")
     thread = getattr(probe, "_PROBE_THREAD", None)
     if thread is not None:
         thread.join(timeout=probe._PROBE_WAIT_TIMEOUT)

@@ -9,6 +9,24 @@ fn pending_ci_never_becomes_pull_request_ready() {
 }
 
 #[test]
+fn an_authoritative_head_update_can_proceed_while_ci_is_pending() {
+    assert!(matches!(
+        ReviewProgress::from_open(SourceChecks::Pending, false, true),
+        ReviewProgress::Behind
+    ));
+    assert!(matches!(
+        ReviewProgress::from_open(
+            SourceChecks::Failed {
+                diagnostic: "CI failed".to_owned()
+            },
+            false,
+            true,
+        ),
+        ReviewProgress::CiFailed(_)
+    ));
+}
+
+#[test]
 fn passed_ci_can_be_ready_while_approval_is_missing() {
     assert!(matches!(
         ReviewProgress::from_open(SourceChecks::Passed, true, false),
@@ -96,9 +114,11 @@ mod queued_handoff {
             credentials: &mut DeliveryCredentials<'_>,
             original: Result<WorkerOutcome, NodeRunnerError>,
         ) -> Result<WorkerOutcome, NodeRunnerError> {
+            let (_cancel, control, _output) =
+                crate::native_v2_runner::test_support::control_with_capacity(32);
             self.adapter
                 .finish_merge_handoff(
-                    (DeliveryMode::MergeV3, &self.response),
+                    (DeliveryMode::MergeV3, &self.response, &control),
                     credentials,
                     original,
                 )

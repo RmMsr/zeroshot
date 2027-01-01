@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 use std::path::Path;
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -15,23 +15,17 @@ use tokio::sync::Notify;
 
 use super::*;
 use crate::execution::{SessionScope, process::HostedProcessPool};
-use crate::native_v2_contract::{
-    self, DeclaredConnections, NodeInvocation, NodeRuntimeBinding, TokenUsageDelta,
-};
+use crate::native_v2_contract::{self, DeclaredConnections, NodeInvocation, TokenUsageDelta};
 use crate::native_v2_runner::{ResolvedEnvironment, remote_node_handle};
 use crate::worker_catalog::{self, ReasoningEffort};
 
 pub(super) fn request(run: &str, execution: u64) -> NodeRunRequest {
-    let binding = NodeRuntimeBinding::Agent {
-        lane: None,
-        model: worker_catalog::ModelId::new("gpt-5.6").assert_value(),
-        effort: Some(ReasoningEffort::Max),
-        harness_config: None,
-        context_window: None,
-        max_tokens: None,
-        session_scope: SessionScope::Execution,
-        connections: DeclaredConnections::empty(),
-    };
+    let binding = crate::native_v2_candidate::test_support::test_agent(
+        worker_catalog::ModelId::new("gpt-5.6").assert_value(),
+        Some(ReasoningEffort::Max),
+        SessionScope::Execution,
+        DeclaredConnections::empty(),
+    );
     let environment = ResolvedEnvironment::exact(&binding, BTreeMap::new()).assert_value();
     NodeRunRequest {
         delivery_state: None,
@@ -108,6 +102,12 @@ impl NodeRunner for TestRunner {
                         .await
                         .assert_value();
                     if let Some(state) = delivery_state {
+                        bridge
+                            .record_delivery_progress(
+                                crate::native_v2_runner::test_support::delivery_progress(),
+                            )
+                            .await
+                            .assert_value();
                         bridge.checkpoint_delivery_state(state).await.assert_value();
                     }
                     bridge.finish(Ok(NodeCompletion {
@@ -158,7 +158,9 @@ async fn proxy_preserves_durable_live_and_normalized_completion() {
 
     let (durable_output, timestamp) = match durable.recv().await.assert_value() {
         DurableNodeEvent::Output { output, timestamp } => (output, timestamp),
-        DurableNodeEvent::DeliveryState(_) => panic!("unexpected delivery receipts"),
+        DurableNodeEvent::DeliveryState(_) | DurableNodeEvent::DeliveryProgress(_) => {
+            panic!("unexpected delivery facts")
+        }
         DurableNodeEvent::TokenUsage(_) | DurableNodeEvent::InvocationMeasured(_) => {
             None.assert_value()
         }
@@ -598,7 +600,8 @@ mod start_close;
 use openengine_cluster_testkit::assertions::{AssertValue, AssertError};
 
 #[tokio::test]
-async fn private_capsule_roundtrip_preserves_delivery_checkpoint_state_without_live_output() {
+async fn private_capsule_roundtrip_preserves_delivery_progress_and_checkpoint_without_live_output()
+{
     let local = Arc::new(TestRunner::default());
     let endpoint = Arc::new(NativeCapsuleNodeEndpoint::new(local.clone()));
     let proxy = RemoteCapsuleNodeRunner::new(endpoint);
@@ -623,6 +626,12 @@ async fn private_capsule_roundtrip_preserves_delivery_checkpoint_state_without_l
     assert_eq!(
         durable.recv().await.assert_value(),
         DurableNodeEvent::InvocationMeasured(Some(measurement()))
+    );
+    assert_eq!(
+        durable.recv().await.assert_value(),
+        DurableNodeEvent::DeliveryProgress(
+            crate::native_v2_runner::test_support::delivery_progress()
+        )
     );
     assert_eq!(
         durable.recv().await.assert_value(),

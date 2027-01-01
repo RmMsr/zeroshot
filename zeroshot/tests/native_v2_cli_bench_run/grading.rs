@@ -272,7 +272,7 @@ fn a_review_counts_its_findings_apart_from_the_measured_run() {
     assert_eq!(grading["fingerprint"], json!(sorted_digest(conditions)));
     assert_eq!(conditions["delivery"], "local");
     let reviewer = json!({"reviewer": {
-        "harness": "codex", "harnessVersion": "0.155.0", "provider": "openai",
+        "harness": "codex", "harnessVersion": "0.178.0", "provider": "openai",
         "model": "gpt-6.1-sol", "resolvedModels": null, "effort": "high"}});
     assert_eq!(conditions["nodes"], reviewer);
     let postmortem = &conditions["runtimePlan"]["plan"]["globalAgents"]["postmortem"];

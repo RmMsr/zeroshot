@@ -65,7 +65,7 @@ pub struct PreparedActiveMemory {
 impl PreparedActiveMemory {
     pub fn prepare(request: MemoryPreparation<'_>) -> Result<Option<Self>, ActiveMemoryError> {
         let config = request.admitted.runtime.active_memory();
-        let Some(storage) = enabled_storage(&request) else {
+        let Some(storage) = request.storage.filter(|_| enabled(request.admitted)) else {
             return Ok(None);
         };
         config
@@ -104,7 +104,7 @@ impl PreparedActiveMemory {
             return Self::prepare(request);
         };
         let config = request.admitted.runtime.active_memory();
-        if !config.enabled() {
+        if !enabled(request.admitted) {
             return Ok(None);
         }
         config
@@ -200,16 +200,14 @@ impl PreparedActiveMemory {
     }
 }
 
-fn enabled_storage<'a>(request: &MemoryPreparation<'a>) -> Option<&'a Path> {
-    request.storage.filter(|_| {
-        request.admitted.runtime.active_memory().enabled()
-            && request.admitted.runtime.nodes().values().any(|binding| {
-                matches!(
-                    binding,
-                    crate::native_v2_contract::NodeRuntimeBinding::Agent { .. }
-                )
-            })
-    })
+fn enabled(admitted: &AdmittedRun) -> bool {
+    admitted.runtime.active_memory().enabled()
+        && admitted.runtime.execution_bindings().any(|binding| {
+            matches!(
+                binding,
+                crate::native_v2_contract::NodeRuntimeBinding::Agent { .. }
+            )
+        })
 }
 
 struct MemoryNodeRunner {
@@ -614,7 +612,7 @@ pub fn repository_key(admitted: &AdmittedRun, workspace: &Path) -> String {
     repository_key_for_source(admitted.source.as_ref(), workspace)
 }
 
-pub(super) fn repository_key_for_source(
+pub(crate) fn repository_key_for_source(
     source: Option<&openengine_cluster_protocol::ResolvedSource>,
     workspace: &Path,
 ) -> String {
@@ -638,6 +636,24 @@ pub(super) fn repository_key_for_remote(
     remote: &openengine_cluster_protocol::GitRemoteUrl,
 ) -> String {
     identity_key(&remote_identity(remote))
+}
+
+/// Both native GitHub identity namespaces for one verified name, without run-history access.
+pub fn github_repository_keys(name: &str) -> Result<[String; 2], ActiveMemoryError> {
+    if !openengine_cluster_protocol::valid_memory_repository_name(name) {
+        return Err(ActiveMemoryError::Invalid(
+            "repository must be a GitHub owner/name".into(),
+        ));
+    }
+    let remote =
+        openengine_cluster_protocol::GitRemoteUrl::new(format!("https://github.com/{name}.git"))
+            .map_err(|_| ActiveMemoryError::Invalid("invalid GitHub repository".into()))?;
+    let repository = openengine_cluster_protocol::SourceRepositoryId::new(name)
+        .map_err(|_| ActiveMemoryError::Invalid("invalid GitHub repository".into()))?;
+    Ok([
+        repository_key_for_remote(&remote),
+        repository_key_for_repository(&repository),
+    ])
 }
 
 fn identity_key(identity: &str) -> String {

@@ -332,6 +332,10 @@ async fn direct_test_server(
 
 fn request() -> TargetRunRequest {
     TargetRunRequest {
+        checkout_connection: None,
+        upstream_proxy: None,
+        github_token_checkout_only: false,
+        requests: None,
         run_id: run_id(),
         submission: RunSubmission {
             profile_name: None,
@@ -366,19 +370,45 @@ fn request() -> TargetRunRequest {
 }
 
 #[tokio::test]
-async fn target_without_issue_records_refuses_before_allocating_a_controller() {
+async fn target_refuses_unsupported_bindings_before_allocating_a_controller() {
     let factory = Arc::new(FakeFactory::default());
     let authority = NativeV2TargetAuthority::new(factory.clone());
+    for (binding, expected) in [
+        (
+            json!({"kind":"issue_delivery"}),
+            "cannot retain issue delivery records",
+        ),
+        (
+            json!({"kind":"script","command":["true"]}),
+            openengine_cluster_protocol::SCRIPT_BINDINGS_KIND,
+        ),
+        (
+            json!({"kind":"script","command":["true"],"effect":{"namespace":"orders","keyField":"id"}}),
+            openengine_cluster_protocol::SCRIPT_EFFECTS_LOCAL_ONLY,
+        ),
+    ] {
+        let mut request = request();
+        request.submission.runtime.nodes_mut().insert(
+            openengine_cluster_protocol::NodeName::new("publish").assert_value(),
+            serde_json::from_value(binding).assert_value(),
+        );
+        let error = authority.submit(request).await.unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
     let mut request = request();
-    request.submission.runtime.nodes_mut().insert(
-        openengine_cluster_protocol::NodeName::new("publish").assert_value(),
-        serde_json::from_value(json!({"kind":"issue_delivery"})).assert_value(),
-    );
+    request
+        .submission
+        .runtime
+        .global_agents_mut()
+        .postmortem
+        .runtime =
+        Some(serde_json::from_value(json!({"kind":"agent","model":"independent"})).assert_value());
     let error = authority.submit(request).await.unwrap_err();
     assert!(
         error
             .to_string()
-            .contains("cannot retain issue delivery records")
+            .contains(openengine_cluster_protocol::POSTMORTEM_RUNTIME_KIND),
+        "{error}"
     );
     assert_eq!(factory.controllers.load(Ordering::SeqCst), 0);
     assert_eq!(factory.submissions.load(Ordering::SeqCst), 0);
@@ -1067,6 +1097,12 @@ async fn connect_client(
     endpoint: &str,
     bearer: Option<&str>,
 ) -> ClusterClient<DialedWebSocketTransport> {
+    let client = ClusterClient::new(connect_transport(endpoint, bearer).await);
+    client.initialize().await.assert_value();
+    client
+}
+
+async fn connect_transport(endpoint: &str, bearer: Option<&str>) -> DialedWebSocketTransport {
     let mut request = endpoint.into_client_request().assert_value();
     if let Some(bearer) = bearer {
         request.headers_mut().insert(
@@ -1077,9 +1113,7 @@ async fn connect_client(
     let (websocket, _) = tokio_tungstenite::connect_async(request)
         .await
         .assert_value();
-    let client = ClusterClient::new(WebSocketTransport::new(websocket));
-    client.initialize().await.assert_value();
-    client
+    WebSocketTransport::new(websocket)
 }
 
 async fn connect_and_list(endpoint: &str, bearer: Option<&str>) {
@@ -1367,16 +1401,20 @@ async fn obsolete_http_write_refuses_a_stalled_body_before_controller_or_submiss
     let discovery = http(address, TestHttpRequest::empty("GET", DISCOVERY_PATH, None)).await;
     assert_eq!(discovery.status, 200);
     let discovery: Value = serde_json::from_slice(&discovery.body).assert_value();
-    assert_eq!(discovery["kind"], "zeroshot.native-v2-target/v6");
-    // Released v4 clients require the exact v5 envelope before posting HTTP work.
-    assert_ne!(discovery["kind"], "zeroshot.native-v2-target/v5");
+    assert_eq!(discovery["kind"], "zeroshot.native-v2-target/v7");
+    assert_ne!(discovery["kind"], "zeroshot.native-v2-target/v6");
     assert_eq!(
         discovery["runPath"],
         openengine_cluster_protocol::TARGET_RUN_PATH
     );
-    for buffered_body in [false, true] {
+    for (path, buffered_body) in [
+        ("/native-v2/run", false),
+        ("/native-v2/run", true),
+        ("/native-v2/v5/run", false),
+        ("/native-v2/v5/run", true),
+    ] {
         let mut stream = tokio::net::TcpStream::connect(address).await.assert_value();
-        let mut request = format!("POST /native-v2/run HTTP/1.1\r\nHost: {address}\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n").into_bytes();
+        let mut request = format!("POST {path} HTTP/1.1\r\nHost: {address}\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n").into_bytes();
         if buffered_body {
             request.extend_from_slice(b"body stays unconsumed");
         }
@@ -1421,9 +1459,12 @@ async fn obsolete_http_write_refuses_a_stalled_body_before_controller_or_submiss
         );
         let problem: Value = serde_json::from_slice(&response[split + 4..]).assert_value();
         assert_eq!(problem["code"], "protocol.upgrade_required");
-        assert!(problem["message"].as_str().assert_value().contains("v5"));
+        assert!(problem["message"].as_str().assert_value().contains("v6"));
     }
     assert_eq!(factory.controllers.load(Ordering::SeqCst), 0);
     assert_eq!(factory.submissions.load(Ordering::SeqCst), 0);
     task.abort();
 }
+
+#[path = "tests/memory_export.rs"]
+mod memory_export;

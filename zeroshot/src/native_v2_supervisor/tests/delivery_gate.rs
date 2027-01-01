@@ -29,16 +29,12 @@ use crate::v2_run_ledger::{NodeSnapshot, NodeState, RunPhase, RunSnapshot, curso
 use openengine_cluster_testkit::assertions::AssertValue;
 
 fn agent_binding() -> NodeRuntimeBinding {
-    NodeRuntimeBinding::Agent {
-        lane: None,
-        model: crate::worker_catalog::ModelId::new("gpt-5.6-sol").assert_value(),
-        effort: Some(ReasoningEffort::Max),
-        harness_config: None,
-        context_window: None,
-        max_tokens: None,
-        session_scope: SessionScope::Execution,
-        connections: DeclaredConnections::empty(),
-    }
+    crate::native_v2_candidate::test_support::test_agent(
+        crate::worker_catalog::ModelId::new("gpt-5.6-sol").assert_value(),
+        Some(ReasoningEffort::Max),
+        SessionScope::Execution,
+        DeclaredConnections::empty(),
+    )
 }
 
 fn source() -> ResolvedSource {
@@ -243,6 +239,8 @@ fn snapshot(
             NodeSnapshot {
                 started_recorded_at: None,
                 delivery_state: None,
+                provider_retry_at: None,
+                delivery_progress: None,
                 failure_diagnostic: false,
                 reference: reference.clone(),
                 occurrence: StructuralOccurrence {
@@ -841,7 +839,9 @@ async fn all_supported_builtin_graphs_keep_success_independent_of_receipt_projec
                 crate::native_v2_candidate::test_support::codex_runtime(run_size("medium"), nodes);
             let is_pr = matches!(
                 template,
-                BuiltinGraphTemplate::PrReview | BuiltinGraphTemplate::CodeReview
+                BuiltinGraphTemplate::PrReview
+                    | BuiltinGraphTemplate::CodeReview
+                    | BuiltinGraphTemplate::CodeReviewFocused
             );
             let url = if is_pr {
                 "https://github.com/acme/project/pull/42"
@@ -853,6 +853,7 @@ async fn all_supported_builtin_graphs_keep_success_independent_of_receipt_projec
                 BuiltinGraphTemplate::IssueReview
                     | BuiltinGraphTemplate::PrReview
                     | BuiltinGraphTemplate::CodeReview
+                    | BuiltinGraphTemplate::CodeReviewFocused
             ) {
                 let scope = if is_pr {
                     json!({"baseRepository":"acme/project","baseBranch":"main","baseRevision":"b".repeat(40),"headRepository":"acme/project","headBranch":"fix","headRevision":"a".repeat(40)})
@@ -955,7 +956,7 @@ async fn all_supported_builtin_graphs_keep_success_independent_of_receipt_projec
             checked_pairs += 1;
         }
     }
-    assert_eq!(checked_pairs, 11);
+    assert_eq!(checked_pairs, 12);
 }
 
 #[tokio::test]
@@ -1000,41 +1001,64 @@ async fn repeated_delivery_uses_the_final_visit_and_never_falls_back_to_an_older
     }
 }
 
+#[path = "delivery_progress_tests.rs"]
+mod progress_tests;
+
+async fn active_execution(
+    node: &str,
+    source: ResolvedSource,
+) -> (std::sync::Arc<super::FakeRunLedger>, ExecutionRef) {
+    let ledger = std::sync::Arc::new(super::FakeRunLedger::new());
+    let reference = start_execution(ledger.as_ref(), node, source).await;
+    (ledger, reference)
+}
+
+async fn start_execution(
+    ledger: &dyn crate::v2_run_ledger::RunLedger,
+    node: &str,
+    source: ResolvedSource,
+) -> ExecutionRef {
+    use crate::v2_run_ledger::RunEvent;
+    let run_id = RunId::new(format!("receipt-owner-{node}"));
+    let mut admitted = admitted_with_delivery().await;
+    admitted.source = Some(source);
+    ledger
+        .create_or_get(super::CreateRun {
+            run_id: run_id.clone(),
+            submission_key: IdempotencyKey::new(format!("receipt-owner-{node}")).assert_value(),
+            submission_digest: openengine_cluster_protocol::Sha256Digest::new("a".repeat(64))
+                .assert_value(),
+            admitted,
+        })
+        .await
+        .assert_value();
+    let reference = ExecutionRef {
+        origin_run_id: None,
+        public_run_id: None,
+        run_id: run_id.clone(),
+        node: NodeName::new(node).assert_value(),
+        node_instance: NodeInstanceId::new(1).assert_value(),
+        execution: ExecutionId::new(1).assert_value(),
+    };
+    ledger
+        .append(
+            &run_id,
+            vec![
+                RunEvent::RunStarted,
+                crate::native_v2_runner::test_support::node_started(&reference, Value::Null),
+            ],
+        )
+        .await
+        .assert_value();
+    reference
+}
+
 #[tokio::test]
 async fn only_git_delivery_can_record_trusted_checkpoint_receipts() {
-    use crate::v2_run_ledger::{RunLedger, RunEvent};
+    use crate::v2_run_ledger::RunLedger;
     for node in ["worker", "deliver"] {
-        let run_id = RunId::new(format!("receipt-owner-{node}"));
-        let admitted = admitted_with_delivery().await;
-        let ledger = std::sync::Arc::new(super::FakeRunLedger::new());
-        ledger
-            .create_or_get(super::CreateRun {
-                run_id: run_id.clone(),
-                submission_key: IdempotencyKey::new(format!("receipt-owner-{node}")).assert_value(),
-                submission_digest: openengine_cluster_protocol::Sha256Digest::new("a".repeat(64))
-                    .assert_value(),
-                admitted,
-            })
-            .await
-            .assert_value();
-        let reference = ExecutionRef {
-            origin_run_id: None,
-            public_run_id: None,
-            run_id: run_id.clone(),
-            node: NodeName::new(node).assert_value(),
-            node_instance: NodeInstanceId::new(1).assert_value(),
-            execution: ExecutionId::new(1).assert_value(),
-        };
-        ledger
-            .append(
-                &run_id,
-                vec![
-                    RunEvent::RunStarted,
-                    crate::native_v2_runner::test_support::node_started(&reference, Value::Null),
-                ],
-            )
-            .await
-            .assert_value();
+        let (ledger, reference) = active_execution(node, source()).await;
+        let run_id = reference.run_id.clone();
         let (mut handle, bridge) = crate::native_v2_runner::remote_node_handle(reference.clone());
         let durable = handle.take_initial_output().assert_value();
         let receipts = crate::native_v2_runner::test_support::delivery_checkpoint(

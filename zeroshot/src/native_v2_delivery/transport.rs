@@ -20,7 +20,7 @@ mod conflict;
 mod materialization;
 mod reconcile;
 mod target;
-pub(crate) use target::{integrate_review_target, reconcile_target};
+pub(crate) use target::{integrate_review_target, observe_review_base};
 pub(crate) use conflict::materialize_conflict;
 pub(crate) use materialization::GitMaterializationTarget;
 pub(crate) use reconcile::reconcile as reconcile_head;
@@ -585,6 +585,7 @@ impl GitTransport {
             },
         );
         if self.config.local_environment.is_none() {
+            self.forge_network.apply_runner_git(&mut command);
             command
                 .env("HOME", &self.config.home_directory)
                 .env("PATH", "/usr/bin:/bin");

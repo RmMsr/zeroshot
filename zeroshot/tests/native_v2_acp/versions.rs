@@ -60,6 +60,9 @@ printf '%s%s%s\n' \
         );
         let (_, mut logs) = NativeV2Observability::new(ledger)
             .logs(RunLogsParams {
+                no_follow: false,
+                tail: None,
+                through_cursor: None,
                 part_id: None,
                 run_id: RunId::new(run_id),
                 from_cursor: None,
@@ -102,7 +105,7 @@ async fn acp_session_refuses_older_and_unreadable_cli_versions_before_model_work
             "lane codex/openai",
             "codex",
             reported,
-            "0.155.0 or newer",
+            "0.178.0 or newer",
             "npm install -g @openai/codex@latest",
         ] {
             assert!(

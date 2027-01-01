@@ -55,9 +55,12 @@ target branch, start from a feature branch or use `--worktree`. Explicit `--push
 an agent repair round.
 
 Delivery can publish existing committed work without creating another commit and confirm that same
-published commit again on resume. Before a fresh
-PR/MR publication, it reconciles the target and sends an updated candidate through review,
-including when the feature branch already exists on the remote.
+published commit again on resume. Before a fresh PR/MR publication, it observes the configured target
+and publishes the reviewed candidate on its existing base, including when the feature branch already
+exists on the remote. An enforced branch update or a merge conflict can send the candidate through
+repair and review. After an interruption during that update, select the last reviewed checkpoint
+with workspace restoration to recover the earlier reviewed tree. Resuming with the retained
+workspace keeps later changes.
 Runs without a bound review reuse an unambiguous active review or open a new one, including
 resumes before any delivery was recorded. Closed and merged reviews on a reused feature branch
 belong to earlier runs. Bound review IDs retain terminal-review safeguards.
@@ -191,6 +194,36 @@ One static connection can hold both transport and API fields; inline run values 
 `GH_TOKEN`. An API field alone does not authorize a private clone or push. Agents receive only the
 connection fields their own bindings declare.
 
+## GitHub permissions and merge controls
+
+**Who gets the credentials?** On Platform, the coding agent can edit the checkout without a
+GitHub token. The source connection supplies Git credentials for clone and push. The
+[`git_delivery` node](../reference/runtime-plan.md#git_delivery) uses `GH_TOKEN` for GitHub API
+calls. It runs without a model. Keep GitHub credentials out of agent bindings. For local runs,
+see [the limits of credential isolation](../concepts/runtimes-and-connections.md#renewable-local-github-delivery-credentials).
+
+The [zeroshot GitHub App](https://api.github.com/apps/zeroshot-app) has write access to contents,
+issues and pull requests. Actions, checks, commit statuses, metadata, repository administration
+and organization administration are read-only. The App can read CI results but cannot change them.
+
+**Who merges?** With `software-change`, `--pr` opens or updates the PR, handles feedback and waits
+for CI. You merge it. With `--ship`, delivery also requests a merge once GitHub's rules for the
+current PR head allow it. Approval inside the graph cannot satisfy a required GitHub review.
+
+**Example.** On `main`, require one approving review and a check named `security`. A failed
+`security` check blocks `--ship`. Like [GitHub](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-status-checks-before-merging),
+zeroshot accepts completed checks marked `success`, `skipped` or `neutral`. To require a scan,
+run `security` on every PR and have it fail if the scan fails or produces no result.
+
+**Trace a PR to a run.** Use [`zeroshot list`](observe-and-control.md#inventory-and-current-status)
+on the target that ran the graph. While delivery waits for CI or approval, follow progress with
+[`zeroshot logs RUN_ID`](observe-and-control.md#resume-event-and-log-streams). The receipt isn't
+available yet.
+
+Once the run finishes, check `zeroshot status RUN_ID` for `metadata.deliveryReceipt`. Match the
+repository, PR number and head SHA to `repository`, `pullRequestId` and `headRevision`. A
+confirmed `--ship` merge also records `mergeRevision`.
+
 ## Scope and limits
 
 `reviewResponses` contains replies to actual external review threads. Copy each thread's exact
@@ -198,6 +231,14 @@ connection fields their own bindings declare.
 Internal reviewer feedback alone requires `reviewResponses: []`; a Git commit SHA or an internal
 feedback field name cannot replace external thread metadata. Delivery still checks that the thread
 and version are current before posting a reply or resolving it.
+
+The built-in software worker's generated replies are validated before its response is accepted and
+reviewers start. Malformed replies receive a field-specific correction in the same provider session,
+using the existing limit of two corrections. Valid replies and empty arrays need no correction.
+Custom graphs using `builtin.agent.software-worker@1` receive the same checks; other workers keep
+their declared contracts. Saved-profile imports retain these checks through nested and repeated
+imports while keeping their independent worker contracts. This runtime check does not rewrite saved graphs or already accepted
+responses, which remain subject to delivery validation.
 
 Invalid delivery metadata identifies the field or array element and its rule in the admission error,
 or in run failure details and logs when generated during execution. `issueNumber` accepts a positive
@@ -208,20 +249,17 @@ string in a full manifest. Descriptions must omit the reserved
 
 `--task-from` accepts issue and PR URLs on the supported forges, plus Jira Cloud and Linear issue URLs. The graph's declared fields select the task text, review context and optional comparison. A read connection, Git checkout and publication node can use three different installations. [Resource inputs and credentials](issue-trackers.md)
 
-Before first publication, GitHub delivery reads merge-queue policy for the exact repository and
-configured target branch. A confirmed queue owns integration with newer target commits, so delivery
-publishes the reviewed candidate without a local target merge or a review round caused only by target
-motion. Missing, malformed or failed policy reads never confirm a queue. Without a queue, delivery
-fetches and integrates the exact current target and returns changed candidates through repair and review.
-Push delivery and other forges retain their existing behavior.
+Advances on the target branch alone leave the reviewed candidate intact in PR and merge delivery.
+Delivery refreshes forge policy, required checks and review state for the published head. If the
+forge requires the branch to be current, or confirms a conflict, a changed candidate goes back
+through the graph's review before delivery completes. GitHub uses current policy to select direct
+merge or a confirmed queue for the exact repository and target branch. Queue admission is bound to
+the reviewed head. Merge delivery succeeds after the forge confirms the merged revision.
 
-Later GitHub gates refresh policy, required checks and reviews on the exact head. If the queue was
-removed, current base/head ancestry routes an outdated head through ordinary authorized reconciliation,
-even when nonstrict protection reports `CLEAN`. This also works after recovery without a saved queue
-assumption. Adding a queue after ordinary integration permits queue admission only after that integration
-has been reviewed. Deferred integration never advances `reviewBaseRevision`; `sourceRevision` remains
-the admitted source. Queue admission still uses the exact reviewed head and success requires an observed
-merged revision.
+`reviewBaseRevision` records the confirmed comparison base or the captured target used in repair.
+`sourceRevision` records the admitted source. Required checks on a branch head cover that head.
+To require checks on the combined result before landing, configure the forge to enforce those
+checks on the merge candidate. PR delivery can also hand off to an external merge queue.
 
 When delivery recognizes a forge refusal of the run-branch push due to branch protection or missing
 push permission, it stops with a policy refusal naming the run branch and the forge's message, without another
@@ -420,9 +458,10 @@ observes the PR for confirmation while its controller is active.
 `mergeable: false` is rechecked three times, two seconds apart, before it counts as a conflict,
 because Forgejo also reports it while its own conflict check runs.
 
-Not supported: review comment intake and conversation resolution, automatic head updates when the
-branch rule blocks outdated branches, and merge queues. A pull request blocked only by such a rule
-waits.
+PR delivery confirms the review head and its required checks. In merge delivery, a confirmed
+outdated-branch refusal or a fast-forward-only merge requirement can trigger target integration
+and another review. Forgejo delivery lacks review comment intake, conversation resolution and
+merge queue support.
 
 ## Issue nodes
 

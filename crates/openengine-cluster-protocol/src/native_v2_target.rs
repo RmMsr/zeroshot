@@ -10,9 +10,13 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
 mod problem;
+pub(crate) mod request_inbox;
+pub use request_inbox::*;
 mod resource;
 pub use resource::{PreparedResource, ResourceKind, ResourceRequest, SourceComparison};
 mod run_sizes;
+mod world;
+pub use world::{TargetWorldDiscovery, WORLD_READ_KIND};
 
 pub use run_sizes::{
     MAX_RUN_SIZE_DESCRIPTION_BYTES, MAX_TARGET_RUN_SIZES, RUN_SIZES_KIND, RunSizeDescriptor,
@@ -30,16 +34,16 @@ use crate::{
 };
 
 pub const TARGET_DISCOVERY_PATH: &str = "/.well-known/zeroshot-native-v2";
-pub const TARGET_RUN_PATH: &str = "/native-v2/v5/run";
+pub const TARGET_RUN_PATH: &str = "/native-v2/v6/run";
 pub const TARGET_RESOURCE_RESOLUTION_PATH: &str = "/native-v2/resources/resolve";
 pub const TARGET_TASK_RESOLUTION_PATH: &str = "/native-v2/tasks/resolve";
 pub const TARGET_SESSION_PATH: &str = "/native-v2/oecp-session";
 pub const TARGET_OECP_PATH: &str = "/native-v2/oecp";
 pub const TARGET_PRIVATE_BOOTSTRAP_PATH: &str = "/native-v2/private-bootstrap";
 pub const TARGET_OPERATOR_DIAGNOSTICS_PATH_PREFIX: &str = "/native-v2/operator-diagnostics/";
-pub const TARGET_DISCOVERY_KIND: &str = "zeroshot.native-v2-target/v6";
+pub const TARGET_DISCOVERY_KIND: &str = "zeroshot.native-v2-target/v7";
 pub const TARGET_CONTROLLER_AUDIENCE: &str = "controller";
-pub const HOSTED_RUNS_KIND: &str = "zeroshot.hosted-runs/v5";
+pub const HOSTED_RUNS_KIND: &str = "zeroshot.hosted-runs/v6";
 pub const RUN_LAUNCH_NAMES_KIND: &str = "openengine.run-launch-names/v1";
 /// Exact opt-in to launch-name fields on a v1 history definition response.
 pub const RUN_LAUNCH_NAMES_HEADER: &str = "x-zeroshot-run-launch-names";
@@ -236,10 +240,34 @@ impl fmt::Debug for TargetConnectionResolver {
     }
 }
 
+/// Ephemeral access to a credential service on the already authenticated upstream.
+/// Only the runner sees the grant. It is never part of the stored submission.
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct UpstreamProxy {
+    pub grant: String,
+    pub hosts: Vec<String>,
+    /// Authenticated per-attempt MCP bindings. This document contains only proxy handles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<serde_json::Value>,
+}
+
 /// One run envelope. Explicit secret values are ephemeral and excluded from submission identity.
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct TargetRunRequest {
+    /// Require a named runner-side connection for the primary Git checkout only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_connection: Option<ConnectionKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_proxy: Option<UpstreamProxy>,
+    /// Route requests exclusively to the authenticated calling run. Hosted ordinary launches only.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::request_inbox::deserialize_requests"
+    )]
+    pub requests: Option<crate::RunRequests>,
     pub run_id: RunId,
     pub submission: RunSubmission,
     pub connections: RunConnectionValues,
@@ -249,6 +277,9 @@ pub struct TargetRunRequest {
     pub connection_resolver: Option<TargetConnectionResolver>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_token: Option<String>,
+    /// Limit this token to the primary source checkout. Never lend it to delivery or context repositories.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub github_token_checkout_only: bool,
     /// Author and committer of every commit this run's delivery creates. Omission keeps the
     /// target's default delivery identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -625,6 +656,23 @@ pub struct TargetWorkspaceRecoveryDiscovery {
     pub kind: String,
 }
 
+pub const SCRIPT_BINDINGS_KIND: &str = "openengine.script-bindings/v1";
+pub const SCRIPT_EFFECTS_LOCAL_ONLY: &str = "Durable script effects require local execution.";
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TargetScriptBindingsDiscovery {
+    pub kind: String,
+}
+
+pub const POSTMORTEM_RUNTIME_KIND: &str = "openengine.postmortem-runtime/v1";
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TargetPostmortemRuntimeDiscovery {
+    pub kind: String,
+}
+
 pub const DECISION_MODELS_KIND: &str = "openengine.decision-models/v1";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -639,6 +687,16 @@ pub const ISSUE_REFERENCES_KIND: &str = "openengine.issue-references/v1";
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TargetIssueReferencesDiscovery {
+    pub kind: String,
+}
+
+/// The target resolves implicit provider access after choosing an executor.
+/// A client must still forward all explicitly declared bindings.
+pub const DEFERRED_PROVIDER_ACCESS_KIND: &str = "openengine.deferred-provider-access/v1";
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TargetDeferredProviderAccessDiscovery {
     pub kind: String,
 }
 
@@ -659,6 +717,22 @@ pub const NODE_RUNTIME_LANES_KIND: &str = "openengine.node-runtime-lanes/v1";
 #[serde(deny_unknown_fields)]
 pub struct TargetNodeRuntimeLanesDiscovery {
     pub kind: String,
+}
+
+pub const MANAGED_MCP_KIND: &str = "zeroshot.managed-mcp/v1";
+
+/// Only advertise tested harnesses. A missing filter capability rejects exact subsets.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TargetMcpDiscovery {
+    pub kind: String,
+    pub harnesses: std::collections::BTreeMap<crate::HarnessId, McpCapability>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct McpCapability {
+    pub tool_filtering: bool,
 }
 
 pub const RUNTIME_HARNESSES_KIND: &str = "openengine.runtime-harnesses/v1";
@@ -757,9 +831,38 @@ pub struct TargetRunLaunchNamesDiscovery {
     pub kind: String,
 }
 
+/// Source-side snapshot and tail selection for direct run logs.
+pub const LOG_SELECTION_KIND: &str = "openengine.log-selection/v1";
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TargetLogSelectionDiscovery {
+    pub kind: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "snake_case")]
 pub struct TargetDiscoveryExtensions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_selection: Option<TargetLogSelectionDiscovery>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "world::deserialize_capability"
+    )]
+    pub world: Option<TargetWorldDiscovery>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::request_inbox::deserialize_capability"
+    )]
+    pub request_inbox: Option<crate::TargetRequestInboxDiscovery>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::memory_export::deserialize_capability"
+    )]
+    pub memory_export: Option<crate::TargetMemoryExportDiscovery>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_preservation: Option<TargetWorkspaceRecoveryDiscovery>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -790,6 +893,12 @@ pub struct TargetDiscoveryExtensions {
     pub api_key: Option<crate::TargetApiKeyDiscovery>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hosted_runs: Option<TargetHostedRunsDiscovery>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::native_v2_hosted::deserialize_list_page_capability"
+    )]
+    pub hosted_run_list_page: Option<crate::TargetHostedRunListPageDiscovery>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hosted_run_controls: Option<TargetHostedRunControlsDiscovery>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -815,13 +924,21 @@ pub struct TargetDiscoveryExtensions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saved_profile_imports: Option<TargetSavedProfileImportsDiscovery>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub deferred_provider_access: Option<TargetDeferredProviderAccessDiscovery>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub runtime_harnesses: Option<TargetRuntimeHarnessesDiscovery>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed_mcp: Option<TargetMcpDiscovery>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "run_sizes::deserialize_catalog"
     )]
     pub run_size_catalog: Option<TargetRunSizesDiscovery>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub script_bindings: Option<TargetScriptBindingsDiscovery>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub postmortem_runtime: Option<TargetPostmortemRuntimeDiscovery>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decision_models: Option<TargetDecisionModelsDiscovery>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -863,10 +980,14 @@ pub struct TargetDiscoveryDocument {
 impl TargetDiscoveryExtensions {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.run_launch_names.is_none()
+        self.world.is_none()
+            && self.log_selection.is_none()
+            && self.memory_export.is_none()
+            && self.run_launch_names.is_none()
             && self.files.is_none()
             && self.api_key.is_none()
             && self.hosted_runs.is_none()
+            && self.hosted_run_list_page.is_none()
             && self.history_extensions_empty()
             && self.stacks.is_none()
             && self.connections.is_none()
@@ -881,7 +1002,8 @@ impl TargetDiscoveryExtensions {
     }
 
     const fn controller_extensions_empty(&self) -> bool {
-        self.run_suspension.is_none()
+        self.request_inbox.is_none()
+            && self.run_suspension.is_none()
             && self.steering.is_none()
             && self.hosted_run_controls.is_none()
             && self.run_vectors.is_none()
@@ -895,11 +1017,7 @@ impl TargetDiscoveryExtensions {
             && self.workspace_checkpoint_opt_out.is_none()
             && self.hosted_workspace_recovery.is_none()
             && self.workspace_export.is_none()
-            && self.node_runtime_lanes.is_none()
-            && self.saved_profile_imports.is_none()
-            && self.runtime_harnesses.is_none()
-            && self.run_size_catalog.is_none()
-            && self.decision_models.is_none()
+            && self.runtime_extensions_empty()
             && self.issue_references.is_none()
             && self.run_workspaces.is_none()
             && self.git_transport.is_none()
@@ -909,9 +1027,28 @@ impl TargetDiscoveryExtensions {
             && self.task_resolution.is_none()
             && self.resource_resolution.is_none()
     }
+
+    const fn runtime_extensions_empty(&self) -> bool {
+        self.node_runtime_lanes.is_none()
+            && self.saved_profile_imports.is_none()
+            && self.deferred_provider_access.is_none()
+            && self.runtime_harnesses.is_none()
+            && self.managed_mcp.is_none()
+            && self.run_size_catalog.is_none()
+            && self.script_bindings.is_none()
+            && self.postmortem_runtime.is_none()
+            && self.decision_models.is_none()
+    }
 }
 
 impl TargetDiscoveryDocument {
+    pub fn with_request_inbox(mut self) -> Self {
+        self.extensions.request_inbox = Some(crate::TargetRequestInboxDiscovery {
+            kind: crate::REQUEST_INBOX_KIND.into(),
+        });
+        self
+    }
+
     pub fn with_run_launch_names(mut self) -> Self {
         self.extensions.run_launch_names = Some(TargetRunLaunchNamesDiscovery {
             kind: RUN_LAUNCH_NAMES_KIND.into(),
@@ -940,6 +1077,24 @@ impl TargetDiscoveryDocument {
     #[must_use]
     pub fn with_run_sizes(mut self, catalog: TargetRunSizesDiscovery) -> Self {
         self.extensions.run_size_catalog = Some(catalog);
+        self
+    }
+
+    /// Advertises contained script steps and verifiers without durable effects.
+    #[must_use]
+    pub fn with_script_bindings(mut self) -> Self {
+        self.extensions.script_bindings = Some(TargetScriptBindingsDiscovery {
+            kind: SCRIPT_BINDINGS_KIND.to_owned(),
+        });
+        self
+    }
+
+    /// Advertises independent Active Memory postmortem agents.
+    #[must_use]
+    pub fn with_postmortem_runtime(mut self) -> Self {
+        self.extensions.postmortem_runtime = Some(TargetPostmortemRuntimeDiscovery {
+            kind: POSTMORTEM_RUNTIME_KIND.to_owned(),
+        });
         self
     }
 

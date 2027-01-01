@@ -4,34 +4,49 @@ use openengine_cluster_testkit::fixture::run_size;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
+#[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt as _;
+#[cfg(target_os = "linux")]
 use std::path::Path;
+#[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use openengine_cluster_protocol::{
-    ConnectionKey, DiagnosticSeverity, GraphDiagnostic, GraphDiagnosticCode, NodeName, RunId,
-    RuntimePlan, StaticConnectionValues, WorkerRef,
+    ConnectionKey, DiagnosticSeverity, GraphDiagnostic, GraphDiagnosticCode, RunId, RuntimePlan,
+    StaticConnectionValues,
 };
+#[cfg(target_os = "linux")]
+use openengine_cluster_protocol::{NodeName, WorkerRef};
 use openengine_cluster_server::admission::VerificationError;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::native_v2_candidate::test_support::{TestDirectory, admit, environment_name};
+use crate::native_v2_candidate::test_support::{TestDirectory, environment_name};
+#[cfg(target_os = "linux")]
+use crate::native_v2_candidate::test_support::admit;
 use crate::native_v2_platform::CapsuleAllocator;
+#[cfg(target_os = "linux")]
 use crate::native_v2_contract::{self, ExecutionRef, NodeInvocation};
+#[cfg(target_os = "linux")]
 use crate::native_v2_runner::{NodeRunRequest, ResolvedEnvironment};
 use crate::native_v2_portable_controller::WorkspaceIdentity;
 use crate::native_v2_supervisor::{RunEnvironment, RunEnvironmentError, RunRuntimeExit};
 use crate::native_v2_target_authority::TargetAuthorityErrorKind;
 
-use super::allocator::{ProductionCapsuleAllocator, monitor_workspace_identity, production_filesystem};
+use super::allocator::{ProductionCapsuleAllocator, monitor_workspace_identity};
+#[cfg(target_os = "linux")]
+use super::allocator::production_filesystem;
+#[cfg(target_os = "linux")]
 use super::repository::{RepositoryInstall, install_repository, path_source};
 
 mod checkout;
+#[cfg(target_os = "linux")]
 mod delivery_validation;
 pub(super) mod fixtures;
 mod harnesses;
+mod registered_files;
+mod scripts;
 
 use fixtures::*;
 
@@ -41,7 +56,7 @@ async fn named_resource_lookup_preserves_checkout_access_to_storage() {
         ConnectionIdentity, ConnectionIdentityConfig, PrincipalId, TenantId,
     };
     let root = TestDirectory::new("hosted-resource-connections");
-    let storage = prepare_storage_root(&root.path().to_owned()).assert_value();
+    let storage = prepare_storage_root(root.path()).assert_value();
     let factory = ProductionTargetControllerFactory::new(capsule_config(storage.clone()));
     let identity = ConnectionIdentity::new(ConnectionIdentityConfig {
         principal: PrincipalId::new("operator"),
@@ -76,8 +91,12 @@ fn contained_submissions_reject_source_absence_before_materializing_provider_acc
     let mut request = submission(runtime(BTreeSet::new()), &"a".repeat(40), "local-folder");
     request.source = None;
     let original_runtime = request.runtime.clone();
-    let error = prepare_contained_submission(&mut request, false)
-        .assert_error_with("contained runs need reproducible Git provenance");
+    let error = prepare_contained_submission(
+        &mut request,
+        false,
+        &crate::harnesses::HarnessRegistry::core(),
+    )
+    .assert_error_with("contained runs need reproducible Git provenance");
     assert_eq!(error.kind(), TargetAuthorityErrorKind::Invalid);
     assert!(error.message().contains("resolved Git source"));
     assert_eq!(request.runtime, original_runtime);
@@ -141,6 +160,115 @@ fn contained_provider_access_preserves_mixed_lanes_and_authored_oauth() {
 }
 
 #[test]
+fn uniform_resume_keeps_postmortem_provider_separate() {
+    for enabled in [true, false] {
+        let mut config = serde_json::from_value(json!({"kind":"uniform","runtime":{
+            "harness":"codex", "provider":"openai", "model":"worker",
+            "globalAgents":{"postmortem":{"enabled":enabled, "runtime":{
+                "kind":"agent","lane":{"harness":"claude","provider":"anthropic"},
+                "model":"independent","connections":{"review":["READ_TOKEN"]}
+            }}}
+        }}))
+        .assert_value();
+        prepare_contained_resume_runtime(
+            &mut config,
+            true,
+            &crate::harnesses::HarnessRegistry::core(),
+        )
+        .assert_value();
+        let materialized = serde_json::to_value(&config).assert_value();
+        assert_eq!(
+            materialized["runtime"]["connections"],
+            json!({"openai":["OPENAI_API_KEY"]})
+        );
+        let mut expected = json!({"openai":["OPENAI_API_KEY"]});
+        if enabled {
+            expected["review"] = json!(["READ_TOKEN"]);
+            expected["anthropic"] = json!(["ANTHROPIC_API_KEY"]);
+        }
+        assert_eq!(
+            serde_json::to_value(crate::native_v2_runtime_config::requirements(&config))
+                .assert_value(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn explicit_postmortem_alone_requires_its_provider_before_execution() {
+    let mut runtime: RuntimePlan = serde_json::from_value(json!({
+        "harness": "codex", "provider": "openai", "size": "medium",
+        "nodes": {"worker":{"kind":"script", "command":["true"]}},
+        "globalAgents":{"postmortem":{"runtime":{"kind":"agent","model":"independent"}}}
+    }))
+    .assert_value();
+    let nodes = runtime.nodes().clone();
+    let mut disabled = runtime.clone();
+    disabled.global_agents_mut().postmortem.enabled = false;
+    materialize_contained_provider_access(&mut disabled).assert_value();
+    assert!(disabled.connection_requirements().is_empty());
+    materialize_contained_provider_access(&mut runtime).assert_value();
+    assert_eq!(runtime.nodes(), &nodes);
+    assert_eq!(
+        serde_json::to_value(runtime.connection_requirements()).assert_value(),
+        json!({"openai":["OPENAI_API_KEY"]})
+    );
+    assert!(matches!(
+        RunEnvironment::from_available(&runtime, None, &BTreeMap::new()),
+        Err(RunEnvironmentError::MissingField(_, _))
+    ));
+    RunEnvironment::from_available(
+        &runtime,
+        None,
+        &BTreeMap::from([(
+            environment_name("OPENAI_API_KEY"),
+            "postmortem-only".to_owned(),
+        )]),
+    )
+    .assert_value();
+}
+
+#[test]
+fn registered_policy_rejects_stale_requests() {
+    use clap::Parser;
+    #[derive(Parser)]
+    struct Flags {
+        #[arg(long)]
+        connect: bool,
+        #[command(flatten)]
+        policy: crate::native_v2_cli::RunnerPolicy,
+    }
+    let policy = Flags::try_parse_from([
+        "serve",
+        "--connect",
+        "--hide-connection",
+        "github",
+        "--disable-capability",
+        "checkpoints,upstream-proxy",
+    ])
+    .assert_value()
+    .policy;
+    let root = TestDirectory::new("registration-discovery");
+    let storage = prepare_storage_root(root.path()).assert_value();
+    let factory = ProductionTargetControllerFactory::new(capsule_config(storage)).registered(true);
+    assert!(factory.managed_mcp().is_some());
+    let restricted = factory.with_runner_policy(policy.clone());
+    assert!(restricted.managed_mcp().is_none());
+    let mut request = fixtures::target_request(submission(
+        runtime(BTreeSet::new()),
+        &"a".repeat(40),
+        "registered",
+    ));
+    request.submission.runtime.workspace_checkpoints = false;
+    policy.validate(&request).assert_value();
+    request.checkout_connection = Some(ConnectionKey::new("github").assert_value());
+    assert!(policy.validate(&request).is_err());
+    request.checkout_connection = None;
+    request.submission.runtime.workspace_checkpoints = true;
+    assert!(policy.validate(&request).is_err());
+}
+
+#[test]
 fn run_environment_is_exact_and_request_debug_is_redacted() {
     let declared = environment_name("OPENAI_API_KEY");
     let unused = environment_name("UNUSED_SECRET");
@@ -164,6 +292,10 @@ fn run_environment_is_exact_and_request_debug_is_redacted() {
     assert!(!selected_debug.contains("unused-secret"));
 
     let request = crate::native_v2_target_authority::TargetRunRequest {
+        checkout_connection: None,
+        upstream_proxy: None,
+        github_token_checkout_only: false,
+        requests: None,
         run_id: RunId::new("018f5e78-7f95-7c22-8d98-3f15af20c991"),
         submission: submission(
             runtime,
@@ -434,7 +566,7 @@ fn production_storage_rejects_a_symlinked_profile_store() {
     fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).assert_value();
     symlink(&target, root.path().join("profiles.json")).assert_value();
     assert_eq!(
-        prepare_storage_root(&root.path().to_owned()),
+        prepare_storage_root(root.path()),
         Err(ProductionHostingError::Storage)
     );
     assert_eq!(
@@ -461,7 +593,7 @@ fn root_hosted_worker_cannot_read_the_ledger_or_another_candidate() {
         fs::write(path, "{}").assert_value();
         fs::set_permissions(path, fs::Permissions::from_mode(0o644)).assert_value();
     }
-    let storage = prepare_storage_root(&root.path().to_owned()).assert_value();
+    let storage = prepare_storage_root(root.path()).assert_value();
     let ledger_path = storage.join("runs.sqlite3");
     fs::write(&ledger_path, "private ledger").assert_value();
     prepare_production_ledger(&ledger_path).assert_value();
@@ -541,19 +673,7 @@ async fn invalid_submission_fails_before_run_allocation() {
     );
 
     let error = factory
-        .submit(
-            &controller,
-            crate::native_v2_target_authority::TargetRunRequest {
-                run_id: RunId::new("018f5e78-7f95-7c22-8d98-3f15af20c991"),
-                submission: sourceful,
-                connections: BTreeMap::new(),
-                connection_resolver: None,
-                git_credentials: None,
-                github_token: None,
-                commit_identity: None,
-                commit_co_author: None,
-            },
-        )
+        .submit(&controller, fixtures::target_request(sourceful))
         .await
         .assert_error_with("invalid runtime must fail admission");
 
@@ -599,6 +719,10 @@ async fn delivery_metadata_rejection_precedes_hosted_allocation_and_execution() 
                 .submit(
                     &controller,
                     crate::native_v2_target_authority::TargetRunRequest {
+                        checkout_connection: None,
+                        upstream_proxy: None,
+                        github_token_checkout_only: false,
+                        requests: None,
                         run_id: RunId::new("hosted-delivery-metadata"),
                         submission: request,
                         connections: serde_json::from_value(json!({
@@ -656,6 +780,10 @@ async fn invalid_run_environment_fails_before_allocation() {
         .submit(
             &controller,
             crate::native_v2_target_authority::TargetRunRequest {
+                checkout_connection: None,
+                upstream_proxy: None,
+                github_token_checkout_only: false,
+                requests: None,
                 run_id: RunId::new("018f5e78-7f96-7c22-8d98-3f15af20c991"),
                 submission: sourceful,
                 connections: BTreeMap::new(),
@@ -678,6 +806,7 @@ async fn invalid_run_environment_fails_before_allocation() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn repository_resolution_and_installation_preserve_the_exact_revision() {
     let repository = RepositoryFixture::new();
@@ -699,6 +828,7 @@ async fn repository_resolution_and_installation_preserve_the_exact_revision() {
     let workspace = root.path().join("workspace");
     writable_directory(&workspace);
     let installed = install_repository(RepositoryInstall {
+        proxy: Default::default(),
         checkout_references: &[],
         git_credentials: None,
         private_directory: root.path(),
@@ -715,11 +845,12 @@ async fn repository_resolution_and_installation_preserve_the_exact_revision() {
     assert_eq!(installed.base_revision, repository.feature_revision);
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn allocator_uses_one_workspace_then_cleans_without_replacement() {
     let repository = RepositoryFixture::new();
     let root = TestDirectory::new("hosting-allocator");
-    prepare_storage_root(&root.path().to_owned()).assert_value_with("storage root");
+    prepare_storage_root(root.path()).assert_value_with("storage root");
     let runtime = runtime(BTreeSet::new());
     let admitted = admit(submission(
         runtime.clone(),
@@ -822,6 +953,7 @@ async fn hosted_workspace_replacement_signals_runtime_loss() {
     .assert_value_with("workspace loss timeout");
 }
 
+#[cfg(target_os = "linux")]
 const CLAUDE_HOME_SCRIPT: &str = r#"set -eu
 if [ "$0" = --version ]; then printf '%s\n' '2.1.318 (Claude Code)'; exit 0; fi
 cat >/dev/null
@@ -834,11 +966,12 @@ while [ ! -e release-provider ]; do sleep 0.01; done
 exit 17
 "#;
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn default_claude_environment_owns_private_session_home_until_completion() {
     let repository = RepositoryFixture::new();
     let root = TestDirectory::new("hosting-claude-environment");
-    prepare_storage_root(&root.path().to_owned()).assert_value_with("storage root");
+    prepare_storage_root(root.path()).assert_value_with("storage root");
     let runtime = claude_runtime();
     let admitted = admit(submission(
         runtime,
@@ -916,12 +1049,13 @@ async fn default_claude_environment_owns_private_session_home_until_completion()
 
 use openengine_cluster_testkit::assertions::{AssertError, AssertValue};
 
+#[cfg(target_os = "linux")]
 async fn assert_running_claude_home_if_root(
     output: &mut crate::native_v2_runner::DurableOutput,
     run_path: &Path,
 ) {
     // Hosted process containment requires Linux and a root supervisor.
-    if !cfg!(target_os = "linux") || unsafe { libc::geteuid() } != 0 {
+    if unsafe { libc::geteuid() } != 0 {
         return;
     }
     let ready = tokio::time::timeout(Duration::from_secs(3), output.recv_output())
@@ -951,14 +1085,24 @@ fn contained_submissions_accept_teardown() {
     let mut request = submission(runtime(BTreeSet::new()), &"a".repeat(40), "local-folder");
     request.environment =
         Some(serde_json::from_value(json!({"teardown": "echo cleanup"})).assert_value());
-    prepare_contained_submission(&mut request, false).assert_value();
+    prepare_contained_submission(
+        &mut request,
+        false,
+        &crate::harnesses::HarnessRegistry::core(),
+    )
+    .assert_value();
 }
 
 #[test]
 fn unsupported_contained_targets_refuse_workspace_checkpoint_opt_out() {
     let mut request = submission(runtime(BTreeSet::new()), &"a".repeat(40), "local-folder");
     request.runtime.workspace_checkpoints = false;
-    let error = prepare_contained_submission(&mut request, false).assert_error();
+    let error = prepare_contained_submission(
+        &mut request,
+        false,
+        &crate::harnesses::HarnessRegistry::core(),
+    )
+    .assert_error();
     assert_eq!(error.kind(), TargetAuthorityErrorKind::Invalid);
     assert!(
         error
@@ -1020,16 +1164,17 @@ fn root_standalone_profiles_share_ui_storage_scopes_defaults_and_native_submissi
     );
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn root_steer_direct_composition_delivers_without_active_memory() {
-    if !cfg!(target_os = "linux") || unsafe { libc::geteuid() } != 0 {
+    if unsafe { libc::geteuid() } != 0 {
         return;
     }
     use crate::v2_run_ledger::{CreateRun, RunLedger};
     use openengine_cluster_protocol::{IdempotencyKey, RunSteerParams, RunVectorContent, Sha256Digest};
     let repository = RepositoryFixture::new();
     let root = TestDirectory::new("hosting-steer");
-    prepare_storage_root(&root.path().to_owned()).assert_value();
+    prepare_storage_root(root.path()).assert_value();
     let mut submission = submission(
         claude_runtime(),
         repository.main_revision.as_str(),
@@ -1172,4 +1317,34 @@ sys.stdin.read()
         .destroy_or_confirm_absent(RunRuntimeExit::Completed)
         .await
         .assert_value();
+}
+
+#[test]
+fn contained_chatgpt_resume_checks_both_runtime_forms_against_the_current_target() {
+    use openengine_cluster_protocol::RunResumeRuntime;
+    use crate::harnesses::HarnessRegistry;
+    let config = json!({"options":{"auth":"chatgpt"}});
+    let mut plan: RuntimePlan = serde_json::from_value(json!({
+        "harness":"codex","provider":"openai","nodes":{
+            "worker":{"kind":"agent","model":"model","harnessConfig":config}
+        }
+    }))
+    .assert_value();
+    assert!(materialize_contained_provider_access(&mut plan).is_err());
+    let uniform = serde_json::from_value(json!({
+        "harness":"codex","provider":"openai","model":"model","harnessConfig":config
+    }))
+    .assert_value();
+    for mut replacement in [
+        RunResumeRuntime::Exact { runtime: plan },
+        RunResumeRuntime::Uniform { runtime: uniform },
+    ] {
+        assert!(
+            prepare_contained_resume_runtime(&mut replacement, false, &HarnessRegistry::core())
+                .is_err()
+        );
+        prepare_contained_resume_runtime(&mut replacement, false, &HarnessRegistry::direct(true))
+            .assert_value();
+        assert!(crate::native_v2_runtime_config::requirements(&replacement).is_empty());
+    }
 }

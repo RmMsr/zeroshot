@@ -5,7 +5,7 @@ use openengine_cluster_protocol::{
 };
 use openengine_cluster_protocol::{
     RunCheckpointsParams, RunCheckpointsResult, RunDiscardWorkspaceParams,
-    RunDiscardWorkspaceResult, RunForceParams, RunListParams, RunLogEventNotification,
+    RunDiscardWorkspaceResult, RunForceParams, HostedRunListPageParams, RunLogEventNotification,
     RunLogsParams, RunResumeParams, RunResumeResult, RunStatusParams, RunSubmitResult,
     RunWatchParams,
 };
@@ -66,6 +66,16 @@ impl TargetHttpControlAuthority {
 
 #[async_trait]
 impl TargetControlAuthority for TargetHttpControlAuthority {
+    fn with_saved_environment(
+        &self,
+        environment: zeroshot_engine::native_v2_cli::SavedEnvironment,
+    ) -> Result<Self, TargetAuthorityError> {
+        Ok(Self {
+            environment_ref: Some(environment),
+            ..self.clone()
+        })
+    }
+
     async fn workspace_preservation(
         &self,
         target: &TargetRecord,
@@ -189,7 +199,7 @@ impl TargetControlAuthority for TargetHttpControlAuthority {
         }
         let mut cached = self.hosted_access.lock().await;
         let _refresh_guard = self.lock_refresh_family(&target.id).await?;
-        self.credentials.remove(&target.id).await?;
+        self.local()?.credentials.remove(&target.id).await?;
         *cached = None;
         Ok(())
     }
@@ -219,6 +229,14 @@ impl TargetControlAuthority for TargetHttpControlAuthority {
         .await
     }
 
+    async fn management(
+        &self,
+        target: &TargetRecord,
+        request: zeroshot_engine::native_v2_cli::ManagementRequest,
+    ) -> Result<zeroshot_engine::native_v2_cli::ManagementResponse, TargetAuthorityError> {
+        self.manage_target(target, request).await
+    }
+
     async fn delegation(
         &self,
         target: &TargetRecord,
@@ -241,6 +259,18 @@ impl TargetControlAuthority for TargetHttpControlAuthority {
             request.submission.profile_name = None;
             request.submission.environment_name = None;
         }
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Submission<'a> {
+            #[serde(flatten)]
+            request: &'a TargetRunRequest,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            environment_ref: Option<&'a zeroshot_engine::native_v2_cli::SavedEnvironment>,
+        }
+        let request = Submission {
+            request: &request,
+            environment_ref: self.environment_ref.as_ref(),
+        };
         let response = self
             .with_access(
                 self.client.post(controller.run_url.clone()),
@@ -290,12 +320,7 @@ impl TargetControlAuthority for TargetHttpControlAuthority {
         &self,
         target: &TargetRecord,
     ) -> Result<(), TargetAuthorityError> {
-        let (origin, wire) = self.discovery(target).await?;
-        let descriptor = super::contract::build_controller_descriptor(
-            &origin,
-            wire,
-            target.access.authentication(),
-        )?;
+        let descriptor = self.controller_descriptor(target).await?;
         super::require_session_capability(&descriptor, super::TargetSessionPurpose::RunSuspension)
     }
 
@@ -325,7 +350,11 @@ impl TargetControlAuthority for TargetHttpControlAuthority {
         let runtime = match runtime {
             openengine_cluster_protocol::RunResumeRuntime::Exact { runtime } => runtime.clone(),
             openengine_cluster_protocol::RunResumeRuntime::Uniform { runtime } => {
-                runtime.clone().into_runtime_plan(Default::default())
+                let node =
+                    openengine_cluster_protocol::NodeName::new("agent").expect("fixed agent name");
+                runtime
+                    .clone()
+                    .into_runtime_plan([(node, runtime.agent_binding())].into())
             }
         };
         super::require_runtime_capabilities(&descriptor, &runtime)
@@ -335,13 +364,22 @@ impl TargetControlAuthority for TargetHttpControlAuthority {
         &self,
         target: &TargetRecord,
     ) -> Result<(), TargetAuthorityError> {
-        let (origin, wire) = self.discovery(target).await?;
-        let descriptor = super::contract::build_controller_descriptor(
-            &origin,
-            wire,
-            target.access.authentication(),
-        )?;
+        let descriptor = self.controller_descriptor(target).await?;
         super::require_session_capability(&descriptor, super::TargetSessionPurpose::RequestAsk)
+    }
+
+    async fn validate_request_inbox(
+        &self,
+        target: &TargetRecord,
+    ) -> Result<(), TargetAuthorityError> {
+        let descriptor = self.controller_descriptor(target).await?;
+        super::require_request_capabilities(
+            &descriptor,
+            super::RequestCapabilities {
+                request_inbox: true,
+                ..Default::default()
+            },
+        )
     }
 
     async fn steering_session(
@@ -383,6 +421,21 @@ impl TargetControlAuthority for TargetHttpControlAuthority {
             .controller_access_inner(
                 target,
                 super::TargetSessionPurpose::RequestAsk,
+                super::RequestCapabilities::default(),
+            )
+            .await?;
+        self.issue_oecp_session(target, request, access).await
+    }
+
+    async fn log_selection_session(
+        &self,
+        target: &TargetRecord,
+        request: &openengine_cluster_protocol::TargetOecpSessionRequest,
+    ) -> Result<TargetOecpAccess, TargetAuthorityError> {
+        let access = self
+            .controller_access_inner(
+                target,
+                super::TargetSessionPurpose::LogSelection,
                 super::RequestCapabilities::default(),
             )
             .await?;
@@ -438,12 +491,38 @@ impl TargetControlAuthority for TargetHttpControlAuthority {
         TargetHttpControlAuthority::connection_delete(self, target, request).await
     }
 
+    async fn memory_export(
+        &self,
+        target: &TargetRecord,
+        request: openengine_cluster_protocol::MemoryExportRequest,
+    ) -> Result<openengine_cluster_protocol::MemoryExportResponse, TargetAuthorityError> {
+        TargetHttpControlAuthority::memory_export(self, target, request).await
+    }
+
     async fn profile_list(
         &self,
         target: &TargetRecord,
         request: RunProfileListRequest,
     ) -> Result<RunProfileListResult, TargetAuthorityError> {
         TargetHttpControlAuthority::profile_list(self, target, request).await
+    }
+
+    async fn defers_provider_access(
+        &self,
+        target: &TargetRecord,
+    ) -> Result<bool, TargetAuthorityError> {
+        Ok(self
+            .controller_descriptor(target)
+            .await?
+            .deferred_provider_access)
+    }
+
+    async fn validate_runtime_capabilities(
+        &self,
+        target: &TargetRecord,
+        runtime: &openengine_cluster_protocol::RuntimePlan,
+    ) -> Result<(), TargetAuthorityError> {
+        super::require_runtime_capabilities(&self.controller_descriptor(target).await?, runtime)
     }
 
     async fn validate_profile_imports(
@@ -619,7 +698,7 @@ impl TargetControlAuthority for TargetHttpControlAuthority {
     async fn hosted_run_list(
         &self,
         target: &TargetRecord,
-        params: RunListParams,
+        params: HostedRunListPageParams,
     ) -> Result<CliRunListResult, TargetAuthorityError> {
         TargetHttpControlAuthority::hosted_run_list(self, target, params).await
     }

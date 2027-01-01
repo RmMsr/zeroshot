@@ -51,7 +51,7 @@ async fn collect_logs(durable: &mut DurableOutput) -> Vec<String> {
 
 pub(super) struct CapturedDurable {
     pub(super) logs: Vec<String>,
-    usages: Vec<Option<TokenUsageDelta>>,
+    pub(super) usages: Vec<Option<TokenUsageDelta>>,
 }
 
 async fn collect_durable(durable: &mut DurableOutput) -> CapturedDurable {
@@ -61,7 +61,9 @@ async fn collect_durable(durable: &mut DurableOutput) -> CapturedDurable {
     while let Ok(event) = durable.recv().await {
         match event {
             DurableNodeEvent::Output { output, .. } => logs.push(output.text),
-            DurableNodeEvent::DeliveryState(_) => panic!("unexpected delivery receipts"),
+            DurableNodeEvent::DeliveryState(_) | DurableNodeEvent::DeliveryProgress(_) => {
+                panic!("unexpected delivery receipts")
+            }
             DurableNodeEvent::TokenUsage(usage) => usages.push(usage),
             DurableNodeEvent::InvocationMeasured(measurement) => {
                 let started = !measurement.assert_value().started_no_harness();
@@ -131,8 +133,7 @@ fn driver_failure_logs(captured: &CapturedDurable, completion: CompletionResult)
     format!("{}\n{detail}", captured.logs.join("\n"))
 }
 
-async fn command_failure(label: &str, command: TestProviderCommand) -> String {
-    let workspace = TestDirectory::new(label);
+async fn command_failure(workspace: &TestDirectory, command: TestProviderCommand) -> String {
     let binding = agent_binding(
         "claude-sonnet-5",
         Some(ReasoningEffort::Max),
@@ -140,7 +141,7 @@ async fn command_failure(label: &str, command: TestProviderCommand) -> String {
         &[ANTHROPIC_KEY],
     );
     let runtime = runner_with_command(
-        &workspace,
+        workspace,
         TestRunnerConfig {
             provider: ClaudeProvider::Anthropic,
             binding: binding.clone(),
@@ -312,8 +313,9 @@ printf '%s%s%s%s\n' \
 
 #[tokio::test]
 async fn nonexistent_executable_emits_a_specific_nonretryable_launch_failure() {
+    let workspace = TestDirectory::new("claude-missing-executable");
     let rendered = command_failure(
-        "claude-missing-executable",
+        &workspace,
         TestProviderCommand {
             executable: "/missing-zeroshot-claude-executable".to_owned(),
             prefix_arguments: Vec::new(),
@@ -330,16 +332,25 @@ async fn nonexistent_executable_emits_a_specific_nonretryable_launch_failure() {
 
 #[tokio::test]
 async fn environment_above_the_old_process_bound_reaches_the_provider() {
+    let workspace = TestDirectory::new("claude-process-environment-bound");
+    let executable = workspace.write_executable(
+        "version-fixture",
+        "#!/bin/sh\nprintf '%s\\n%s\\n' \"$*\" \"${#LANG}\" > \"$0.calls\"\n",
+    );
     let rendered = command_failure(
-        "claude-process-environment-bound",
+        &workspace,
         TestProviderCommand {
-            executable: "/bin/true".to_owned(),
+            executable: executable.to_string_lossy().into_owned(),
             prefix_arguments: Vec::new(),
             base_environment: BTreeMap::from([("LANG".to_owned(), "x".repeat(70 * 1024))]),
         },
     )
     .await;
     // The version check launches the executable with the turn's environment first.
+    assert_eq!(
+        workspace.read("version-fixture.calls"),
+        "--version\n71680\n"
+    );
     assert!(
         rendered.contains("the executable's --version reported"),
         "unexpected diagnostic: {rendered}"

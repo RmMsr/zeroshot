@@ -1,5 +1,6 @@
 use openengine_cluster_protocol::{
-    Cursor, ExecutionRef, RunForceParams, RunId, RunListParams, RunLogsParams, RunStatusParams,
+    Cursor, ExecutionRef, RunForceParams, RunId, HostedRunListPageParams, RunLogsParams,
+    RunStatusParams,
 };
 use openengine_cluster_testkit::assertions::AssertValue;
 use zeroshot_engine::native_v2_cli::{
@@ -30,7 +31,7 @@ where
     B: NativeV2CliBackend,
 {
     let listed = backend
-        .run_list(Some("prod"), RunListParams {})
+        .run_list(Some("prod"), HostedRunListPageParams::default())
         .await
         .assert_value();
     assert!(matches!(
@@ -81,6 +82,9 @@ where
         .run_logs(
             Some("prod"),
             RunLogsParams {
+                no_follow: false,
+                tail: None,
+                through_cursor: None,
                 part_id: None,
                 run_id: run_id.clone(),
                 from_cursor: Some(Cursor::new("v2:2")),

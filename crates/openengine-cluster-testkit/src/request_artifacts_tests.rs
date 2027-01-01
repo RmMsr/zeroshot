@@ -11,12 +11,22 @@ fn generated_named_detail_and_answer_event_share_the_same_v5_receipt() {
         serde_json::from_slice(&example.bytes).expect("generated JSON")
     };
     let detail = read("/answered-request.json");
+    let selected = &detail["request"]["values"];
+    assert_eq!(selected["issues"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        read("/suspended-request.json")["request"]["values"],
+        *selected
+    );
+    assert_eq!(
+        read("/inbox-show-with-files.json")["request"]["values"],
+        *selected
+    );
+    assert_eq!(read("/request-vector.json")["values"], *selected);
     let event = read("/answer-vector.json");
     for field in ["runId", "answer", "answeredBy", "answeredAt"] {
         assert_eq!(detail[field], event[field], "receipt field {field}");
     }
     for (mut value, vector) in [(detail.clone(), false), (event.clone(), true)] {
-        value.as_object_mut().unwrap().remove("answer");
         let validate = |value| {
             if vector {
                 serde_json::from_value::<RunVector>(value)
@@ -29,6 +39,18 @@ fn generated_named_detail_and_answer_event_share_the_same_v5_receipt() {
                     .validate_receipt()
             }
         };
+        let original = value["answeredBy"].take();
+        for kind in ["run", "future"] {
+            value["answeredBy"] = json!({"kind":kind,"id":"supervisor","displayName":"Review"});
+            validate(value.clone()).expect("extensible identity");
+            let actor: openengine_cluster_protocol::AnsweredBy =
+                serde_json::from_value(value["answeredBy"].clone()).unwrap();
+            assert_eq!(serde_json::to_value(actor).unwrap(), value["answeredBy"]);
+            value["answeredBy"].as_object_mut().unwrap().remove("id");
+            assert_eq!(validate(value.clone()).is_err(), kind == "run");
+        }
+        value["answeredBy"] = original;
+        value.as_object_mut().unwrap().remove("answer");
         assert!(
             validate(value.clone()).is_err(),
             "missing new-v5 values are invalid"

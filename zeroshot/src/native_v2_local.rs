@@ -35,6 +35,8 @@ const DEFAULT_SEARCH_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 const MAX_GIT_OUTPUT_BYTES: usize = 16 * 1024;
 
 mod forge;
+mod registered;
+pub(crate) use registered::{registered_providers, validate_registered_logins};
 mod source;
 pub(crate) use forge::{check_forge_access, check_restored_forge_access};
 use source::resolved_git_source;
@@ -485,6 +487,20 @@ fn git_optional(
 pub fn build_local_process_candidate(
     request: LocalProcessCandidateRequest<'_>,
 ) -> Result<LocalProcessCandidate, LocalCompositionError> {
+    build_attributed_process_candidate(request, DeliveryAttribution::default(), None)
+}
+
+#[derive(Default)]
+pub(crate) struct DeliveryAttribution {
+    pub(crate) author: Option<openengine_cluster_protocol::CommitIdentity>,
+    pub(crate) co_author: Option<openengine_cluster_protocol::CommitIdentity>,
+}
+
+pub(crate) fn build_attributed_process_candidate(
+    request: LocalProcessCandidateRequest<'_>,
+    attribution: DeliveryAttribution,
+    mcp: Option<crate::harnesses::mcp::Inventory>,
+) -> Result<LocalProcessCandidate, LocalCompositionError> {
     let admitted = request.admitted;
     check_lane_executables(
         &admitted.runtime,
@@ -515,7 +531,10 @@ pub fn build_local_process_candidate(
             .ok(),
         Err(_) => None,
     };
-    let runner = build_local_candidate_config(request, false, hooks)?;
+    let mut runner = build_local_candidate_config(request, false, hooks, attribution)?;
+    if let Some(inventory) = mcp {
+        runner = runner.with_mcp(inventory);
+    }
     let runner = match prepared {
         Ok(Some(memory)) => memory.wrap(admitted, runner),
         Ok(None) => Arc::new(runner),
@@ -533,13 +552,14 @@ pub fn build_local_process_candidate(
 pub(crate) fn build_local_owner_process_candidate(
     request: LocalProcessCandidateRequest<'_>,
 ) -> Result<Arc<NativeNodeRunner>, LocalCompositionError> {
-    build_local_candidate_config(request, true, None).map(Arc::new)
+    build_local_candidate_config(request, true, None, DeliveryAttribution::default()).map(Arc::new)
 }
 
 fn build_local_candidate_config(
     request: LocalProcessCandidateRequest<'_>,
     owner_scoped: bool,
     active_memory: Option<Arc<crate::active_memory::hooks::ActiveMemoryHooks>>,
+    attribution: DeliveryAttribution,
 ) -> Result<NativeNodeRunner, LocalCompositionError> {
     validate_local_environment(request.admitted.environment.as_ref())?;
     if let Some(branch) = &request.local_branch {
@@ -620,8 +640,8 @@ fn build_local_candidate_config(
             delivery_run_id: delivery_run_id.clone(),
             adopt_existing_delivery,
             git_identity: None,
-            commit_identity: None,
-            commit_co_author: None,
+            commit_identity: attribution.author,
+            commit_co_author: attribution.co_author,
             workspace: workspace.to_owned(),
             git_program: git.clone(),
             target,
@@ -709,6 +729,7 @@ fn build_local_candidate_config(
                 token: github_token.map(Arc::<str>::from),
                 token_file: github_token_file,
                 validator: delivery_validator,
+                hosted_scripts: None,
                 script_effects_root: storage
                     .parent()
                     .and_then(Path::parent)
@@ -825,20 +846,40 @@ pub(crate) async fn check_lane_versions(
             })?;
         let accepted = match checked.get(&path) {
             Some(accepted) => *accepted,
-            None => version
-                .check_local(
-                    &lane.to_string(),
-                    crate::harnesses::cli_version::LocalCliContext {
-                        executable: &path,
-                        native: &native,
-                        search_path: &search_path,
-                        workspace: working_directory,
-                        stopping: preparation.as_ref().map(|control| control.stopping.clone()),
-                        preparation_deadline: preparation.as_ref().map(|control| control.deadline),
-                    },
-                )
-                .await
-                .map_err(LocalCompositionError::UnsupportedLaneVersion)?,
+            None => {
+                let mut version = *version;
+                // Only selected MCP nodes need the newer native extension API
+                // or the split Antigravity configuration and account directories.
+                if runtime.nodes().values().any(|node| {
+                    !node.mcp().is_empty()
+                        && runtime
+                            .effective_lane(node)
+                            .is_some_and(|effective| effective.harness == lane.harness)
+                }) {
+                    let minimum = match lane.harness_name() {
+                        "pi" => [1, 10, 0],
+                        "antigravity" => [1, 6, 1],
+                        _ => version.minimum,
+                    };
+                    version.minimum = version.minimum.max(minimum);
+                }
+                version
+                    .check_local(
+                        &lane.to_string(),
+                        crate::harnesses::cli_version::LocalCliContext {
+                            executable: &path,
+                            native: &native,
+                            search_path: &search_path,
+                            workspace: working_directory,
+                            stopping: preparation.as_ref().map(|control| control.stopping.clone()),
+                            preparation_deadline: preparation
+                                .as_ref()
+                                .map(|control| control.deadline),
+                        },
+                    )
+                    .await
+                    .map_err(LocalCompositionError::UnsupportedLaneVersion)?
+            }
         };
         checked.insert(path, accepted);
         versions.insert(

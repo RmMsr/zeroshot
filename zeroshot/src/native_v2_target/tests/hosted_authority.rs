@@ -21,6 +21,9 @@ mod direct;
 pub(super) use direct::{spawn_direct_target_authority, spawn_rejecting_direct_target_authority};
 #[path = "hosted_authority/export.rs"]
 mod export;
+#[cfg(feature = "world")]
+#[path = "hosted_authority/factories.rs"]
+mod factories;
 #[path = "hosted_authority/files.rs"]
 mod files;
 #[cfg(feature = "ui")]
@@ -30,6 +33,10 @@ mod history_transport;
 mod lost_submission_reply;
 #[path = "hosted_authority/machine.rs"]
 mod machine;
+#[path = "hosted_authority/management.rs"]
+mod management;
+#[path = "hosted_authority/memory_export.rs"]
+mod memory_export;
 #[path = "hosted_authority/problem_errors.rs"]
 mod problem_errors;
 #[path = "hosted_authority/profile_imports.rs"]
@@ -94,6 +101,9 @@ pub(super) struct CapturedHttpRequest {
     pub(super) path: String,
     pub(super) authorization: Option<String>,
     pub(super) organization: Option<String>,
+    pub(super) provider_retries: bool,
+    workspace: Option<String>,
+    repository_format: Option<String>,
     #[cfg(feature = "ui")]
     pub(super) launch_names: Option<String>,
     pub(super) body: String,
@@ -221,7 +231,9 @@ fn hosted_run_response(request: &CapturedHttpRequest) -> Option<String> {
         })
     };
     match (request.method.as_str(), request.path.as_str()) {
-        ("GET", "/native-v2/runs") => Some(json!({"runs": [queued()]}).to_string()),
+        ("GET", "/native-v2/run-list-page?limit=20") => {
+            Some(json!({"runs": [queued()]}).to_string())
+        }
         ("GET", "/native-v2/runs/run-hosted") => Some(queued().to_string()),
         ("GET", "/native-v2/runs/run-hosted/watch") => Some(
             json!({
@@ -306,7 +318,7 @@ fn controller_response(
         ("GET", "/api/v1/machine") => Some(json!({"owner":
             if request.authorization.as_deref() == Some("Bearer user-machine-key") { "user" } else { "org" }
         }).to_string()),
-        ("POST", "/native-v2/v5/run") => {
+        ("POST", "/native-v2/v6/run") => {
             Some(r#"{"runId":"018f5e78-7f95-7c22-8d98-3f15af20c991"}"#.to_owned())
         }
         ("POST", "/native-v2/oecp-session") => Some(format!(
@@ -318,9 +330,9 @@ fn controller_response(
 
 fn hosted_discovery(origin: &str) -> String {
     json!({
-        "kind": "zeroshot.native-v2-target/v6",
+        "kind": "zeroshot.native-v2-target/v7",
         "authentication": "hosted_oauth",
-        "runPath": "/native-v2/v5/run",
+        "runPath": "/native-v2/v6/run",
         "sessionPath": "/native-v2/oecp-session",
         "oecpPath": "/native-v2/oecp",
         "audience": "controller",
@@ -360,9 +372,13 @@ fn hosted_discovery(origin: &str) -> String {
                 }
             },
             "hosted_runs": {
-                "kind": "zeroshot.hosted-runs/v5",
+                "kind": "zeroshot.hosted-runs/v6",
                 "base_url": origin,
                 "route_templates": hosted_run_routes()
+            },
+            "hosted_run_list_page": {
+                "kind": "zeroshot.hosted-run-list-page/v1",
+                "route": "/native-v2/run-list-page"
             },
             "hosted_run_controls": {
                 "kind": "openengine.hosted-run-controls/v1",
@@ -490,6 +506,10 @@ pub(super) async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Cap
     let content_length = header_value(head, "content-length")
         .map_or(0, |value| value.parse::<usize>().assert_value());
     let authorization = header_value(head, "authorization").map(str::to_owned);
+    let workspace = header_value(head, "x-zeroshot-workspace").map(str::to_owned);
+    let repository_format = header_value(head, "x-zeroshot-repository-format").map(str::to_owned);
+    let provider_retries =
+        header_value(head, "x-zeroshot-include-provider-retries") == Some("true");
     let organization = header_value(head, "x-zeroshot-organization").map(str::to_owned);
     #[cfg(feature = "ui")]
     let launch_names =
@@ -500,6 +520,9 @@ pub(super) async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Cap
         path,
         authorization,
         organization,
+        workspace,
+        repository_format,
+        provider_retries,
         #[cfg(feature = "ui")]
         launch_names,
         body: String::from_utf8(
@@ -657,5 +680,7 @@ impl TargetCredentialStore for RotatingCredentialStore {
 
 use openengine_cluster_testkit::assertions::{AssertValue};
 
+#[path = "hosted_authority/pagination.rs"]
+mod pagination;
 #[path = "hosted_authority/wire_contract.rs"]
 mod wire_contract;

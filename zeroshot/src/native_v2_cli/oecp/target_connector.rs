@@ -5,10 +5,11 @@ use openengine_cluster_client::SubscriptionTransport;
 use openengine_cluster_protocol::{
     ConnectionDeleteRequest, ConnectionDeleteResult, ConnectionListRequest, ConnectionListResult,
     ConnectionMutationResult, ConnectionSetRequest, Stack, StackId, RunForceParams,
-    RunConnectionRequirements, RunListParams, RunLogEventNotification, RunLogsParams, RunProfile,
-    RunProfileDefaultRequest, RunProfileDefaultResult, RunProfileDeleteResult,
+    RunConnectionRequirements, HostedRunListPageParams, RunLogEventNotification, RunLogsParams,
+    RunProfile, RunProfileDefaultRequest, RunProfileDefaultResult, RunProfileDeleteResult,
     RunProfileListRequest, RunProfileListResult, RunProfileMutationResult, RunProfileSelector,
-    RunProfileSetRequest, RunResumeParams, RunStatusParams, RunSubmitResult, RunWatchParams,
+    RuntimePlan, RunProfileSetRequest, RunResumeParams, RunStatusParams, RunSubmitResult,
+    RunWatchParams,
 };
 
 use super::BoxedSubscription;
@@ -20,7 +21,25 @@ use crate::native_v2_cli::{
 /// Named-target authority. The CLI does not interpret login credentials or runtime configuration.
 #[async_trait]
 pub trait TargetConnector: Send + Sync {
+    async fn memory_export(
+        &self,
+        _target: &str,
+        _request: openengine_cluster_protocol::MemoryExportRequest,
+    ) -> Result<openengine_cluster_protocol::MemoryExportResponse, NativeV2CliError> {
+        Err(NativeV2CliError::Target(
+            "target does not advertise openengine.memory-export/v1".into(),
+        ))
+    }
+
     type Transport: SubscriptionTransport + Send + Sync + 'static;
+
+    async fn connect_log_selection(
+        &self,
+        _name: &str,
+        _run_id: openengine_cluster_protocol::RunId,
+    ) -> Result<Arc<Self::Transport>, NativeV2CliError> {
+        Err(NativeV2CliError::Target("--no-follow and --tail require a direct target advertising openengine.log-selection/v1".into()))
+    }
 
     async fn release_staged_uploads(
         &self,
@@ -96,6 +115,16 @@ pub trait TargetConnector: Send + Sync {
     ) -> Result<openengine_cluster_protocol::ConnectionScope, NativeV2CliError> {
         Ok(openengine_cluster_protocol::ConnectionScope::User)
     }
+    async fn management(
+        &self,
+        _target: &str,
+        _request: crate::native_v2_cli::ManagementRequest,
+    ) -> Result<crate::native_v2_cli::ManagementResponse, NativeV2CliError> {
+        Err(NativeV2CliError::Target(
+            "target does not support this management operation".to_owned(),
+        ))
+    }
+
     async fn delegation(
         &self,
         _command: crate::native_v2_cli::DelegationCommand,
@@ -124,6 +153,18 @@ pub trait TargetConnector: Send + Sync {
         name: &str,
         request: RunProfileListRequest,
     ) -> Result<RunProfileListResult, NativeV2CliError>;
+    async fn defers_provider_access(&self, _target: &str) -> Result<bool, NativeV2CliError> {
+        Ok(false)
+    }
+
+    async fn validate_runtime_capabilities(
+        &self,
+        _target: &str,
+        runtime: &RuntimePlan,
+    ) -> Result<(), NativeV2CliError> {
+        Err(crate::native_v2_cli::unsupported_runtime(runtime))
+    }
+
     async fn validate_profile_imports(&self, _name: &str) -> Result<(), NativeV2CliError> {
         Err(NativeV2CliError::Target(
             "target does not advertise openengine.saved-profile-imports/v1".into(),
@@ -177,6 +218,17 @@ pub trait TargetConnector: Send + Sync {
             "target does not advertise stacks".to_owned(),
         ))
     }
+    /// One native run request. The CLI's prepared submission path owns keyed replays.
+    async fn submit_once(
+        &self,
+        _name: &str,
+        _request: &openengine_cluster_protocol::TargetRunRequest,
+    ) -> Result<RunSubmitResult, NativeV2CliError> {
+        Err(NativeV2CliError::Target(
+            "native submission is unavailable".to_owned(),
+        ))
+    }
+
     async fn submit(
         &self,
         name: &str,
@@ -410,7 +462,7 @@ pub trait TargetConnector: Send + Sync {
     async fn hosted_run_list(
         &self,
         name: &str,
-        params: RunListParams,
+        params: HostedRunListPageParams,
     ) -> Result<Option<CliRunListResult>, NativeV2CliError>;
     async fn hosted_run_status(
         &self,

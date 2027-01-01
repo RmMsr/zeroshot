@@ -186,8 +186,7 @@ async fn queued_check_retries_revalidate_the_reviewed_head_and_current_policy() 
     changed_head["data"]["repository"]["pullRequest"]["headRefOid"] = json!("d".repeat(40));
     let mut disabled_queue = green.clone();
     disabled_queue["data"]["repository"]["pullRequest"]["isMergeQueueEnabled"] = json!(false);
-    disabled_queue["data"]["repository"]["pullRequest"]["baseRef"]["compare"]["behindBy"] =
-        json!(2);
+    require_current_base(&mut disabled_queue);
     for (name, recheck, current, expected) in [
         (
             "head-during-rejection",
@@ -231,7 +230,7 @@ async fn queued_check_retries_revalidate_the_reviewed_head_and_current_policy() 
             std::fs::write(
                 root.path().join("branch-rules.json"),
                 json!([[{
-                    "type":"required_status_checks","parameters":{"required_status_checks":[
+                    "type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[
                         {"context":"newly-required","integration_id":null}
                     ]}
                 }]])
@@ -973,14 +972,15 @@ async fn successful_queue_admission_is_not_resubmitted_by_polling_and_rejected_a
         ],
         &[("enqueuePullRequest", &action)],
     );
+    // A retained successful enqueue receipt must not reassert membership on a later poll.
     for expected in [
-        SourceMergeRequestOutcome::Accepted,
-        SourceMergeRequestOutcome::Pending,
-        SourceMergeRequestOutcome::Pending,
+        (SourceMergeRequestOutcome::Accepted, true),
+        (SourceMergeRequestOutcome::Pending, true),
+        (SourceMergeRequestOutcome::Pending, false),
     ] {
         assert_eq!(
             provider
-                .request_merge(
+                .request_merge_with_queue(
                     &review(),
                     SourceDeliveryCredential::token("test-token"),
                     &TestReviewCheckpoint
@@ -1236,10 +1236,11 @@ async fn removed_queue_candidate_returns_ci_feedback_before_an_explicit_new_admi
             checks: SourceChecks::Pending
         }
     ));
-    let failed = provider
-        .inspect_review(&review(), SourceDeliveryCredential::token("test-token"))
+    let (failed, membership) = provider
+        .inspect_review_with_queue(&review(), SourceDeliveryCredential::token("test-token"))
         .await
         .assert_value();
+    assert_eq!(membership, Some(false));
     let SourceReviewState::Open {
         checks: SourceChecks::Failed { diagnostic },
     } = failed.state

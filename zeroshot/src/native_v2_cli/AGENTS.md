@@ -3,6 +3,8 @@
 - Define flags and help in the [Clap parser](parser.rs). Keep terminal rendering separate from
   structured output used by scripts and the SDK. Regenerate and check the CLI reference using the
   [documented commands](../../../CONTRIBUTING.md#generated-files).
+- Run named-target CLI regressions with `cargo test -p zeroshot --lib native_v2_target::`
+  and verify a nonzero test count. They live under `native_v2_cli::process`, not the binary test target.
 - Resolve the source revision for repository-mode submissions to named targets. Managed file
   workspaces skip Git source selection. Keep target registration independent of a repository.
   Gate new operations on their advertised discovery capability. [Target contracts](../../../docs/reference/target-runtime.md)
@@ -23,6 +25,9 @@
   checkpoint ID. Reject retired physical selectors. Reconnect from the opaque durable cursor.
   Local `history` and `history --definition` read stored data
   without starting a controller. [Inspection tests](../../tests/native_v2_cli_portable/inspection/)
+- Keep local control connections uninitialized until the caller sends its request. Send private
+  force-stop on the accepted connection; handle Windows pipe contention within the existing
+  connection deadline. [Control connection tests](local/inspection/request_tests.rs)
 - Preserve the [two-executable archive layout](../../../docs/zeroshot-distribution.md#targets).
   Verify archive and managed skill assets against the same release manifest before replacement.
   Preserve locally edited skills and respect `ZEROSHOT_SKIP_SKILLS=1`.

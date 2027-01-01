@@ -124,6 +124,13 @@ pub struct PendingRequest {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct RunSnapshot {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inbox_retired: bool,
+    /// Last committed change to the complete inbox frontier, even when it became empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox_frontier_cut: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox_acknowledged_cut: Option<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub answer_subjects: BTreeMap<openengine_cluster_protocol::VectorId, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -195,7 +202,7 @@ impl RunSnapshot {
         for state in self
             .execution_seed
             .iter()
-            .filter_map(|execution| execution.delivery_state.as_ref())
+            .filter_map(|execution| execution.delivery_checkpoint())
             .chain(
                 self.executions
                     .values()
@@ -249,6 +256,9 @@ impl RunSnapshot {
         size: RunSize,
     ) -> Self {
         Self {
+            inbox_retired: false,
+            inbox_frontier_cut: None,
+            inbox_acknowledged_cut: None,
             answer_subjects: BTreeMap::new(),
             public_run_id: None,
             run_id,
@@ -274,6 +284,23 @@ impl RunSnapshot {
             token_usage: None,
             failure_context: None,
         }
+    }
+
+    /// Admission excludes overlapping Git deliveries. New dispatches follow all seed IDs, so
+    /// the newest delivery visit wins, even when a producer's wall clock moves backwards.
+    pub(crate) fn delivery_status(
+        &self,
+    ) -> Option<Box<openengine_cluster_protocol::DeliveryStatus>> {
+        self.executions
+            .values()
+            .rev()
+            .find_map(|node| node.delivery_progress.clone())
+            .or_else(|| {
+                self.execution_seed
+                    .iter()
+                    .rev()
+                    .find_map(|prior| prior.delivery_progress().cloned().map(Box::new))
+            })
     }
 
     pub(crate) fn delivery_receipt(&self) -> Option<Value> {
@@ -325,11 +352,15 @@ pub struct PrimaryGraphCompletion {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct NodeSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_retry_at: Option<UnixTimestampMillis>,
     /// Recording time of the event at `started_at`, independent of its ordering cursor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_recorded_at: Option<UnixTimestampMillis>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_state: Option<crate::native_v2_contract::DeliveryCheckpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_progress: Option<Box<openengine_cluster_protocol::DeliveryStatus>>,
     pub reference: ExecutionRef,
     pub occurrence: StructuralOccurrence,
     pub attempt: PositiveInteger,
@@ -347,6 +378,7 @@ impl NodeSnapshot {
             NodeState::Completed { outcome, .. } => Some(outcome),
             NodeState::Active
             | NodeState::SuspendedWait { .. }
+            | NodeState::SuspendedInbox { .. }
             | NodeState::SuspendedRequest { .. }
             | NodeState::Voided { .. } => None,
         }
@@ -359,6 +391,9 @@ pub enum NodeState {
     Active,
     /// No process remains; the continuation may settle this wait only once its due time is reached.
     SuspendedWait {
+        at: Cursor,
+    },
+    SuspendedInbox {
         at: Cursor,
     },
     SuspendedRequest {
@@ -377,6 +412,14 @@ pub enum NodeState {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
 pub enum RunEvent {
+    InboxFrontierRetired,
+    /// A host acknowledgment is durable independently of subsequent sibling work.
+    InboxFrontierAcknowledged {
+        ledger_cut: u64,
+    },
+    /// A stale reply requires a new committed cut, never a synthetic RPC counter.
+    InboxFrontierRefresh,
+
     /// Private winner correlation, committed in the same transaction as the public answer.
     AnswerActorRecorded {
         request_id: openengine_cluster_protocol::VectorId,
@@ -395,6 +438,11 @@ pub enum RunEvent {
     /// Used node instances imported independently of checkpoint prerequisites.
     NodeInstancesReserved {
         through: u64,
+    },
+    /// Public facts from a delivery execution. Never a merge, retry or recovery authority.
+    DeliveryProgress {
+        execution: ExecutionId,
+        status: Box<openengine_cluster_protocol::DeliveryStatus>,
     },
     DeliveryState {
         execution: ExecutionId,
@@ -470,6 +518,7 @@ pub enum RunEvent {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SafeLogStream {
+    ProviderRetry(Option<openengine_cluster_protocol::UnixTimestampMillis>),
     Output,
     Error,
     System,

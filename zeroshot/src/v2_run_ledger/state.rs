@@ -53,6 +53,15 @@ pub(crate) fn validate_event(event: &RunEvent) -> Result<(), RunLedgerError> {
             .validate()
             .map_err(|_| RunLedgerError::InvalidEvent("vector record identity is out of bounds"))?;
     }
+    // Internally constructed events must round-trip through strict durable decoding too.
+    let progress = match event {
+        RunEvent::DeliveryProgress { status, .. } => Some(status.as_ref()),
+        RunEvent::PriorExecution { execution } => execution.delivery_progress(),
+        _ => None,
+    };
+    if progress.is_some_and(|status| !status.is_valid()) {
+        return Err(RunLedgerError::InvalidEvent("invalid delivery observation"));
+    }
     let maximum = match event {
         RunEvent::PriorExecution { execution } if execution.branch.is_some() => {
             super::MAX_REPLAY_BYTES - 1024
@@ -169,9 +178,38 @@ pub(crate) fn apply_event(
         return Err(RunLedgerError::InvalidEvent("run is suspended"));
     }
     validate_event(event)?;
+    let before = crate::native_v2_request::inbox::active_holds(snapshot);
     apply_event_kind(snapshot, event, sequence)?;
+    if before != crate::native_v2_request::inbox::active_holds(snapshot)
+        || matches!(event, RunEvent::InboxFrontierRefresh)
+    {
+        snapshot.inbox_frontier_cut = Some(sequence);
+    }
     snapshot.cursor = cursor_for(sequence);
     Ok(())
+}
+
+fn apply_inbox_frontier(
+    snapshot: &mut RunSnapshot,
+    event: &RunEvent,
+) -> Result<(), RunLedgerError> {
+    match event {
+        RunEvent::InboxFrontierRetired => {
+            snapshot.inbox_retired = true;
+            Ok(())
+        }
+        RunEvent::InboxFrontierAcknowledged { ledger_cut } => {
+            if Some(*ledger_cut) != snapshot.inbox_frontier_cut {
+                return Err(RunLedgerError::InvalidEvent(
+                    "inbox acknowledgment has a stale cut",
+                ));
+            }
+            snapshot.inbox_acknowledged_cut = Some(*ledger_cut);
+            Ok(())
+        }
+        RunEvent::InboxFrontierRefresh => Ok(()),
+        _ => Err(RunLedgerError::InvalidEvent("expected inbox event")),
+    }
 }
 
 fn apply_event_kind(
@@ -180,6 +218,9 @@ fn apply_event_kind(
     sequence: u64,
 ) -> Result<(), RunLedgerError> {
     match event {
+        RunEvent::InboxFrontierRetired
+        | RunEvent::InboxFrontierAcknowledged { .. }
+        | RunEvent::InboxFrontierRefresh => apply_inbox_frontier(snapshot, event),
         RunEvent::RequestPrepared { .. } | RunEvent::FinalArtifactsPublished { .. } => {
             apply_publication_event(snapshot, event)
         }
@@ -203,6 +244,15 @@ fn apply_event_kind(
             },
             sequence,
         ),
+        RunEvent::DeliveryProgress { execution, status } => {
+            require_active_execution(snapshot, *execution)?;
+            let node = snapshot
+                .executions
+                .get_mut(execution)
+                .ok_or(RunLedgerError::InvalidEvent("missing delivery execution"))?;
+            node.delivery_progress = Some(status.clone());
+            Ok(())
+        }
         RunEvent::DeliveryState { execution, state } => {
             require_active_execution(snapshot, *execution)?;
             let node = snapshot
@@ -247,16 +297,7 @@ fn apply_event_kind(
         } => {
             apply_primary_graph_completed(snapshot, result, *auxiliary_pending, delivery_execution)
         }
-        RunEvent::SuspendRequested => {
-            require_running(snapshot)?;
-            if snapshot.suspend_requested {
-                return Err(RunLedgerError::InvalidEvent(
-                    "suspension was already requested",
-                ));
-            }
-            snapshot.suspend_requested = true;
-            Ok(())
-        }
+        RunEvent::SuspendRequested => apply_suspend_requested(snapshot),
         RunEvent::Suspended { suspension } => apply_suspension(snapshot, suspension),
         RunEvent::Vector { vector } => apply_vector_event(snapshot, vector),
         RunEvent::AnswerActorRecorded {
@@ -277,6 +318,17 @@ fn apply_event_kind(
         RunEvent::ForceStopRequested => apply_force_stop(snapshot),
         RunEvent::Terminal { result } => apply_terminal(snapshot, result),
     }
+}
+
+fn apply_suspend_requested(snapshot: &mut RunSnapshot) -> Result<(), RunLedgerError> {
+    require_running(snapshot)?;
+    if snapshot.suspend_requested {
+        return Err(RunLedgerError::InvalidEvent(
+            "suspension was already requested",
+        ));
+    }
+    snapshot.suspend_requested = true;
+    Ok(())
 }
 
 fn apply_vector_event(
@@ -453,6 +505,9 @@ fn apply_run_started(snapshot: &mut RunSnapshot, sequence: u64) -> Result<(), Ru
             openengine_cluster_protocol::RunSuspension::Request { .. } => {
                 NodeState::SuspendedRequest { at: at.clone() }
             }
+            openengine_cluster_protocol::RunSuspension::Inbox { .. } => {
+                NodeState::SuspendedInbox { at: at.clone() }
+            }
             openengine_cluster_protocol::RunSuspension::Wait { .. } => {
                 NodeState::SuspendedWait { at: at.clone() }
             }
@@ -477,6 +532,8 @@ fn apply_run_started(snapshot: &mut RunSnapshot, sequence: u64) -> Result<(), Ru
                 started_recorded_at: None,
                 state,
                 delivery_state: None,
+                provider_retry_at: None,
+                delivery_progress: prior.delivery_progress().cloned().map(Box::new),
                 failure_diagnostic: false,
             },
         );
@@ -512,6 +569,8 @@ fn apply_node_started(
         NodeSnapshot {
             started_recorded_at: None,
             delivery_state: None,
+            provider_retry_at: None,
+            delivery_progress: None,
             reference: reference.clone(),
             occurrence: occurrence.clone(),
             attempt,
@@ -611,6 +670,11 @@ fn apply_branch_parked(
         return Err(RunLedgerError::InvalidEvent("invalid branch suspension"));
     }
     match (hold, &node.state) {
+        (openengine_cluster_protocol::RunSuspension::Inbox { .. }, NodeState::Active) => {
+            node.state = NodeState::SuspendedInbox {
+                at: cursor_for(sequence),
+            };
+        }
         (openengine_cluster_protocol::RunSuspension::Wait { .. }, NodeState::Active) => {
             node.state = NodeState::SuspendedWait {
                 at: cursor_for(sequence),
@@ -657,13 +721,19 @@ fn apply_safe_log(
 ) -> Result<(), RunLedgerError> {
     if let RunEvent::SafeLog {
         execution: Some(id),
+        stream,
         ..
     } = event
-        && !snapshot.executions.contains_key(id)
     {
-        return Err(RunLedgerError::InvalidEvent(
-            "log references an unknown execution",
-        ));
+        let node = snapshot
+            .executions
+            .get_mut(id)
+            .ok_or(RunLedgerError::InvalidEvent(
+                "log references an unknown execution",
+            ))?;
+        if let super::SafeLogStream::ProviderRetry(at) = stream {
+            node.provider_retry_at = *at;
+        }
     }
     apply_failure_diagnostic(snapshot, event, sequence)
 }
@@ -736,6 +806,7 @@ fn diagnostic_execution(
                 ))?;
             node.failure_diagnostic |= kind == FailureDiagnosticKind::Failure;
             Ok(Some(ActiveExecution {
+                provider_retry_at: None,
                 started_at: None,
                 execution: node
                     .reference

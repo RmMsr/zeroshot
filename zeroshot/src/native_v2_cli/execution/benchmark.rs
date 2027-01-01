@@ -96,6 +96,7 @@ where
         run_id: run_id.clone(),
         kind: DurableFollowKind::Watch,
         initial_cursor: None,
+        through_cursor: None,
         execution: None,
     };
     // The follow reports the end at once, but for a local run it reconnects without a limit and

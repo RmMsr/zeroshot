@@ -43,7 +43,7 @@ pub(super) fn expected(fixture: &Fixture) -> Value {
         },
         "nodes": {"worker": {
             "harness": "codex",
-            "harnessVersion": "0.155.0",
+            "harnessVersion": "0.178.0",
             "provider": "openai",
             "model": "gpt-5.6",
             // Codex names no model, and the requested one is no substitute.
@@ -121,7 +121,7 @@ fn only_a_condition_changes_the_fingerprint() {
     graph["root"]["children"][0]["instructions"] = json!("Work in another way.");
     fixture.write("graph.json", &graph);
     assert_new("graph");
-    fixture.codex_version("0.156.0");
+    fixture.codex_version("0.179.0");
     assert_new("harness version");
 }
 

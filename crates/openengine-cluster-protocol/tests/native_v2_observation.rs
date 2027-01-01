@@ -10,6 +10,9 @@ mod wire_contract;
 #[path = "native_v2_observation/checkpoint_opt_out.rs"]
 mod checkpoint_opt_out;
 
+#[path = "native_v2_observation/delivery.rs"]
+mod delivery;
+
 #[path = "native_v2_observation/profile_imports.rs"]
 mod profile_imports;
 
@@ -44,6 +47,7 @@ fn execution(value: &str) -> ExecutionRef {
 
 fn active(execution_ref: &str, node: &str) -> ActiveExecution {
     ActiveExecution {
+        provider_retry_at: None,
         started_at: None,
         map_indices: Vec::new(),
         execution: execution(execution_ref),
@@ -90,6 +94,7 @@ fn graph_result_round_trips_only_in_unfinished_started_phases() {
 #[test]
 fn status_exposes_every_parallel_execution_without_private_identity() {
     let mut result = RunStatusResult {
+        delivery_status: None,
         workspace: None,
 
         steering: Default::default(),
@@ -183,6 +188,9 @@ fn watch_and_logs_use_required_run_id_and_exclusive_resume_cursor() {
     );
 
     let logs = RunLogsParams {
+        no_follow: false,
+        tail: None,
+        through_cursor: None,
         part_id: None,
         run_id: RunId::new("run-1"),
         from_cursor: Some(Cursor::new("v2:7")),
@@ -233,6 +241,7 @@ fn durable_events_carry_run_and_stable_cursor() {
         "passed": true
     });
     let watch = RunWatchEventNotification {
+        delivery_status: None,
         workspace: None,
 
         recorded_at: None,
@@ -370,6 +379,7 @@ fn force_is_the_only_stop_shape_and_returns_durable_status() {
         source: Some(source()),
         size: RunSize::new("medium").assert_value(),
         at_cursor: Cursor::new("v2:10"),
+        delivery_status: None,
         status: RunStatus::Stopping {
             graph_result: None,
             active_executions: vec![active("opaque-verifier-b", "verify-b")],
@@ -415,6 +425,7 @@ fn controller_availability_is_optional_observation_metadata() {
             at_cursor: Cursor::new("v2:7"),
             status: running_status(),
             workspace_recovery: Default::default(),
+            delivery_status: None,
             controller: Some(ControllerObservation {
                 state,
                 observed_at: UnixTimestampMillis::new(1_794_470_707_000).assert_value(),
@@ -709,4 +720,31 @@ fn rust_clients_construct_and_inspect_a_run_using_its_public_identity() {
         serde_json::to_value(receipt).assert_value(),
         json!({ "runId": run })
     );
+}
+
+#[test]
+fn log_selection_is_opt_in_bounded_and_preserves_legacy_requests() {
+    let run = RunId::new("run-logs");
+    let params = RunLogsParams::new(run.clone());
+    assert_eq!(
+        serde_json::to_value(&params).unwrap(),
+        json!({"runId":"run-logs"})
+    );
+    for n in [0, 10001, u32::MAX] {
+        let mut params = params.clone();
+        params.tail = Some(n);
+        assert!(params.validate().is_err());
+    }
+    for n in [1, 20, 10000] {
+        let mut selected = params.clone();
+        selected.tail = Some(n);
+        selected.no_follow = true;
+        assert!(selected.validate().is_ok());
+        assert!(selected.selects_history());
+        assert_eq!(
+            serde_json::from_value::<RunLogsParams>(serde_json::to_value(&selected).unwrap())
+                .unwrap(),
+            selected
+        );
+    }
 }

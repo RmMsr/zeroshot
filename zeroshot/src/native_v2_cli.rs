@@ -16,8 +16,8 @@ use openengine_cluster_protocol::{
     ConnectionScope, ConnectionSetRequest, Cursor, EnvironmentVariableName, ExecutionRef,
     IdempotencyKey, Stack, StackDelivery, StackId, StackRunRequest, StackSource,
     RunAttachEventNotification, RunAttachParams, RunConnectionRequirements, RunConnectionValues,
-    RunForceParams, RunId, RunListParams, RunLogEventNotification, RunLogsParams, RunProfile,
-    RunProfileDefaultRequest, RunProfileDefaultResult, RunProfileDeleteResult,
+    RunForceParams, RunId, HostedRunListPageParams, RunLogEventNotification, RunLogsParams,
+    RunProfile, RunProfileDefaultRequest, RunProfileDefaultResult, RunProfileDeleteResult,
     RunProfileListRequest, RunProfileListResult, RunProfileMutationResult, RunProfileName,
     RunProfileSelector, RunProfileSetRequest, RunStatusParams, RunTitle, RunWatchParams,
     ResolvedSource, SourceBranchId, SourceForgeBaseUrl, SourceForgeProviderId, SourceRepositoryId,
@@ -37,6 +37,12 @@ use crate::native_v2_supervisor::RunEnvironmentError;
 #[path = "native_v2_templates.rs"]
 mod templates;
 pub use templates::{BuiltinGraphTemplate, TemplateDelivery};
+
+#[path = "process.rs"]
+mod process;
+pub(crate) use process::native_v2_target;
+#[doc(hidden)]
+pub use process::run_process;
 
 #[path = "native_v2_cli/oecp.rs"]
 pub mod oecp;
@@ -63,9 +69,17 @@ pub use definition::DefinitionErrors;
 
 #[path = "native_v2_cli/parser.rs"]
 mod parser;
+mod registration;
+pub use registration::{OptionalCapability, RunnerPolicy};
 
 pub mod files;
 pub use files::{FileCommand, FileCommandTransfer};
+mod environments;
+mod management;
+mod runners;
+pub use environments::{EnvironmentCommand, RunEnvironmentInput, SavedEnvironment};
+pub use management::{ManagementOptions, ManagementRequest, ManagementResponse};
+pub use runners::RunnerCommand;
 mod delegations;
 mod profiles;
 pub use delegations::{DelegationAction, DelegationCommand, DelegationResult};
@@ -96,7 +110,7 @@ pub use execution::{
     try_execute_native_v2_preflight_with_terminal, try_execute_native_v2_static,
     try_execute_native_v2_static_with_terminal,
 };
-pub use parser::{Cli, parse_native_v2_args};
+pub use parser::{Cli, WorldRenderArgs, parse_native_v2_args};
 
 mod acp;
 pub use acp::{AcpServeError, serve_local_acp};
@@ -105,8 +119,49 @@ pub use acp::{AcpServeError, serve_local_acp};
 #[path = "native_v2_cli/tests.rs"]
 mod tests;
 
+/// Whether an implicit image login can satisfy this lane without overriding
+/// an authored harness configuration or a declared credential.
+#[must_use]
+pub fn image_login_compatible(
+    binding: &openengine_cluster_protocol::NodeRuntimeBinding,
+    default: &openengine_cluster_protocol::RuntimeLane,
+) -> bool {
+    let openengine_cluster_protocol::NodeRuntimeBinding::Agent {
+        lane,
+        connections,
+        harness_config,
+        ..
+    } = binding
+    else {
+        return false;
+    };
+    let effective = lane.as_ref().unwrap_or(default);
+    effective.harness_name() == "codex"
+        && effective.provider_name() == "openai"
+        && harness_config.is_none()
+        && !connections
+            .environment_names()
+            .any(|field| crate::native_v2_codex::auth_conflict(field.as_str()))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, clap::Subcommand)]
+pub enum TargetQueueCommand {
+    /// List pending submissions and restart the local dispatcher if needed.
+    List,
+    /// Cancel one pending submission by its run ID.
+    Cancel {
+        run_id: String,
+        /// Clear a stopping entry only after verifying the attempt cannot start or still be running.
+        #[arg(long)]
+        confirmed_stopped: bool,
+    },
+    #[command(hide = true)]
+    Dispatch,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TargetAdd {
+    pub allow_offline: bool,
     pub name: String,
     pub url: String,
     pub direct: bool,
@@ -142,6 +197,34 @@ pub struct TargetServe {
     pub storage: PathBuf,
     pub operator_diagnostics_json: bool,
     pub bootstrap_key_file: Option<PathBuf>,
+    pub reverse: Option<ReverseTargetConfig>,
+}
+
+/// A one-use credential. Never include the argument value in command diagnostics.
+#[derive(Clone, Eq, PartialEq)]
+pub struct EnrollmentCode(std::ffi::OsString);
+
+impl From<std::ffi::OsString> for EnrollmentCode {
+    fn from(value: std::ffi::OsString) -> Self {
+        Self(value)
+    }
+}
+
+impl fmt::Debug for EnrollmentCode {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("[REDACTED]")
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReverseTargetConfig {
+    pub registration: Option<uuid::Uuid>,
+    pub enrollment_code: Option<EnrollmentCode>,
+    pub policy: RunnerPolicy,
+    pub origin: String,
+    pub enrollment_file: Option<PathBuf>,
+    pub contained: bool,
+    pub rotate: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -173,6 +256,7 @@ pub enum LocalWorktreeBase {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RunCommand {
+    pub requests: Option<openengine_cluster_protocol::RunRequests>,
     pub controller: local::LocalControllerMode,
     pub target: Option<String>,
     pub cwd: Option<PathBuf>,
@@ -245,12 +329,6 @@ impl RunRepository {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum RunEnvironmentInput {
-    File(PathBuf),
-    Empty,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RunRuntime {
     Exact(PathBuf),
     Uniform(PathBuf),
@@ -264,6 +342,8 @@ pub enum RunRuntime {
 /// [`openengine_cluster_protocol::TargetRunRequest`]; local runs snapshot the current workspace.
 #[derive(Clone, PartialEq)]
 pub struct PreparedRunRequest {
+    pub environment_ref: Option<SavedEnvironment>,
+    pub requests: Option<openengine_cluster_protocol::RunRequests>,
     pub run_id: RunId,
     pub intent: TargetRunIntent,
     pub connections: RunConnectionValues,
@@ -419,6 +499,8 @@ pub struct RunWatchCommand {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RunLogsCommand {
+    pub no_follow: bool,
+    pub tail: Option<u32>,
     pub run: RunSelector,
     pub after: Option<Cursor>,
     pub execution: Option<ExecutionRef>,
@@ -477,6 +559,7 @@ pub enum NativeV2CliCommand {
     },
     Update,
     TargetAdd(TargetAdd),
+    TargetQueue(TargetQueueCommand),
     TargetList {
         json: bool,
     },
@@ -492,7 +575,22 @@ pub enum NativeV2CliCommand {
         name: String,
         json: bool,
     },
+    Runner(RunnerCommand),
+    Environment(EnvironmentCommand),
     Delegation(DelegationCommand),
+    WorldRender(WorldRenderArgs),
+    World {
+        /// None with `all == true` means explicit broad discovery; None with `all == false`
+        /// means hosted/feed-only mode (e.g. `zeroshot world --target platform`).
+        path: Option<PathBuf>,
+        all: bool,
+        include_agents: bool,
+        no_open: bool,
+        port: Option<u16>,
+        factory_feeds: Vec<String>,
+        agent_feeds: Vec<String>,
+        target: Option<String>,
+    },
     Ui {
         listen: SocketAddr,
         target: Option<String>,
@@ -535,6 +633,7 @@ pub enum NativeV2CliCommand {
     Run(Box<RunCommand>),
     List {
         target: Option<String>,
+        params: HostedRunListPageParams,
     },
     Status(RunSelector),
     History(RunHistoryCommand),
@@ -596,7 +695,10 @@ impl NativeV2CliCommand {
         self.is_connection_operation()
             || self.is_profile_operation()
             || self.is_target_operation()
-            || matches!(self, Self::Delegation(_))
+            || matches!(
+                self,
+                Self::Delegation(_) | Self::Runner(_) | Self::Environment(_) | Self::Memory(_)
+            )
     }
 
     fn product_info(&self) -> Option<&str> {
@@ -695,6 +797,8 @@ pub enum NativeV2CliError {
     Randomness,
     #[error("GH_TOKEN is not a valid bounded GitHub credential")]
     GitHubToken,
+    #[error("run {} queued locally", .run_id.as_str())]
+    QueuedLocally { run_id: RunId },
     #[error("target operation failed: {0}")]
     Target(String),
     #[error("local controller operation failed: {0}")]
@@ -764,8 +868,38 @@ pub enum NativeV2CliError {
     OutputJson(#[from] serde_json::Error),
 }
 
+impl NativeV2CliError {
+    /// The executor declined admission because its single slot is occupied.
+    #[must_use]
+    pub fn is_target_busy(&self) -> bool {
+        matches!(self, Self::Remote { code, details: Some(details), .. }
+            if code == "target.busy" && details["httpStatus"] == 409)
+    }
+
+    /// The target explicitly declined this submission before admission. Generic
+    /// HTTP errors may come from a relay after the target accepted the request.
+    #[must_use]
+    pub fn is_run_rejected(&self) -> bool {
+        matches!(self, Self::Remote { code, details: Some(details), .. }
+            if code == openengine_cluster_protocol::TARGET_RUN_REJECTED_CODE && details["httpStatus"] == 400)
+    }
+
+    /// True for explicit run-status absence. A missing HTTP route or a failed
+    /// transport is not evidence that an earlier submission was rejected.
+    #[must_use]
+    pub fn is_run_not_found(&self) -> bool {
+        matches!(self, Self::RunNotFound { .. })
+            || matches!(self, Self::Remote { code, details, .. }
+                if code == openengine_cluster_protocol::NOT_FOUND &&
+                    details.as_ref().and_then(|value| value.get("httpStatus")).is_none())
+    }
+}
+
 #[async_trait]
 pub trait CliSubscription<E>: Send {
+    fn log_replay(&self) -> Option<openengine_cluster_protocol::RunLogsResult> {
+        None
+    }
     async fn next(&mut self) -> Result<Option<CliSubscriptionItem<E>>, NativeV2CliError>;
 }
 
@@ -794,6 +928,16 @@ impl DetachSignal for NeverDetach {
 
 #[async_trait]
 pub trait NativeV2CliBackend: Send + Sync {
+    async fn memory_export(
+        &self,
+        _target: Option<&str>,
+        _request: openengine_cluster_protocol::MemoryExportRequest,
+    ) -> Result<openengine_cluster_protocol::MemoryExportResponse, NativeV2CliError> {
+        Err(NativeV2CliError::Target(
+            "target does not advertise openengine.memory-export/v1".into(),
+        ))
+    }
+
     type Watch: CliSubscription<CliRunWatchEventNotification>;
     type Logs: CliSubscription<RunLogEventNotification>;
     type Attach: CliSubscription<RunAttachEventNotification>;
@@ -867,6 +1011,16 @@ pub trait NativeV2CliBackend: Send + Sync {
         Ok(ConnectionScope::User)
     }
 
+    async fn management(
+        &self,
+        _target: &str,
+        _request: ManagementRequest,
+    ) -> Result<ManagementResponse, NativeV2CliError> {
+        Err(NativeV2CliError::Target(
+            "target does not support this management operation".to_owned(),
+        ))
+    }
+
     async fn delegation(
         &self,
         _command: DelegationCommand,
@@ -923,6 +1077,18 @@ pub trait NativeV2CliBackend: Send + Sync {
         request: RunProfileListRequest,
     ) -> Result<CliProfileListResult, NativeV2CliError> {
         self.profile_list(target, request).await.map(Into::into)
+    }
+
+    async fn defers_provider_access(&self, _target: &str) -> Result<bool, NativeV2CliError> {
+        Ok(false)
+    }
+
+    async fn validate_runtime_capabilities(
+        &self,
+        _target: &str,
+        runtime: &openengine_cluster_protocol::RuntimePlan,
+    ) -> Result<(), NativeV2CliError> {
+        Err(unsupported_runtime(runtime))
     }
 
     async fn validate_profile_imports(&self, _target: &str) -> Result<(), NativeV2CliError> {
@@ -1007,7 +1173,7 @@ pub trait NativeV2CliBackend: Send + Sync {
     async fn run_list(
         &self,
         target: Option<&str>,
-        params: RunListParams,
+        params: HostedRunListPageParams,
     ) -> Result<CliRunListResult, NativeV2CliError>;
     async fn run_status(
         &self,
@@ -1270,6 +1436,15 @@ pub trait NativeV2CliBackend: Send + Sync {
     }
 }
 
+fn unsupported_runtime(runtime: &openengine_cluster_protocol::RuntimePlan) -> NativeV2CliError {
+    let kind = if runtime.global_agents().postmortem.runtime.is_some() {
+        openengine_cluster_protocol::POSTMORTEM_RUNTIME_KIND
+    } else {
+        openengine_cluster_protocol::SCRIPT_BINDINGS_KIND
+    };
+    NativeV2CliError::Target(format!("target does not advertise {kind}"))
+}
+
 impl NativeV2CliError {
     pub(crate) fn is_disconnected(&self) -> bool {
         matches!(self, Self::Disconnected | Self::TargetTransport { .. })
@@ -1287,4 +1462,53 @@ pub fn merge_resume_requirements(
     runtime: &openengine_cluster_protocol::RunResumeRuntime,
 ) -> RunConnectionRequirements {
     crate::native_v2_runtime_config::merge_requirements(base, runtime)
+}
+
+#[cfg(test)]
+impl RunCommand {
+    fn fixture(title: RunTitle, selection: RunSelection) -> RunCommand {
+        RunCommand {
+            requests: None,
+            workspace: None,
+            controller: Default::default(),
+            environment: None,
+            target: None,
+            cwd: None,
+            worktree: None,
+            source_connection: None,
+            source_forge: None,
+            title,
+            input: "input.json".into(),
+            selection,
+            repository: None,
+            branch: None,
+            revision: None,
+            detach: false,
+            validate_only: false,
+            submission_key: None,
+            forward_github_token: false,
+        }
+    }
+}
+
+#[cfg(test)]
+impl PreparedRunRequest {
+    fn fixture(run_id: RunId, intent: TargetRunIntent) -> Self {
+        Self {
+            memory_identity: None,
+            environment_ref: None,
+            run_id,
+            intent,
+            requests: None,
+            connections: Default::default(),
+            github_token: None,
+            git_credentials: None,
+            cwd: None,
+            worktree: None,
+            source_connection: None,
+            source: None,
+            context_sources: Vec::new(),
+            profile: None,
+        }
+    }
 }

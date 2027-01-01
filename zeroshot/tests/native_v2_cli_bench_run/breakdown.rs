@@ -161,8 +161,9 @@ fn a_repeated_attempt_is_no_loop_retry() {
     let mut graph = fixture.read("graph.json");
     graph["root"]["children"][0]["body"]["children"][1]["attempts"] = json!(2);
     fixture.write("graph.json", &graph);
-    // The second turn is the check of the first round.
-    fixture.agent("[ \"$TURN\" != 2 ] || exit 1");
+    // The second turn is the check of the first round. The adapter itself resumes a session that was
+    // cut once, so only a second cut makes the attempt fail and the graph repeat it.
+    fixture.agent("case \"$TURN\" in 2|3) exit 1 ;; esac");
 
     let stored = fixture.sampled(&[]);
 

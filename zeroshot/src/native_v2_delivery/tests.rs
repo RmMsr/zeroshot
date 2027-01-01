@@ -52,6 +52,8 @@ mod local_branch;
 mod metadata;
 #[path = "tests/metadata_diagnostics.rs"]
 mod metadata_diagnostics;
+#[path = "tests/progress.rs"]
+mod progress;
 #[path = "tests/review_binding.rs"]
 mod review_binding;
 #[path = "tests/review_sync.rs"]
@@ -60,8 +62,6 @@ mod review_sync;
 mod routing;
 #[path = "tests/target_base.rs"]
 mod target_base;
-#[path = "tests/target_retry.rs"]
-mod target_retry;
 #[path = "tests/token_file.rs"]
 mod token_file;
 #[path = "tests/trusted_validation.rs"]
@@ -1007,7 +1007,7 @@ async fn rewritten_history_is_rejected_before_push() {
     let outcome = run_delivery(&repo, authority.clone(), 2, DeliveryMode::Merge).await;
 
     assert_delivery_signal(&outcome, DELIVERY_REPAIR_REQUIRED_LABEL);
-    assert!(outcome_diagnostic(&outcome).contains("rev-parse"));
+    assert!(outcome_diagnostic(&outcome).contains("merge-base"));
     assert!(!authority.pushed.load(Ordering::SeqCst));
     assert!(authority.review_requests().is_empty());
 }
@@ -1103,6 +1103,7 @@ async fn run_delivery_with_id(
 struct DeliveryExecution {
     outcome: WorkerOutcome,
     output: Vec<LiveOutput>,
+    progress: Vec<openengine_cluster_protocol::DeliveryStatus>,
 }
 
 async fn run_delivery_execution(
@@ -1250,10 +1251,26 @@ async fn run_with_adapter_token(
     pull_request_feedback: PullRequestFeedback,
     token: Option<&str>,
 ) -> DeliveryExecution {
-    let mut handle = start_with_adapter_token(request, adapter, pull_request_feedback, token).await;
+    let handle = start_with_adapter_token(request, adapter, pull_request_feedback, token).await;
+    let (outcome, output, progress) = collect_delivery_output(handle).await;
+    DeliveryExecution {
+        outcome: outcome.assert_value(),
+        output,
+        progress,
+    }
+}
+
+async fn collect_delivery_output(
+    mut handle: crate::native_v2_runner::NodeHandle,
+) -> (
+    Result<WorkerOutcome, NodeRunnerError>,
+    Vec<LiveOutput>,
+    Vec<openengine_cluster_protocol::DeliveryStatus>,
+) {
     let mut durable = handle.take_initial_output().assert_value();
     let drain = async {
         let mut output = Vec::new();
+        let mut progress = Vec::new();
         while let Ok(event) = durable.recv().await {
             match event {
                 crate::native_v2_runner::DurableNodeEvent::Output { output: event, .. } => {
@@ -1264,15 +1281,15 @@ async fn run_with_adapter_token(
                     .unwrap(),
                 crate::native_v2_runner::DurableNodeEvent::TokenUsage(_)
                 | crate::native_v2_runner::DurableNodeEvent::InvocationMeasured(_) => {}
+                crate::native_v2_runner::DurableNodeEvent::DeliveryProgress(status) => {
+                    progress.push(*status)
+                }
             }
         }
-        output
+        (output, progress)
     };
-    let (completion, output) = tokio::join!(handle.completion(), drain);
-    DeliveryExecution {
-        outcome: completion.assert_value().outcome,
-        output,
-    }
+    let (completion, (output, progress)) = tokio::join!(handle.completion(), drain);
+    (completion.map(|node| node.outcome), output, progress)
 }
 
 async fn start_with_adapter_token(
@@ -1462,3 +1479,6 @@ fn source_for_revision(revision: &str) -> Option<ResolvedSource> {
         revision: SourceRevisionId::new(revision).assert_value(),
     })
 }
+
+#[path = "tests/live_forges.rs"]
+mod live_forges;

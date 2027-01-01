@@ -91,6 +91,8 @@ impl Prepared {
                 run_id: RunId::new(RUN),
                 intent,
                 memory_identity: None,
+                environment_ref: None,
+                requests: None,
                 context_sources: Vec::new(),
                 git_credentials: None,
                 cwd: None,

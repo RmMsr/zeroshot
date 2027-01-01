@@ -35,6 +35,8 @@ use super::private_access::{PrivateTargetAccess, TargetBootstrapKey};
 
 #[path = "transport_files.rs"]
 mod files;
+#[path = "transport_memory.rs"]
+mod memory;
 pub use files::TargetFilesMount;
 
 #[path = "transport_history.rs"]
@@ -69,7 +71,8 @@ struct DirectTaskResolutionRequest {
 /// Concrete target-wide HTTP/WebSocket binding. Hosted access consumes bearer authority supplied
 /// by its host. Explicit direct access uses one static target identity and no Authorization.
 pub struct NativeV2TargetServer {
-    files: Option<TargetFilesMount>,
+    files: Option<files::MountedFiles>,
+    memory_export_enabled: bool,
     target: Arc<NativeV2TargetAuthority>,
     access: TargetServerAccess,
     oecp_endpoint: String,
@@ -84,6 +87,7 @@ enum TargetServerAccess {
         identity: ConnectionIdentity,
     },
     Direct(ConnectionIdentity),
+    Registered(ConnectionIdentity),
 }
 
 impl TargetServerAccess {
@@ -91,8 +95,12 @@ impl TargetServerAccess {
         match self {
             Self::Hosted(_) => TargetAuthentication::HostedOauth,
             Self::Private { .. } => TargetAuthentication::PrivateCapability,
-            Self::Direct(_) => TargetAuthentication::None,
+            Self::Direct(_) | Self::Registered(_) => TargetAuthentication::None,
         }
+    }
+
+    const fn private_tasks(&self) -> bool {
+        matches!(self, Self::Private { .. })
     }
 
     const fn permits_workspace_recovery(&self) -> bool {
@@ -115,6 +123,22 @@ impl NativeV2TargetServer {
         oecp_endpoint: impl Into<String>,
     ) -> Result<Self, TargetAuthorityError> {
         Self::new(target, TargetServerAccess::Direct(identity), oecp_endpoint)
+    }
+
+    /// Only the authenticated outbound carrier supplies connections to this server.
+    pub(crate) fn new_registered(
+        target: Arc<NativeV2TargetAuthority>,
+        identity: ConnectionIdentity,
+        oecp_endpoint: impl Into<String>,
+        staging: Option<&crate::native_v2_files::WorkspaceFiles>,
+    ) -> Result<Self, TargetAuthorityError> {
+        let mut server = Self::new(
+            target,
+            TargetServerAccess::Registered(identity),
+            oecp_endpoint,
+        )?;
+        server.files = staging.cloned().map(files::MountedFiles::Registered);
+        Ok(server)
     }
 
     pub fn new_private(
@@ -153,6 +177,7 @@ impl NativeV2TargetServer {
         validate_oecp_endpoint(&endpoint)?;
         Ok(Self {
             files: None,
+            memory_export_enabled: false,
             target,
             access,
             oecp_endpoint: endpoint,
@@ -230,7 +255,7 @@ impl NativeV2TargetServer {
             Ok(head) => head,
             Err(error) => return write_request_error(&mut stream, error).await,
         };
-        if head.path == "/native-v2/run" {
+        if matches!(head.path.as_str(), "/native-v2/run" | "/native-v2/v5/run") {
             let mut headers = vec![0; head.encoded_len];
             tokio::io::AsyncReadExt::read_exact(&mut stream, &mut headers).await?;
             return write_http_response(
@@ -238,7 +263,7 @@ impl NativeV2TargetServer {
                 HttpResponse::problem(
                     426,
                     "protocol.upgrade_required",
-                    "Upgrade the Zeroshot client: hosted runs v5 is required",
+                    "Upgrade the Zeroshot client: hosted runs v6 is required",
                 ),
             )
             .await;
@@ -288,9 +313,11 @@ impl NativeV2TargetServer {
         let binding = ConnectionBinding::new(
             Arc::new(TargetOecpBackend {
                 controller,
-                private_tasks: matches!(&self.access, TargetServerAccess::Private { .. }),
+                private_tasks: self.access.private_tasks(),
                 workspace_recovery: self.workspace_recovery(),
                 workspace_checkpoints: self.workspace_checkpoints(),
+                script_bindings: self.target.factory.supports_script_bindings(),
+                postmortem_runtime: self.target.factory.supports_postmortem_runtime(),
                 workspace_checkpoint_opt_out: self.target.supports_workspace_checkpoint_opt_out(),
                 run_suspension: self.target.supports_run_suspension(),
                 request_ask: self.target.supports_request_ask(),
@@ -316,6 +343,9 @@ impl NativeV2TargetServer {
     }
 
     async fn handle_post_http(&self, request: HttpRequest) -> HttpResponse {
+        if request.path == openengine_cluster_protocol::MEMORY_EXPORT_PATH {
+            return self.handle_memory_export(request).await;
+        }
         #[cfg(feature = "ui")]
         if profiles::is_profile_path(&request.path) {
             return self.handle_profile(request).await;
@@ -393,7 +423,9 @@ impl NativeV2TargetServer {
                     }
                 })
             }
-            TargetServerAccess::Direct(_) | TargetServerAccess::Private { .. } => {
+            TargetServerAccess::Direct(_)
+            | TargetServerAccess::Registered(_)
+            | TargetServerAccess::Private { .. } => {
                 openengine_cluster_protocol::bounded_json_from_slice(body)
             }
         }
@@ -443,10 +475,26 @@ impl NativeV2TargetServer {
             Ok(submission) => submission,
             Err(_) => return invalid_request_response("target run request is malformed"),
         };
+        if submission.requests.is_some() {
+            return invalid_request_response(
+                "private request routing requires an authenticated hosted invoker",
+            );
+        }
         if !is_canonical_uuid_v7(&submission.run_id) {
             return invalid_request_response("target run ID must be a canonical UUIDv7");
         }
-        match self.target.submit(submission).await {
+        let receipt = if matches!(self.access, TargetServerAccess::Registered(_)) {
+            // A dropped relay may lose the receipt. Complete the admission turn independently
+            // so replay of the submitted key always sees its durable result.
+            let target = self.target.clone();
+            let turn = target.submission_turn().await;
+            tokio::spawn(async move { target.submit_in_turn(submission, turn).await })
+                .await
+                .unwrap_or_else(|_| Err(TargetAuthorityError::unavailable("admission interrupted")))
+        } else {
+            self.target.submit(submission).await
+        };
+        match receipt {
             Ok(receipt) => HttpResponse::private_json(200, &receipt),
             Err(error) => run_error_response(error),
         }
@@ -501,13 +549,15 @@ impl NativeV2TargetServer {
                 ),
                 Err(error) => authority_error_response(error),
             },
-            TargetServerAccess::Direct(_) => HttpResponse::private_json(
-                200,
-                &TargetOecpSession {
-                    endpoint: self.oecp_endpoint.clone(),
-                    bearer_token: None,
-                },
-            ),
+            TargetServerAccess::Direct(_) | TargetServerAccess::Registered(_) => {
+                HttpResponse::private_json(
+                    200,
+                    &TargetOecpSession {
+                        endpoint: self.oecp_endpoint.clone(),
+                        bearer_token: None,
+                    },
+                )
+            }
         }
     }
 
@@ -533,7 +583,8 @@ impl NativeV2TargetServer {
     }
 
     fn workspace_checkpoints(&self) -> bool {
-        self.workspace_recovery() && self.target.supports_workspace_checkpoints()
+        (self.workspace_recovery() || matches!(self.access, TargetServerAccess::Registered(_)))
+            && self.target.supports_workspace_checkpoints()
     }
 
     fn discovery_document(&self) -> TargetDiscoveryDocument {
@@ -543,7 +594,20 @@ impl NativeV2TargetServer {
             .with_decision_models()
             .with_issue_references()
             .with_steering();
-        if self.files.is_some() {
+        if matches!(self.access, TargetServerAccess::Registered(_)) {
+            document.extensions.deferred_provider_access = Some(
+                openengine_cluster_protocol::TargetDeferredProviderAccessDiscovery {
+                    kind: openengine_cluster_protocol::DEFERRED_PROVIDER_ACCESS_KIND.to_owned(),
+                },
+            );
+        }
+        document.extensions.log_selection =
+            Some(openengine_cluster_protocol::TargetLogSelectionDiscovery {
+                kind: openengine_cluster_protocol::LOG_SELECTION_KIND.to_owned(),
+            });
+        document.extensions.memory_export = self.memory_export_discovery();
+        // Registered mounts receive staged copies only, not general library operations.
+        if self.files.is_some() && !matches!(self.access, TargetServerAccess::Registered(_)) {
             document.extensions.files = Some(openengine_cluster_protocol::TargetFilesDiscovery {
                 kind: openengine_cluster_protocol::TARGET_FILES_KIND.to_owned(),
             });
@@ -551,6 +615,7 @@ impl NativeV2TargetServer {
         if let Some(catalog) = self.target.run_sizes() {
             document = document.with_run_sizes(catalog);
         }
+        document.extensions.managed_mcp = self.target.factory.managed_mcp();
         if let Some(catalog) = self.target.runtime_harnesses() {
             document = document.with_runtime_harnesses(catalog);
         }
@@ -559,6 +624,12 @@ impl NativeV2TargetServer {
         }
         if self.target.supports_git_transport() {
             document = document.with_git_transport();
+        }
+        if self.target.factory.supports_script_bindings() {
+            document = document.with_script_bindings();
+        }
+        if self.target.factory.supports_postmortem_runtime() {
+            document = document.with_postmortem_runtime();
         }
         if self.target.factory.supports_resource_delivery() {
             document = document.with_resource_delivery();
@@ -588,6 +659,9 @@ impl NativeV2TargetServer {
         }
         if self.target.supports_request_ask() {
             document = document.with_request_ask().with_request_ids();
+        }
+        if self.target.supports_request_inbox() {
+            document = document.with_request_inbox();
         }
         if self.target.supports_run_suspension() {
             document = document.with_run_suspension();
@@ -646,7 +720,9 @@ impl NativeV2TargetServer {
                 access.authenticate(bearer).await?;
                 Ok(identity.clone())
             }
-            TargetServerAccess::Direct(identity) => Ok(identity.clone()),
+            TargetServerAccess::Direct(identity) | TargetServerAccess::Registered(identity) => {
+                Ok(identity.clone())
+            }
         }
     }
 }
@@ -695,6 +771,8 @@ struct TargetOecpBackend {
     private_tasks: bool,
     workspace_recovery: bool,
     workspace_checkpoints: bool,
+    script_bindings: bool,
+    postmortem_runtime: bool,
     workspace_checkpoint_opt_out: bool,
     run_suspension: bool,
     request_ask: bool,
@@ -953,7 +1031,7 @@ impl ClusterBackend for TargetOecpBackend {
         if !is_canonical_uuid_v7(&params.run_id) {
             return Err(workspace_recovery_invalid_run_id());
         }
-        prepare_resume_runtime(&mut params.runtime, self.workspace_checkpoint_opt_out)?;
+        self.prepare_resume_runtime(&mut params.runtime)?;
         if self.private_tasks {
             return self.controller.resume_requirements_private(params).await;
         }
@@ -988,7 +1066,7 @@ impl ClusterBackend for TargetOecpBackend {
             return Err(workspace_recovery_invalid_run_id());
         }
         if let Some(runtime) = &mut params.runtime {
-            prepare_resume_runtime(runtime, self.workspace_checkpoint_opt_out)?;
+            self.prepare_resume_runtime(runtime)?;
         }
         if self.private_tasks {
             let task = params.run_id.clone();
@@ -1036,15 +1114,34 @@ fn workspace_checkpoints_unavailable() -> BackendError {
     )
 }
 
-fn prepare_resume_runtime(
-    runtime: &mut openengine_cluster_protocol::RunResumeRuntime,
-    workspace_checkpoint_opt_out: bool,
-) -> Result<(), BackendError> {
-    crate::native_v2_hosting::prepare_contained_resume_runtime(
-        runtime,
-        workspace_checkpoint_opt_out,
-    )
-    .map_err(|error| BackendError::invalid_params(SCHEMA_VIOLATION, error.to_string(), None))
+impl TargetOecpBackend {
+    fn prepare_resume_runtime(
+        &self,
+        runtime: &mut openengine_cluster_protocol::RunResumeRuntime,
+    ) -> Result<(), BackendError> {
+        let refusal = |error: TargetAuthorityError| {
+            BackendError::invalid_params(SCHEMA_VIOLATION, error.to_string(), None)
+        };
+        match runtime {
+            openengine_cluster_protocol::RunResumeRuntime::Exact { runtime } => {
+                super::require_binding_support(
+                    runtime,
+                    self.script_bindings,
+                    self.postmortem_runtime,
+                )
+            }
+            openengine_cluster_protocol::RunResumeRuntime::Uniform { runtime } => {
+                super::require_postmortem_support(&runtime.global_agents, self.postmortem_runtime)
+            }
+        }
+        .map_err(refusal)?;
+        crate::native_v2_hosting::prepare_contained_resume_runtime(
+            runtime,
+            self.workspace_checkpoint_opt_out,
+            &self.controller.harnesses,
+        )
+        .map_err(refusal)
+    }
 }
 
 fn workspace_recovery_unavailable() -> BackendError {

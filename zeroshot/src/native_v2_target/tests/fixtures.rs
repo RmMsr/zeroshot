@@ -7,7 +7,7 @@ use openengine_cluster_client::{
 };
 use openengine_cluster_testkit::assertions::AssertValue;
 use openengine_cluster_protocol::{
-    RequestId, RunConnectionRequirements, RunForceParams, RunId, RunListParams,
+    RequestId, RunConnectionRequirements, RunForceParams, RunId, HostedRunListPageParams,
     RunLogEventNotification, RunLogsParams, ResolvedSource, RunStatusParams, RunSubmitResult,
     RunWatchParams, SourceBranchId, SourceRepositoryId, SourceRevisionId, SubscriptionId,
     TargetOecpSessionRequest,
@@ -365,7 +365,7 @@ impl TargetControlAuthority for FakeAuthority {
     async fn hosted_run_list(
         &self,
         _target: &TargetRecord,
-        _params: RunListParams,
+        _params: HostedRunListPageParams,
     ) -> Result<CliRunListResult, TargetAuthorityError> {
         Err(TargetAuthorityError::new(
             "fake hosted lifecycle is unavailable",
@@ -502,6 +502,7 @@ pub(super) fn target() -> TargetRecord {
 
 pub(super) fn hosted_target(name: &str, origin: impl Into<String>) -> TargetRecord {
     TargetRecord {
+        allow_offline: false,
         id: "11111111-1111-4111-8111-111111111111".to_owned(),
         name: name.to_owned(),
         origin: origin.into(),
@@ -511,8 +512,9 @@ pub(super) fn hosted_target(name: &str, origin: impl Into<String>) -> TargetReco
     }
 }
 
-pub(super) fn direct_target(origin: impl Into<String>) -> TargetRecord {
+pub(in super::super) fn direct_target(origin: impl Into<String>) -> TargetRecord {
     TargetRecord {
+        allow_offline: false,
         id: "11111111-1111-4111-8111-111111111111".to_owned(),
         name: "vm".to_owned(),
         origin: origin.into(),
@@ -545,6 +547,8 @@ pub(super) fn run_intent() -> TargetRunIntent {
 pub(super) fn run_request() -> PreparedRunRequest {
     PreparedRunRequest {
         memory_identity: None,
+        environment_ref: None,
+        requests: None,
         context_sources: Vec::new(),
         cwd: None,
         worktree: None,
@@ -569,9 +573,13 @@ pub(super) fn run_request() -> PreparedRunRequest {
     }
 }
 
-pub(super) fn exact_run_request() -> TargetRunRequest {
+pub(in super::super) fn exact_run_request() -> TargetRunRequest {
     let request = run_request();
     TargetRunRequest {
+        checkout_connection: None,
+        upstream_proxy: None,
+        github_token_checkout_only: false,
+        requests: None,
         run_id: request.run_id,
         submission: openengine_cluster_protocol::RunSubmission {
             profile_name: None,

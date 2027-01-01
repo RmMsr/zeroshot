@@ -27,6 +27,11 @@ impl ProductionCapsuleAllocator {
         Ok(PreparedDelivery {
             delivery,
             trusted: TrustedDeliveryCapabilities {
+                hosted_scripts: self.scripts(
+                    request.admitted,
+                    &prepared.filesystem,
+                    pending.process_pool,
+                )?,
                 issues: self.candidate_issue_delivery(request, pending).await?,
                 token: request.github_token.map(Arc::<str>::from),
                 validator,
@@ -121,7 +126,13 @@ impl ProductionCapsuleAllocator {
                     private_directory: &prepared.paths.runtime_home,
                     git_identity: Some(pending.git_identity),
                     local_environment: None,
-                    forge_network: self.config.forge_network.clone(),
+                    forge_network: {
+                        let mut network = self.config.forge_network.clone();
+                        network.extend(crate::native_v2_hosting::remote_proxy::environment(
+                            request.run_id,
+                        ));
+                        network
+                    },
                     required_capabilities: &capabilities,
                     named_refs_only: false,
                     operator_diagnostics: Some((

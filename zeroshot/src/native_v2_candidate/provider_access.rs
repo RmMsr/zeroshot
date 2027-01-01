@@ -27,8 +27,9 @@ pub(crate) fn materialize_provider_access_with_registry(
     placement: ProviderAccessPlacement,
     registry: &HarnessRegistry,
 ) -> Result<(), crate::harnesses::HarnessError> {
+    runtime.global_agents().postmortem.validate()?;
     let default_lane = runtime.lane();
-    for binding in runtime.nodes_mut().values_mut() {
+    for binding in runtime.execution_bindings_mut() {
         materialize_binding(binding, default_lane.clone(), placement, registry)?;
     }
     Ok(())
@@ -40,13 +41,21 @@ fn materialize_binding(
     placement: ProviderAccessPlacement,
     registry: &HarnessRegistry,
 ) -> Result<(), crate::harnesses::HarnessError> {
-    let NodeRuntimeBinding::Agent {
-        lane, connections, ..
-    } = binding
-    else {
+    let NodeRuntimeBinding::Agent { lane, .. } = binding else {
         return Ok(());
     };
     let effective_lane = lane.clone().unwrap_or(default_lane);
+    if registry.validate_chatgpt(binding, &effective_lane)? {
+        if placement == ProviderAccessPlacement::Local {
+            return Err(crate::harnesses::HarnessError::Configuration(
+                "For local runs, omit ChatGPT authentication options and use codex login".into(),
+            ));
+        }
+        return Ok(());
+    }
+    let NodeRuntimeBinding::Agent { connections, .. } = binding else {
+        unreachable!()
+    };
     let contract = registry
         .access(&effective_lane)
         .map_err(|error| crate::harnesses::HarnessError::Configuration(error.to_string()))?;
@@ -59,7 +68,7 @@ fn materialize_binding(
     Ok(())
 }
 
-fn supports_authored_access(
+pub(crate) fn supports_authored_access(
     connections: &DeclaredConnections,
     contract: ProviderAccessContract,
 ) -> bool {
@@ -127,11 +136,3 @@ fn fallback_fields(
 #[cfg(test)]
 #[path = "provider_access/tests.rs"]
 mod tests;
-
-pub(crate) fn materialize_provider_binding(
-    binding: &mut NodeRuntimeBinding,
-    lane: RuntimeLane,
-    placement: ProviderAccessPlacement,
-) -> Result<(), crate::harnesses::HarnessError> {
-    materialize_binding(binding, lane, placement, &HarnessRegistry::local())
-}

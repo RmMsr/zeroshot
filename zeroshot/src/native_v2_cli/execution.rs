@@ -4,8 +4,8 @@ use std::pin::Pin;
 
 use openengine_cluster_protocol::{
     Cursor, RunAttachParams, RunCheckpointsParams, RunDiscardWorkspaceParams, RunForceParams,
-    RunId, RunListParams, RunLogEventNotification, RunLogsParams, RunResumeParams, RunStatus,
-    RunStatusParams, RunWatchParams, SubscriptionCloseReason, TerminalResult,
+    RunId, HostedRunListPageParams, RunLogEventNotification, RunLogsParams, RunResumeParams,
+    RunStatus, RunStatusParams, RunWatchParams, SubscriptionCloseReason, TerminalResult,
 };
 use serde::Serialize;
 
@@ -120,9 +120,31 @@ where
         NativeV2CliCommand::File(_)
         | NativeV2CliCommand::Update
         | NativeV2CliCommand::TargetServe(_)
+        | NativeV2CliCommand::WorldRender(_)
+        | NativeV2CliCommand::World { .. }
         | NativeV2CliCommand::Ui { .. } => Err(NativeV2CliError::ProcessCommand),
         command => execute_run_operation(command, context, signal, output).await,
     }
+}
+
+fn render_targets(
+    targets: Vec<super::NamedTarget>,
+    json: bool,
+    output: &mut impl Write,
+) -> Result<(), NativeV2CliError> {
+    if json {
+        write_json(output, &targets)?;
+    } else {
+        writeln!(output, "Name\tKind\tOrigin")?;
+        for target in targets {
+            let kind = match target.kind {
+                super::NamedTargetKind::Hosted => "hosted",
+                super::NamedTargetKind::Direct => "direct",
+            };
+            writeln!(output, "{}\t{kind}\t{}", target.name, target.origin)?;
+        }
+    }
+    Ok(())
 }
 
 async fn execute_management<B: NativeV2CliBackend, W: Write>(
@@ -137,20 +159,22 @@ async fn execute_management<B: NativeV2CliBackend, W: Write>(
         return profiles::execute_profile(command, backend, output).await;
     }
     match command {
+        NativeV2CliCommand::Memory(command) => {
+            let request = command.export_request()?;
+            let super::MemoryCommand::List { target, .. } = command else {
+                return Err(NativeV2CliError::ProcessCommand);
+            };
+            let result = backend
+                .memory_export(target.as_deref(), request.clone())
+                .await?;
+            result
+                .validate(&request)
+                .map_err(|error| NativeV2CliError::Target(error.into()))?;
+            write_json(output, &result)?;
+            Ok(CliOutcome::Completed)
+        }
         NativeV2CliCommand::TargetList { json } => {
-            let targets = backend.target_list().await?;
-            if json {
-                write_json(output, &targets)?;
-            } else {
-                writeln!(output, "Name\tKind\tOrigin")?;
-                for target in targets {
-                    let kind = match target.kind {
-                        super::NamedTargetKind::Hosted => "hosted",
-                        super::NamedTargetKind::Direct => "direct",
-                    };
-                    writeln!(output, "{}\t{kind}\t{}", target.name, target.origin)?;
-                }
-            }
+            render_targets(backend.target_list().await?, json, output)?;
             Ok(CliOutcome::Completed)
         }
         NativeV2CliCommand::TargetRemove { name, json } => {
@@ -160,6 +184,14 @@ async fn execute_management<B: NativeV2CliBackend, W: Write>(
             } else {
                 writeln!(output, "Removed target {:?}.", receipt.name)?;
             }
+            Ok(CliOutcome::Completed)
+        }
+        NativeV2CliCommand::Runner(command) => {
+            super::runners::execute(command, backend, output).await?;
+            Ok(CliOutcome::Completed)
+        }
+        NativeV2CliCommand::Environment(command) => {
+            super::environments::execute(command, backend, output).await?;
             Ok(CliOutcome::Completed)
         }
         NativeV2CliCommand::Delegation(command) => {
@@ -799,10 +831,8 @@ where
     W: Write,
 {
     match command {
-        NativeV2CliCommand::List { target } => {
-            let result = backend
-                .run_list(target.as_deref(), RunListParams::default())
-                .await?;
+        NativeV2CliCommand::List { target, params } => {
+            let result = backend.run_list(target.as_deref(), params).await?;
             write_json(output, &result)?;
             Ok(CliOutcome::Completed)
         }
@@ -874,6 +904,7 @@ where
                         DurableFollowKind::Watch
                     },
                     initial_cursor: after,
+                    through_cursor: None,
                     execution: None,
                 },
                 detach,
@@ -885,6 +916,8 @@ where
             run,
             after,
             execution,
+            no_follow,
+            tail,
         }) => {
             follow_durable(
                 DurableFollow {
@@ -892,8 +925,9 @@ where
                     backend,
                     target: run.target.as_deref(),
                     run_id: run.run_id,
-                    kind: DurableFollowKind::Logs,
+                    kind: DurableFollowKind::Logs { no_follow, tail },
                     initial_cursor: after,
+                    through_cursor: None,
                     execution,
                 },
                 signal,
@@ -936,7 +970,17 @@ where
 {
     let detach = signal.wait();
     tokio::pin!(detach);
-    let (receipt, interrupted) = match submit_run(&run, context, detach.as_mut(), output).await? {
+    let submitted = match submit_run(&run, context, detach.as_mut(), output).await {
+        Err(NativeV2CliError::QueuedLocally { run_id }) => {
+            write_json(
+                output,
+                &serde_json::json!({"runId": run_id, "queuedLocally": true}),
+            )?;
+            return Ok(CliOutcome::Detached);
+        }
+        result => result?,
+    };
+    let (receipt, interrupted) = match submitted {
         RunSubmission::Interrupted => return Ok(CliOutcome::Detached),
         RunSubmission::Validated => {
             write_json(output, &serde_json::json!({ "valid": true }))?;
@@ -959,6 +1003,7 @@ where
             run_id: receipt.run_id,
             kind: DurableFollowKind::Watch,
             initial_cursor: None,
+            through_cursor: None,
             execution: None,
         },
         detach,
@@ -1041,7 +1086,7 @@ where
 enum DurableFollowKind {
     Watch,
     ContinuousWatch,
-    Logs,
+    Logs { no_follow: bool, tail: Option<u32> },
 }
 
 struct DurableFollow<'a, B> {
@@ -1051,6 +1096,7 @@ struct DurableFollow<'a, B> {
     run_id: RunId,
     kind: DurableFollowKind,
     initial_cursor: Option<Cursor>,
+    through_cursor: Option<Cursor>,
     execution: Option<openengine_cluster_protocol::ExecutionRef>,
 }
 
@@ -1124,11 +1170,14 @@ where
                 )
                 .await
                 .map(DurableSubscription::Watch),
-            DurableFollowKind::Logs => self
+            DurableFollowKind::Logs { no_follow, tail } => self
                 .backend
                 .run_logs(
                     self.target,
                     RunLogsParams {
+                        no_follow,
+                        tail,
+                        through_cursor: self.through_cursor.clone(),
                         part_id: self.part_id.clone(),
                         run_id: self.run_id.clone(),
                         from_cursor,
@@ -1266,6 +1315,17 @@ where
             },
         };
         let mut subscription = subscription;
+        if let DurableSubscription::Logs(logs) = &subscription
+            && let Some(replay) = logs.log_replay()
+            && let DurableFollowKind::Logs { no_follow, .. } = follow.kind
+        {
+            follow.kind = DurableFollowKind::Logs {
+                no_follow,
+                tail: None,
+            };
+            follow.through_cursor = replay.through_cursor;
+            from_cursor = Some(replay.at_cursor);
+        }
         let error = loop {
             match next_or_detach(subscription.next(), detach.as_mut()).await? {
                 SubscriptionStep::Detached => return Ok(CliOutcome::Detached),

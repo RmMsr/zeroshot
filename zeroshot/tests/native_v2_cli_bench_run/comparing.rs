@@ -106,7 +106,7 @@ fn ids(samples: &Value) -> Vec<&str> {
 fn measured(fixture: &Fixture) -> [Stored; 2] {
     fixture.scenario("fix", json!({"grader": shell("test -e added.txt")}));
     let baseline = fixture.sampled(&["--tag", "build=1"]);
-    fixture.codex_version("0.156.0");
+    fixture.codex_version("0.179.0");
     fixture.agent("true");
     let experiment = fixture.sampled(&["--experiment", "terse prompt"]);
     [baseline, experiment]
@@ -135,8 +135,8 @@ fn measured_samples_are_listed_and_compared() {
         last["conditionsChange"],
         json!({"since": newest, "differences": [{
             "part": "nodes.worker.harnessVersion",
-            "earlier": {"state": "known", "value": "0.155.0"},
-            "later": {"state": "known", "value": "0.156.0"},
+            "earlier": {"state": "known", "value": "0.178.0"},
+            "later": {"state": "known", "value": "0.179.0"},
         }], "unconfirmed": []})
     );
     assert_eq!(last["fingerprint"], experiment.sample["fingerprint"]);
@@ -155,7 +155,7 @@ fn measured_samples_are_listed_and_compared() {
             newest,
             "experiment \"terse prompt\"",
             "conditions changed since",
-            "0.155.0 -> 0.156.0",
+            "0.178.0 -> 0.179.0",
             "tags: build=1",
         ],
     );
@@ -194,7 +194,7 @@ fn measured_samples_are_listed_and_compared() {
             "\n○ BASELINE  latest baseline, last 7 days · 2 samples, 2 succeeded\n",
             "\n● COMPARED  experiment \"terse prompt\" · 1 sample, 1 succeeded\n",
             "\nwallTimeMs\n  baseline  ",
-            "\nnodes.worker.harnessVersion           0.155.0             0.156.0\n",
+            "\nnodes.worker.harnessVersion           0.178.0             0.179.0\n",
             "-100.0 percentage points",
         ],
     );

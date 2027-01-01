@@ -33,6 +33,11 @@ selection to the host. Direct Docker uses the base environment when none is supp
 [Stack](stacks.md) manifests also accept a top-level `environment`; the definition applies to each
 run in that stack, while omission allows the host to resolve each repository's default.
 
+Set an optional `size` in the same definition to choose a machine for this environment.
+For example, `{"size":"large","startup":"npm ci"}` requests `large` on a target that offers it.
+An explicit runtime size wins. If both sizes are absent, the target uses its default.
+An unavailable choice fails admission. See [target sizes](../reference/target-runtime.md#discovery-and-sizes).
+
 Hosts may provide saved environments and choose repository defaults before accepting a run.
 zeroshot executes the resolved definition and preserves it for queued and resumed attempts; it
 does not store environment resources or interpret repository defaults. The local UI has no
@@ -50,6 +55,21 @@ in-place folder or the prepared managed workspace. On targets, setup runs in the
 workspace inputs are materialized; startup runs in the workspace after the inputs are ready. An
 empty environment is supported; workspace mode refuses `contextRepositories`. Recovery keeps the current folder or managed workspace by default. Explicit file restoration requires checkpoint support and discard consent. See
 [File workspaces](../concepts/execution.md#file-workspaces) for placement and cleanup behavior.
+
+## Provider timeouts
+
+Set these variables on the controller process when launching or resuming locally, or on the
+direct target service for Docker and Helm. The Helm chart exposes `providerRetryTimeout` and
+`subscriptionWaitTimeout`. A graph's environment variables cannot override them.
+
+- `ZEROSHOT_PROVIDER_RETRY_TIMEOUT` defaults to `5m` for a temporary provider outage, a stalled
+  agent or a connection lookup. An invalid or zero value keeps that default.
+- `ZEROSHOT_SUBSCRIPTION_WAIT_TIMEOUT` defaults to `24h` on eligible targets. Set it to `0` to
+  disable automatic waits for a subscription reset. Invalid nonempty values also disable them.
+
+Use whole seconds or append `s`, `m` or `h`. The maximum is `720h`. See
+[provider recovery](../reference/cluster/graph.md#provider-recovery) for harness coverage
+and the effects of explicit node deadlines.
 
 ## Read-only context repositories
 

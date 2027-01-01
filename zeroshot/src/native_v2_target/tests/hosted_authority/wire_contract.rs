@@ -5,7 +5,7 @@ use super::super::fixtures::{
     MemoryRegistry,
 };
 use openengine_cluster_protocol::{
-    RunId, RunListParams, RunStatusParams, RunWatchParams, TargetAuthentication,
+    RunId, HostedRunListPageParams, RunStatusParams, RunWatchParams, TargetAuthentication,
     TargetDiscoveryDocument,
 };
 use zeroshot_engine::native_v2_cli::{CliSubscription, CliSubscriptionItem, NativeV2CliBackend};
@@ -57,7 +57,7 @@ async fn wire_contract_mismatch_stops_submission_and_observation_at_http_discove
             .assert_value();
         assert_incompatibility(&error.to_string());
         let error = backend
-            .run_list(Some(&target.name), RunListParams::default())
+            .run_list(Some(&target.name), HostedRunListPageParams::default())
             .await
             .err()
             .assert_value();
@@ -106,7 +106,9 @@ async fn produced_observation(workspace: bool) -> (serde_json::Value, serde_json
     };
     use zeroshot_engine::native_v2_contract::{ExecutionRef, ExecutionId, NodeInstanceId};
     use zeroshot_engine::full_v1_reducer::StructuralOccurrence;
-    use zeroshot_engine::v2_run_ledger::{CreateRun, RunEvent, RunLedger, fake::FakeRunLedger};
+    use zeroshot_engine::v2_run_ledger::{
+        CreateRun, RunEvent, RunLedger, SafeLogLine, SafeLogStream, fake::FakeRunLedger,
+    };
     let now = Arc::new(std::sync::atomic::AtomicU64::new(10_000));
     let clock = now.clone();
     let ledger = Arc::new(FakeRunLedger::new().with_wall_clock(Arc::new(move || {
@@ -154,6 +156,15 @@ async fn produced_observation(workspace: bool) -> (serde_json::Value, serde_json
                     },
                     attempt: PositiveInteger::new(1).assert_value(),
                     input: serde_json::Value::Null,
+                },
+                RunEvent::SafeLog {
+                    execution: Some(reference.execution),
+                    timestamp: UnixTimestampMillis::new(10_001).assert_value(),
+                    stream: SafeLogStream::ProviderRetry(Some(
+                        UnixTimestampMillis::new(15_000).assert_value(),
+                    )),
+                    diagnostic: None,
+                    line: SafeLogLine::new("retry").assert_value(),
                 },
             ],
         )
@@ -271,6 +282,11 @@ async fn matching_hosted_workspace_wire_contract_preserves_status_list_watch_and
 
 async fn matching_hosted_observation(workspace: bool) {
     let (status, list, stream) = produced_observation(workspace).await;
+    assert_eq!(
+        status["status"]["activeExecutions"][0]["providerRetryAt"],
+        15_000
+    );
+    assert_eq!(list["runs"][1]["status"], status["status"]);
     assert!(status.get("partId").is_none());
     assert_eq!(status["runId"], "active");
     assert!(status.get("currentPartId").is_none());
@@ -295,6 +311,14 @@ async fn matching_hosted_observation(workspace: bool) {
         .map(|line| serde_json::from_str::<serde_json::Value>(line).assert_value()["event"].clone())
         .collect::<Vec<_>>();
     let server = RecordingTarget::spawn(move |request, origin, index| {
+        assert_eq!(
+            request.provider_retries,
+            (request.path.starts_with("/native-v2/runs")
+                || request.path.starts_with("/native-v2/run-list-page?"))
+                && !request.path.contains("/logs"),
+            "unexpected retry negotiation for {}",
+            request.path
+        );
         let body = match request.path.as_str() {
             "/.well-known/zeroshot-native-v2" => hosted_discovery(origin),
             "/oauth/metadata" => oauth_metadata(origin),
@@ -304,7 +328,7 @@ async fn matching_hosted_observation(workspace: bool) {
                     .to_string()
             }
             "/native-v2/runs/active" => status.to_string(),
-            "/native-v2/runs" => list.to_string(),
+            "/native-v2/run-list-page?limit=20" => list.to_string(),
             "/native-v2/runs/active/watch?from_cursor=cloud%3A7" => {
                 return ("200 OK", stream.clone());
             }
@@ -338,7 +362,7 @@ async fn matching_hosted_observation(workspace: bool) {
         .assert_value();
     assert_eq!(serde_json::to_value(status).assert_value(), expected_status);
     let list = backend
-        .run_list(Some("prod"), RunListParams::default())
+        .run_list(Some("prod"), HostedRunListPageParams::default())
         .await
         .assert_value();
     assert_eq!(serde_json::to_value(list).assert_value(), expected_list);
@@ -361,6 +385,9 @@ async fn matching_hosted_observation(workspace: bool) {
         .run_logs(
             Some("prod"),
             openengine_cluster_protocol::RunLogsParams {
+                no_follow: false,
+                tail: None,
+                through_cursor: None,
                 run_id: selected.run_id.clone(),
                 part_id: selected.part_id.clone(),
                 from_cursor: None,
@@ -388,7 +415,7 @@ async fn matching_hosted_observation(workspace: bool) {
             let value = serde_json::to_value(event).assert_value();
             assert_eq!(value, expected_events[index]);
             index += 1;
-            if value["status"]["activeExecutions"][0]["startedAt"] == 10_000 {
+            if value["status"]["activeExecutions"][0]["providerRetryAt"] == 15_000 {
                 active_seen = true;
             }
             if value["status"]["phase"] == "finished" {

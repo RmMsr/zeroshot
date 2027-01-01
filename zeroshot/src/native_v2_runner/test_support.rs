@@ -23,7 +23,8 @@ impl DurableOutput {
                 DurableNodeEvent::Output { output, .. } => return Ok(output),
                 DurableNodeEvent::TokenUsage(_)
                 | DurableNodeEvent::InvocationMeasured(_)
-                | DurableNodeEvent::DeliveryState(_) => {}
+                | DurableNodeEvent::DeliveryState(_)
+                | DurableNodeEvent::DeliveryProgress(_) => {}
             }
         }
     }
@@ -35,7 +36,8 @@ impl DurableOutput {
             match self.recv().await? {
                 DurableNodeEvent::Output { .. }
                 | DurableNodeEvent::InvocationMeasured(_)
-                | DurableNodeEvent::DeliveryState(_) => {}
+                | DurableNodeEvent::DeliveryState(_)
+                | DurableNodeEvent::DeliveryProgress(_) => {}
                 DurableNodeEvent::TokenUsage(usage) => return Ok(usage),
             }
         }
@@ -43,16 +45,12 @@ impl DurableOutput {
 }
 
 pub(crate) fn binding(scope: SessionScope) -> NodeRuntimeBinding {
-    NodeRuntimeBinding::Agent {
-        lane: None,
-        model: crate::worker_catalog::ModelId::new("gpt-5.6").assert_value(),
-        effort: Some(ReasoningEffort::Max),
-        harness_config: None,
-        context_window: None,
-        max_tokens: None,
-        session_scope: scope,
-        connections: DeclaredConnections::empty(),
-    }
+    crate::native_v2_candidate::test_support::test_agent(
+        crate::worker_catalog::ModelId::new("gpt-5.6").assert_value(),
+        Some(ReasoningEffort::Max),
+        scope,
+        DeclaredConnections::empty(),
+    )
 }
 
 fn executable(name: &str, verifier: bool) -> Value {
@@ -480,6 +478,10 @@ pub(crate) fn control_with_capacity(
     (
         cancel,
         DriverControl {
+            software_worker: false,
+            recovery: super::retry::Recovery::new(super::RetrySettings::default()),
+            delivery_forge: None,
+            token_usage_observation: Default::default(),
             conversation_checkpoints: false,
             restored_conversation: Arc::default(),
             launch_attempted: Arc::default(),
@@ -491,6 +493,24 @@ pub(crate) fn control_with_capacity(
         },
         durable,
     )
+}
+
+pub(crate) fn delivery_progress() -> Box<openengine_cluster_protocol::DeliveryStatus> {
+    use openengine_cluster_protocol::{
+        DeliveryChecks, DeliveryQueue, DeliveryReviewState, DeliveryStatus, UnixTimestampMillis,
+    };
+    Box::new(DeliveryStatus {
+        provider: Some("source.github".to_owned()),
+        repository: "acme/project".to_owned(),
+        head_branch: "zeroshot/work".to_owned(),
+        head_revision: "b".repeat(40),
+        pull_request_id: Some("42".to_owned()),
+        url: Some("https://github.com/acme/project/pull/42".to_owned()),
+        state: DeliveryReviewState::Open,
+        checks: Some(DeliveryChecks::Passed),
+        merge_queue: Some(DeliveryQueue::Queued),
+        observed_at: UnixTimestampMillis::new(1234567).assert_value(),
+    })
 }
 
 pub(crate) fn delivery_checkpoint(
@@ -516,7 +536,12 @@ pub(crate) fn delivery_history(state: Value) -> Vec<crate::full_v1_reducer::Dura
             DurableExecution {
                 origin_run_id: None,
                 branch: None,
-                delivery_state: (index == 0).then(|| delivery_checkpoint(state.clone(), 2)),
+                delivery_state: (index == 0).then(|| {
+                    crate::full_v1_reducer::DeliveryHistory::Acknowledged(delivery_checkpoint(
+                        state.clone(),
+                        2,
+                    ))
+                }),
                 dispatch_position: HistoryPosition::new(sequence * 2).assert_value(),
                 node_instance: NodeInstanceId::new(sequence).assert_value(),
                 execution: ExecutionId::new(sequence).assert_value(),

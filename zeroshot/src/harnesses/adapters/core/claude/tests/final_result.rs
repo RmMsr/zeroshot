@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::native_v2_contract::NodeCompletion;
-use crate::native_v2_runner::{DurableNodeEvent, NodeHandle};
+use crate::native_v2_runner::NodeHandle;
 
 const MODEL: &str = "claude-sonnet-5";
 const CORRECTION_PROMPT: &str = "Your previous final response was rejected mechanically";
@@ -232,31 +232,11 @@ fn counts(usage: Option<TokenUsageDelta>) -> Option<Counts> {
     })
 }
 
-async fn finish(mut handle: NodeHandle) -> Finished {
-    let mut durable = handle.take_initial_output().assert_value();
-    let collect = async {
-        let mut logs = Vec::new();
-        let mut usages = Vec::new();
-        let mut measured = 0;
-        while let Ok(event) = durable.recv().await {
-            match event {
-                DurableNodeEvent::Output { output, .. } => logs.push(output.text),
-                DurableNodeEvent::DeliveryState(_) => panic!("unexpected delivery receipts"),
-                DurableNodeEvent::TokenUsage(usage) => usages.push(counts(usage)),
-                DurableNodeEvent::InvocationMeasured(measurement) => {
-                    measurement.assert_value();
-                    measured += 1;
-                }
-            }
-        }
-        // Every process is measured once, however it ended.
-        assert_eq!(measured, usages.len());
-        (logs, usages)
-    };
-    let ((logs, usages), completion) = tokio::join!(collect, handle.completion());
+async fn finish(handle: NodeHandle) -> Finished {
+    let (captured, completion) = super::failure::complete_with_durable(handle).await;
     Finished {
-        logs: logs.join("\n"),
-        usages,
+        logs: captured.logs.join("\n"),
+        usages: captured.usages.into_iter().map(counts).collect(),
         completion,
     }
 }

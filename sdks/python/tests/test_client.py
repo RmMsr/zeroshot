@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import locale
 import os
 from pathlib import Path
 
@@ -44,7 +45,7 @@ def runtime() -> UniformRuntime:
 
 
 def test_uniform_runtime_preserves_memory_controls_without_aliasing() -> None:
-    settings = {"postmortem": {"enabled": False}}
+    settings = {"postmortem": {"runtime": {"kind": "agent", "model": "reviewer"}}}
     selected = UniformRuntime(
         harness="pi",
         provider="bedrock",
@@ -67,8 +68,10 @@ def test_uniform_runtime_preserves_memory_controls_without_aliasing() -> None:
     }
     assert encoded["workspaceCheckpoints"] is False
     assert encoded["globalAgents"] == settings
-    settings["postmortem"]["enabled"] = True
-    assert encoded["globalAgents"] == {"postmortem": {"enabled": False}}
+    settings["postmortem"]["runtime"]["model"] = "other"
+    assert encoded["globalAgents"] == {
+        "postmortem": {"runtime": {"kind": "agent", "model": "reviewer"}}
+    }
     assert "workspaceCheckpoints" not in runtime().to_dict()
     assert "activeMemory" not in runtime().to_dict()
     assert "globalAgents" not in runtime().to_dict()
@@ -238,7 +241,7 @@ def test_worktree_options_reach_preflight_and_submission(
             assert "--worktree-base" not in args
         assert args[args.index("--cwd") + 1] == "../selected-folder"
         assert args[args.index("--source-connection") + 1] == "source-private"
-        assert args[args.index("--submission-key") + 1] == "worktree-request"
+        assert "--submission-key=worktree-request" in args
         assert item["--input"] == {"task": "inspect it"}
 
 
@@ -383,7 +386,9 @@ def test_run_waits_for_terminal_result(fake_native: Path, tmp_path: Path) -> Non
         }
         for item in runs
     )
-    keys = [item["args"][item["args"].index("--submission-key") + 1] for item in runs]
+    keys = [
+        next(arg for arg in item["args"] if arg.startswith("--submission-key=")) for item in runs
+    ]
     assert keys[0] == keys[1]
     assert "--validate-only" in runs[0]["args"]
     assert "--detach" in runs[1]["args"]
@@ -1111,8 +1116,7 @@ def test_request_inbox_and_answer_keep_client_target_arguments(fake_native: Path
         "list",
         "--limit",
         "2",
-        "--after",
-        "before",
+        "--after=before",
         "--target",
         "prod",
     ]
@@ -1140,6 +1144,47 @@ def test_request_is_preserved_by_status_and_run_inventory(
             assert status.request.signals == {"decision": ["approved", "rejected"]}
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("text_locale", ["", "C"], ids=["environment-locale", "c-locale"])
+def test_request_selected_values_are_exact_on_inbox_status_inventory_and_watch(
+    fake_native: Path, monkeypatch: pytest.MonkeyPatch, text_locale: str
+) -> None:
+    previous_locale = locale.setlocale(locale.LC_CTYPE)
+    try:
+        selected_locale = locale.setlocale(locale.LC_CTYPE, text_locale)
+        monkeypatch.setenv("LC_ALL", selected_locale)
+        monkeypatch.setenv("PYTHONUTF8", "0")
+        monkeypatch.setenv("PYTHONCOERCECLOCALE", "0")
+        monkeypatch.setenv("FAKE_REQUEST_LOCALE", selected_locale)
+        selected = json.loads(
+            (Path(__file__).parents[3] / "tests/fixtures/request-values.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        monkeypatch.setenv("FAKE_REQUEST_VALUES", json.dumps(selected))
+        monkeypatch.setenv("FAKE_REQUEST_STATUS", "1")
+        monkeypatch.setenv("FAKE_LIST_ONE", "1")
+        monkeypatch.setenv("FAKE_REQUEST_STREAM_BYTES", "1")
+
+        async def exercise() -> None:
+            assert locale.setlocale(locale.LC_CTYPE) == selected_locale
+            async with Client() as client:
+                run = client.get_run("original")
+                shown = await run.request()
+                status = await run.status()
+                listed = (await client.list_runs())[0]
+                events = [event async for event in run.watch()]
+                for request in [shown.request, status.request, listed.request, events[-1].request]:
+                    assert request is not None
+                    assert request.values == selected
+
+        asyncio.run(exercise())
+        calls = read_invocations(fake_native)
+        assert len(calls) == 4
+        assert all(call["locale"] == selected_locale for call in calls)
+    finally:
+        locale.setlocale(locale.LC_CTYPE, previous_locale)
 
 
 @pytest.mark.parametrize(

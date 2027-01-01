@@ -10,7 +10,14 @@ const SHARED_PATHS = new Set([
   '.github/workflows/release.yml',
 ]);
 
-const NATIVE_PREFIXES = ['crates/', 'docker/zeroshot-target/', 'protocol/', 'ui/', 'zeroshot/'];
+const NATIVE_PREFIXES = [
+  'crates/',
+  'docker/zeroshot-target/',
+  'protocol/',
+  'tests/mcp/',
+  'ui/',
+  'zeroshot/',
+];
 const NATIVE_PATHS = new Set([
   '.dockerignore',
   'Cargo.lock',
@@ -98,6 +105,15 @@ const SINGLE_LANES = [
   ['readme', README_PATHS, []],
   ['python', PYTHON_PATHS, PYTHON_PREFIXES],
   ['native', NATIVE_PATHS, NATIVE_PREFIXES],
+  ['worldMeta', new Set(['world/README.md', 'world/LICENSE', 'world/.gitignore']), []],
+  // Rust includes shared fixtures and owns the generated snapshot types.
+  [
+    'worldRust',
+    new Set(['world/web/tests/e2e-zeroshot.mjs']),
+    ['world/web/tests/fixtures/', 'world/web/src/generated/'],
+  ],
+  ['worldWeb', new Set(), ['world/web/']],
+  ['worldRust', new Set(), ['world/']],
   ['npm', NPM_PATHS, NPM_PREFIXES],
   ['docs', DOCS_PATHS, DOCS_PREFIXES],
   ['tooling', TOOLING_PATHS, TOOLING_PREFIXES],
@@ -134,6 +150,9 @@ function selectsLane(selected, shared, kinds) {
 function classifyPaths(paths) {
   const ownership = {
     native: [],
+    worldMeta: [],
+    worldWeb: [],
+    worldRust: [],
     python: [],
     tooling: [],
     npm: [],
@@ -149,21 +168,17 @@ function classifyPaths(paths) {
     recordOwnership(ownership, selected, normalized, laneKinds(normalized));
   }
 
-  if (selected.size === 0) {
-    return {
-      native: true,
-      python: true,
-      tooling: true,
-      npm: true,
-      docs: true,
-      readme: true,
-      readmeOnly: false,
-      ownership,
-    };
-  }
-  const shared = selected.has('shared');
+  const shared = selected.size === 0 || selected.has('shared');
+  const native = selectsLane(selected, shared, ['native']);
+  const worldRust = selectsLane(selected, shared, ['worldRust']);
+  const world = worldRust || selected.has('worldWeb');
   return {
-    native: selectsLane(selected, shared, ['native']),
+    native,
+    world,
+    worldRust,
+    worldOnly:
+      !shared &&
+      [...selected].every((lane) => ['worldWeb', 'worldRust', 'worldMeta'].includes(lane)),
     python: selectsLane(selected, shared, ['python', 'native']),
     tooling: selectsLane(selected, shared, ['tooling', 'native']),
     npm: selectsLane(selected, shared, ['npm']),
@@ -183,14 +198,16 @@ function changedPathsFromStdin() {
 
 function main() {
   const result = classifyPaths(changedPathsFromStdin());
-  const { native, python, tooling, npm, docs, readme, shared } = result.ownership;
+  const { native, worldWeb, worldRust, worldMeta, python, tooling, npm, docs, readme, shared } =
+    result.ownership;
   process.stdout.write(
     `native=${result.native}\npython=${result.python}\ntooling=${result.tooling}\n` +
+      `world=${result.world}\nworld_rust=${result.worldRust}\nworld_only=${result.worldOnly}\n` +
       `npm=${result.npm}\ndocs=${result.docs}\n` +
       `readme=${result.readme}\nreadme_only=${result.readmeOnly}\n`
   );
   process.stderr.write(
-    `CI ownership: native=${native.length}, python=${python.length}, ` +
+    `CI ownership: native=${native.length}, worldWeb=${worldWeb.length}, worldRust=${worldRust.length}, worldMeta=${worldMeta.length}, python=${python.length}, ` +
       `tooling=${tooling.length}, npm=${npm.length}, docs=${docs.length}, readme=${readme.length}, ` +
       `shared=${shared.length}\n`
   );

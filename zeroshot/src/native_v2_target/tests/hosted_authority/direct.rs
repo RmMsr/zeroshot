@@ -15,13 +15,13 @@ enum RunResponse {
     RejectedMessageOnly,
 }
 
-pub(in crate::native_v2_target::tests) async fn spawn_direct_target_authority(
+pub(in super::super) async fn spawn_direct_target_authority(
     request_count: usize,
 ) -> (String, tokio::task::JoinHandle<Vec<CapturedHttpRequest>>) {
     spawn_direct_target_authority_with_response(request_count, RunResponse::Accepted).await
 }
 
-pub(in crate::native_v2_target::tests) async fn spawn_rejecting_direct_target_authority()
+pub(in super::super) async fn spawn_rejecting_direct_target_authority()
 -> (String, tokio::task::JoinHandle<()>) {
     let (origin, server) =
         spawn_direct_target_authority_with_response(2, RunResponse::Rejected).await;
@@ -83,7 +83,7 @@ fn response(
             "200 OK",
             json!({"runs": [], "nextCursor": null}).to_string(),
         ),
-        ("POST", "/native-v2/v5/run") => run_submission_response(run_response),
+        ("POST", "/native-v2/v6/run") => run_submission_response(run_response),
         ("POST", "/native-v2/oecp-session") => (
             "200 OK",
             format!(r#"{{"endpoint":"ws://{address}/native-v2/oecp"}}"#),

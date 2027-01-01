@@ -20,11 +20,11 @@ macro_rules! public_debug {
 
 public_debug!((HostedRunStatusResult, RunForceResult, RunStatusResult) {
     run_id, title, source, workspace, context_sources, size, at_cursor, status, controller,
-    workspace_recovery, steering,
+    workspace_recovery, steering, delivery_status,
 });
 public_debug!((HostedRunWatchEventNotification, RunWatchEventNotification) {
     recorded_at, subscription_id, run_id, title, source, workspace, context_sources, size,
-    cursor, status,
+    cursor, status, delivery_status,
 });
 public_debug!(InboxEntry {
     request_id,
@@ -79,6 +79,9 @@ public_debug!(RunLogEventNotification {
     record,
 });
 public_debug!(RunLogsParams {
+    no_follow,
+    tail,
+    through_cursor,
     run_id,
     from_cursor,
     execution

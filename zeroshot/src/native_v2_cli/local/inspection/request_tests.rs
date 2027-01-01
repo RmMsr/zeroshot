@@ -108,6 +108,38 @@ fn list_keeps_all_runs_with_a_low_descriptor_limit() {
 }
 
 #[tokio::test]
+async fn force_uses_the_first_connection_without_a_status_read_or_reconnect() {
+    let fixture = Fixture::new(false, false).await;
+    let recorded = fixture
+        .backend
+        .read_recorded_status(RunStatusParams::new(fixture.id.clone()))
+        .await
+        .unwrap();
+    let controller = LiveController::new(None, &recorded);
+    let endpoint = ServedEndpoint::start(
+        &fixture.backend.paths(&fixture.id).unwrap(),
+        controller.clone(),
+    );
+    let result = tokio::time::timeout(
+        LIMIT,
+        fixture
+            .backend
+            .force_once(RunForceParams::new(fixture.id.clone())),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(matches!(
+        result.status,
+        RunStatus::Finished { terminal_result: TerminalResult::Failed { reason, .. }, .. }
+            if reason.as_str() == "force_stopped"
+    ));
+    assert!(controller.forced.load(Ordering::SeqCst));
+    // The private force request must use the accepted channel even without a status reply.
+    assert_eq!(endpoint.connections(), 1);
+}
+
+#[tokio::test]
 async fn force_reply_has_one_deadline_and_names_the_queued_request() {
     let fixture = Fixture::new(false, false).await;
     let recorded = fixture
@@ -213,6 +245,9 @@ async fn stalled_status_bounds_inspection_resume_and_stream_replay() {
                 let mut stream = fixture
                     .backend
                     .inspect_logs(RunLogsParams {
+                        no_follow: false,
+                        tail: None,
+                        through_cursor: None,
                         part_id: None,
                         run_id: fixture.id.clone(),
                         from_cursor: None,
@@ -390,6 +425,7 @@ impl ClusterBackend for RequestController {
         params: RunLogsParams,
     ) -> Result<(RunLogsResult, RunLogEventStream), BackendError> {
         self.subscribe(|subscription_id| RunLogsResult {
+            through_cursor: None,
             subscription_id,
             run_id: params.run_id,
             at_cursor: self.status.at_cursor.clone(),
@@ -447,6 +483,9 @@ async fn subscription_acknowledgements_and_suspend_reply_have_a_deadline() {
                         .map(|_| ()),
                     "logs" => backend
                         .inspect_logs(RunLogsParams {
+                            no_follow: false,
+                            tail: None,
+                            through_cursor: None,
                             part_id: None,
                             run_id,
                             from_cursor: None,
@@ -512,6 +551,9 @@ async fn delayed_status_is_current_and_established_streams_can_remain_quiet() {
     let mut logs = fixture
         .backend
         .inspect_logs(RunLogsParams {
+            no_follow: false,
+            tail: None,
+            through_cursor: None,
             part_id: None,
             run_id: fixture.id.clone(),
             from_cursor: None,
@@ -566,6 +608,9 @@ async fn live_local_subscriptions_preserve_native_close_reasons() {
             .run_logs(
                 None,
                 RunLogsParams {
+                    no_follow: false,
+                    tail: None,
+                    through_cursor: None,
                     run_id: fixture.id.clone(),
                     part_id: None,
                     from_cursor: None,

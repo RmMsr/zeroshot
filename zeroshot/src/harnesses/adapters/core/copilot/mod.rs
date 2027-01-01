@@ -10,8 +10,10 @@ mod command;
 mod conversation;
 mod events;
 mod framing;
+pub(crate) mod mcp;
 mod native_config;
 mod provider;
+mod recovery;
 mod rpc;
 mod session;
 
@@ -25,15 +27,14 @@ use crate::native_v2_capsule::provider_process::{
     ClosedSessionFailure, HarnessReport, ProviderExecution, ProviderFilesystemConfig,
     ProviderProcessRunners, ProviderProcess, open_provider_process, require_process_cleanup,
     provider_failure_diagnostic, redact_provider_error, report_cleanup_failure,
+    ProviderFailureRetry, ProviderTurnFailure,
 };
 use crate::native_v2_runner::{
-    AgentResponseState, DriverControl, DriverInvocation, LiveOutput, LiveOutputStream,
-    NodeRunnerError, ResolvedEnvironment,
+    AgentResponseState, DriverControl, DriverInvocation, NodeRunnerError, ResolvedEnvironment,
+    RetryHint,
 };
 use session::CopilotSession;
 use crate::native_v2_contract::CopilotProvider;
-
-const MAX_GRAMMAR_RATE_LIMIT_RETRIES: usize = 3;
 
 /// Host-owned launch capabilities; credentials belong to each invocation's resolved connection.
 #[derive(Clone, Eq, PartialEq)]
@@ -156,8 +157,9 @@ impl CopilotAdapter {
     ) -> Result<WorkerOutcome, NodeRunnerError> {
         let _turn = session.core.turn.lock().await;
         let prompt = invocation.agent_prompt()?;
+        // Each RPC attempt redacts its diagnostics with its own credentials.
+        let feedback = ProviderFailureRetry::new("Copilot", prompt.clone(), Vec::new());
         let mut response = AgentResponseState::new(prompt);
-        let mut retries = 0;
         loop {
             let result = self
                 .run_attempt(
@@ -169,7 +171,6 @@ impl CopilotAdapter {
                     },
                 )
                 .await;
-            let retryable_grammar_rate_limit = result.retryable_grammar_rate_limit;
             if result.outcome.is_err()
                 && let Some(hooks) = &self.active_memory
             {
@@ -178,30 +179,33 @@ impl CopilotAdapter {
                     .await;
             }
 
-            match result.outcome {
-                Err(NodeRunnerError::DriverDetail(_))
-                    if retryable_grammar_rate_limit
-                        && !control.is_restored_conversation()
-                        && retries < MAX_GRAMMAR_RATE_LIMIT_RETRIES =>
-                {
-                    wait_for_grammar_retry(session, retries, control).await?;
-                    retries += 1;
+            if let Err(NodeRunnerError::ProviderFailure(hint, diagnostic)) = &result.outcome
+                && *hint != RetryHint::Permanent
+                && result.retryable_turn
+            {
+                let session_id = session.id.lock().await.clone();
+                let prompt = feedback
+                    .after_turn_failure(
+                        control,
+                        ProviderTurnFailure {
+                            hint: Some(*hint),
+                            session_id,
+                            diagnostic: diagnostic.clone(),
+                        },
+                    )
+                    .await?;
+                if result.prompt_accepted || control.provider_tool_seen() {
+                    response.replace_prompt(prompt);
                 }
-                Err(NodeRunnerError::DriverDetail(message)) if retryable_grammar_rate_limit => {
-                    return Err(rpc::failure(format!(
-                        "Copilot grammar compilation rate limit persisted after {retries} retries: {message}"
-                    )));
-                }
-                result => {
-                    if result.is_ok() {
-                        session
-                            .core
-                            .record_conversation(session.id.lock().await.clone(), None)
-                            .await;
-                    }
-                    return result;
-                }
+                continue;
             }
+            if result.outcome.is_ok() {
+                session
+                    .core
+                    .record_conversation(session.id.lock().await.clone(), None)
+                    .await;
+            }
+            return result.outcome;
         }
     }
 
@@ -254,6 +258,16 @@ impl CopilotAdapter {
             {
                 *turn.session.id.lock().await = Some(metadata.id);
             }
+            let mcp_servers = mcp::session(
+                invocation,
+                self.config
+                    .local_user
+                    .as_ref()
+                    .map(|user| user.copilot_home.as_path()),
+            )?;
+            if let Some(servers) = mcp_servers.as_object() {
+                redactions.extend(crate::harnesses::mcp::local::redactions(servers));
+            }
             let mut command =
                 command::command(&self.config, invocation, &files, local_provider.as_ref())?;
             if let Some(memory) = &self.active_memory {
@@ -271,6 +285,7 @@ impl CopilotAdapter {
                 invocation,
                 control,
                 rpc::CopilotRpcNative {
+                    mcp_servers,
                     authentication,
                     provider: local_provider.as_ref(),
                     redactions: redactions.clone(),
@@ -292,7 +307,8 @@ impl CopilotAdapter {
         .await
         .unwrap_or_else(|error| FinishedRpc {
             outcome: Err(error),
-            retryable_grammar_rate_limit: false,
+            retryable_turn: false,
+            prompt_accepted: false,
         });
         result.outcome = result
             .outcome
@@ -346,31 +362,10 @@ struct CopilotAttempt<'a> {
     response: &'a mut AgentResponseState,
 }
 
-async fn wait_for_grammar_retry(
-    session: &CopilotSession,
-    retries: usize,
-    control: &DriverControl,
-) -> Result<(), NodeRunnerError> {
-    let session_id = session.id.lock().await.clone().unwrap_or_default();
-    let delay = rpc::grammar_rate_limit_retry_delay(retries, &session_id);
-    control
-        .emit(LiveOutput::new(
-            LiveOutputStream::System,
-            format!(
-                "Copilot grammar compilation rate limited; retrying ({}/{}) in {} ms.",
-                retries + 1,
-                MAX_GRAMMAR_RATE_LIMIT_RETRIES,
-                delay.as_millis(),
-            ),
-        )?)
-        .await?;
-    rpc::wait_for_grammar_rate_limit_retry(control, delay).await?;
-    Ok(())
-}
-
 struct FinishedRpc {
     outcome: Result<WorkerOutcome, NodeRunnerError>,
-    retryable_grammar_rate_limit: bool,
+    retryable_turn: bool,
+    prompt_accepted: bool,
 }
 
 async fn finish_rpc(
@@ -390,8 +385,7 @@ async fn finish_rpc(
     }
     let grammar_rate_limited = matches!(
         &outcome,
-        Err(NodeRunnerError::DriverDetail(detail))
-            if rpc::is_grammar_compilation_rate_limit(detail)
+        Err(NodeRunnerError::ProviderFailure(_, detail)) if recovery::is_grammar_rate_limit(detail)
     );
     // Copilot does not reply to a prompt with this rate limit, but no model answered it either.
     if connection.prompt_unanswered && !grammar_rate_limited {
@@ -406,15 +400,7 @@ async fn finish_rpc(
     };
     let measurement = process.clock().measure(ended, report);
     control.record_invocation(Some(measurement)).await;
-    let retryable_grammar_rate_limit = (connection.initialized
-        || connection
-            .invocation
-            .node
-            .binding
-            .harness_config()
-            .is_none())
-        && drained.is_ok()
-        && grammar_rate_limited;
+    let retryable_turn = connection.sending.is_some() && drained.is_ok() && !control.is_cancelled();
     let outcome = match drained {
         Ok(()) => outcome,
         Err(error) => Err(error),
@@ -424,7 +410,8 @@ async fn finish_rpc(
         Err(_) => {
             return FinishedRpc {
                 outcome: Err(rpc_cleanup_failure(&outcome, &connection.redactions, control).await),
-                retryable_grammar_rate_limit: false,
+                retryable_turn: false,
+                prompt_accepted: false,
             };
         }
     };
@@ -435,7 +422,8 @@ async fn finish_rpc(
     };
     FinishedRpc {
         outcome,
-        retryable_grammar_rate_limit,
+        retryable_turn,
+        prompt_accepted: connection.prompt_accepted,
     }
 }
 
@@ -448,7 +436,9 @@ async fn rpc_cleanup_failure(
     if let Err(
         NodeRunnerError::DriverDetail(detail)
         | NodeRunnerError::AuthenticationRequired(detail)
-        | NodeRunnerError::ModelUnavailable(detail),
+        | NodeRunnerError::ModelUnavailable(detail)
+        | NodeRunnerError::ProviderFailure(_, detail)
+        | NodeRunnerError::QuotaExhausted(detail),
     ) = outcome
     {
         let diagnostic = provider_failure_diagnostic("Copilot", Some(detail), None, redactions);
@@ -484,4 +474,5 @@ async fn exchange_rpc(
 mod tests;
 
 mod registration;
+pub(crate) use auth::native_login_configured;
 pub(crate) use registration::registration;

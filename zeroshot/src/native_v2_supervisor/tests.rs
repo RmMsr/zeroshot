@@ -48,6 +48,10 @@ enum Behavior {
         delay: Duration,
         outcome: WorkerOutcome,
     },
+    RunTool {
+        delay: Duration,
+        outcome: WorkerOutcome,
+    },
     Fail(NodeRunnerError),
     Reported {
         message: &'static str,
@@ -55,6 +59,10 @@ enum Behavior {
     },
     Together(Arc<tokio::sync::Barrier>),
     CancelAfterStart(Arc<tokio::sync::Barrier>, NodeRunnerError),
+    DelayedCancellation {
+        cancelled: Arc<tokio::sync::Notify>,
+        cleanup: Arc<tokio::sync::Notify>,
+    },
     VerifierThenHang(WorkerOutcome),
     /// Records one harness invocation with its usage, as an adapter does.
     Measured(InvocationMeasurement, TokenUsageDelta),
@@ -155,8 +163,12 @@ impl NodeDriver for FakeDriver {
             .emit(LiveOutput::new(LiveOutputStream::Output, node.clone())?)
             .await?;
         self.state().emissions.push(node.clone());
+        let running_tool = matches!(behavior, Behavior::RunTool { .. });
+        if running_tool {
+            control.provider_tool(false);
+        }
         let result = match behavior {
-            Behavior::Complete { delay, outcome } => {
+            Behavior::Complete { delay, outcome } | Behavior::RunTool { delay, outcome } => {
                 tokio::select! {
                     _ = tokio::time::sleep(delay) => Ok(outcome),
                     _ = control.cancelled() => {
@@ -180,6 +192,13 @@ impl NodeDriver for FakeDriver {
             Behavior::Hang => {
                 control.cancelled().await;
                 self.state().cancellations.push(node.clone());
+                Err(NodeRunnerError::Cancelled)
+            }
+            Behavior::DelayedCancellation { cancelled, cleanup } => {
+                control.cancelled().await;
+                self.state().cancellations.push(node.clone());
+                cancelled.notify_one();
+                cleanup.notified().await;
                 Err(NodeRunnerError::Cancelled)
             }
             Behavior::VerifierThenHang(outcome) => {
@@ -209,6 +228,9 @@ impl NodeDriver for FakeDriver {
                 result
             }
         };
+        if running_tool {
+            control.provider_tool(true);
+        }
         if let Ok(outcome) = &result {
             crate::native_v2_capsule::provider_process::report_verifier_result(
                 outcome,
@@ -370,6 +392,7 @@ async fn harness_with_options(
                     node.worker.as_str(),
                     crate::native_v2_request::ASK_WORKER_REF
                         | crate::native_v2_wait::WAIT_WORKER_REF
+                        | crate::native_v2_request::inbox::INBOX_WORKER_REF
                 )
             }) {
                 return (name, json!({"kind":"request"}));
@@ -411,8 +434,14 @@ async fn harness_with_options(
     }))
     .assert_value_with("valid submission");
     let submission_key = submission.submission_key.clone();
+    let harnesses = crate::harnesses::HarnessRegistry::local();
+    let mut context = crate::native_v2_admission::NativeV2AdmissionContext::new(
+        &harnesses,
+        DeliveryPolicy::Optional,
+    );
+    context.request_inbox = true;
     let admitted = NativeV2Admission
-        .admit(submission)
+        .admit_with_context(submission, context)
         .await
         .assert_value_with("graph admits");
     let run_id = RunId::new("run-supervisor-test");
@@ -507,6 +536,9 @@ mod postmortem_tests;
 
 #[path = "tests/suspension.rs"]
 mod suspension_tests;
+
+#[path = "tests/inbox.rs"]
+mod inbox_tests;
 
 #[path = "tests/concurrency.rs"]
 mod concurrency;

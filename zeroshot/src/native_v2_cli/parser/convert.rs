@@ -18,7 +18,7 @@ use crate::native_v2_cli::{
     StackSubmitCommand, NativeV2CliCommand, NativeV2CliError, ProfileQualifier, ProfileReference,
     RunCommand, RunGraph, RunLogsCommand, RunHistoryCommand, RunRepository, RunSourceForge,
     RunRuntime, RunSelection, RunSelector, RunResumeCommand, RunCheckpointsCommand,
-    RunWatchCommand, TargetAdd, TargetServe, TemplateDelivery,
+    RunWatchCommand, ReverseTargetConfig, TargetAdd, TargetServe, TemplateDelivery,
 };
 
 #[path = "convert/profile_commands.rs"]
@@ -65,7 +65,12 @@ impl CliCommand {
         match self {
             Self::Effect { command } => Ok(NativeV2CliCommand::Effect(command)),
             Self::Bench { command } => Ok(NativeV2CliCommand::Bench(command)),
-            Self::Memory { command } => Ok(NativeV2CliCommand::Memory(command)),
+            Self::Memory { mut command } => {
+                if let super::super::MemoryCommand::List { target, .. } = &mut command {
+                    *target = validated_target(target.take())?;
+                }
+                Ok(NativeV2CliCommand::Memory(command))
+            }
             Self::Schema { command } => Ok(NativeV2CliCommand::Schema(command)),
             Self::Interface(command) => command.into_command(),
             Self::Target { command } => command.into_command(),
@@ -83,6 +88,8 @@ impl CliCommand {
                 },
             )),
             Self::File { command } => command.into_command(),
+            Self::Runner { command } => Ok(NativeV2CliCommand::Runner(command)),
+            Self::Environment { command } => Ok(NativeV2CliCommand::Environment(command)),
             Self::Delegation { command } => command.into_command(),
             Self::Connection { command } => command.into_command(),
             Self::Profile { command } => command.into_command(),
@@ -99,6 +106,42 @@ impl super::InterfaceCommand {
     fn into_command(self) -> Result<NativeV2CliCommand, NativeV2CliError> {
         match self {
             Self::Acp(args) => args.into_command(),
+            Self::World {
+                action: Some(super::WorldAction::Render(args)),
+                ..
+            } => Ok(NativeV2CliCommand::WorldRender(*args)),
+            Self::World {
+                action: None,
+                path,
+                all,
+                include_agents,
+                no_open,
+                port,
+                factory_feeds,
+                agent_feeds,
+                target,
+            } => {
+                let target = validated_target(target)?;
+                let resolved_path = if all {
+                    None
+                } else if path.is_some() {
+                    path
+                } else if target.is_some() {
+                    None
+                } else {
+                    Some(PathBuf::from("."))
+                };
+                Ok(NativeV2CliCommand::World {
+                    path: resolved_path,
+                    all,
+                    include_agents,
+                    no_open,
+                    port,
+                    factory_feeds,
+                    agent_feeds,
+                    target,
+                })
+            }
             Self::Ui { listen, target } => ui_command(listen, target),
         }
     }
@@ -196,9 +239,7 @@ impl UtilityCommand {
     fn into_command(self) -> Result<NativeV2CliCommand, NativeV2CliError> {
         match self {
             Self::Update => Ok(NativeV2CliCommand::Update),
-            Self::List(args) => {
-                validated_target(args.target).map(|target| NativeV2CliCommand::List { target })
-            }
+            Self::List(args) => args.into_command(),
             Self::Status(args) => args.into_selector().map(NativeV2CliCommand::Status),
             Self::History(args) => args.into_command(),
             Self::Watch(args) => args.into_command(),
@@ -280,6 +321,20 @@ impl UtilityCommand {
                 .map(NativeV2CliCommand::DiscardWorkspace),
             _ => unreachable!("recovery command was checked by the caller"),
         }
+    }
+}
+
+impl super::RunListArgs {
+    fn into_command(self) -> Result<NativeV2CliCommand, NativeV2CliError> {
+        let params = openengine_cluster_protocol::HostedRunListPageParams {
+            limit: self.limit,
+            cursor: self.cursor,
+        };
+        params.validate().map_err(usage)?;
+        Ok(NativeV2CliCommand::List {
+            target: validated_target(self.route.target)?,
+            params,
+        })
     }
 }
 
@@ -442,9 +497,11 @@ impl TargetCommand {
                     json: args.json,
                 })
             }
+            Self::Queue(command) => Ok(NativeV2CliCommand::TargetQueue(command)),
             Self::Add(args) => {
                 validate_public_id(&args.name, "target name")?;
                 Ok(NativeV2CliCommand::TargetAdd(TargetAdd {
+                    allow_offline: args.allow_offline,
                     name: args.name,
                     url: args.url,
                     direct: args.direct,
@@ -461,13 +518,33 @@ impl TargetCommand {
                     json: args.json,
                 })
             }
-            Self::Serve(args) => Ok(NativeV2CliCommand::TargetServe(TargetServe {
-                listen: args.listen,
-                public_origin: args.public_origin,
-                storage: args.storage,
-                operator_diagnostics_json: args.operator_diagnostics_json,
-                bootstrap_key_file: args.bootstrap_key_file,
-            })),
+            Self::Serve(args) => {
+                let args = *args;
+                args.policy.check_labels()?;
+                let storage = match (args.storage, args.registration) {
+                    (Some(path), _) => path,
+                    (None, Some(id)) => crate::native_v2_cli::default_local_state_root()?
+                        .join("runners")
+                        .join(id.to_string()),
+                    (None, None) => return Err(usage("provide --registration or --storage")),
+                };
+                Ok(NativeV2CliCommand::TargetServe(TargetServe {
+                    listen: args.listen.unwrap_or(([127, 0, 0, 1], 0).into()),
+                    public_origin: args.public_origin.unwrap_or_default(),
+                    reverse: args.connect.map(|origin| ReverseTargetConfig {
+                        policy: args.policy,
+                        origin,
+                        registration: args.registration,
+                        enrollment_code: args.enrollment_code,
+                        enrollment_file: args.enrollment_file,
+                        contained: args.contained,
+                        rotate: args.rotate,
+                    }),
+                    storage,
+                    operator_diagnostics_json: args.operator_diagnostics_json,
+                    bootstrap_key_file: args.bootstrap_key_file,
+                }))
+            }
         }
     }
 }
@@ -525,15 +602,9 @@ fn stack_selector(args: StackSelectorArgs) -> Result<StackSelector, NativeV2CliE
 
 impl TemplateName {
     fn into_template(self) -> Result<BuiltinGraphTemplate, NativeV2CliError> {
-        let name = match self {
-            Self::SingleWorker => "single-worker",
-            Self::SoftwareChange => "software-change",
-            Self::AutoResearch => "auto-research",
-            Self::IssueReview => "issue-review",
-            Self::PrReview => "pr-review",
-            Self::CodeReview => "code-review",
-        };
-        BuiltinGraphTemplate::parse(name)
+        let name = clap::ValueEnum::to_possible_value(&self)
+            .ok_or_else(|| usage("Clap template value has no name"))?;
+        BuiltinGraphTemplate::parse(name.get_name())
             .ok_or_else(|| usage("Clap template value is outside the built-in catalog"))
     }
 }
@@ -555,6 +626,9 @@ impl RunArgs {
             delivery: self.delivery.selection(),
         })?;
         Ok(NativeV2CliCommand::Run(Box::new(RunCommand {
+            requests: self
+                .requests
+                .map(|_| openengine_cluster_protocol::RunRequests::Invoker),
             controller: self.controller.controller.unwrap_or_default(),
             target: route.target.clone(),
             workspace: if self.workspace {
@@ -599,7 +673,9 @@ impl RunArgs {
             title: RunTitle::new(self.title)
                 .map_err(|error| usage(format!("invalid --title: {error}")))?,
             input: run_input(self.input, self.task_from, self.task_connection)?,
-            environment: if self.no_environment {
+            environment: if let Some(value) = self.environment_ref {
+                Some(crate::native_v2_cli::RunEnvironmentInput::Saved(value))
+            } else if self.no_environment {
                 Some(crate::native_v2_cli::RunEnvironmentInput::Empty)
             } else {
                 self.environment
@@ -902,6 +978,8 @@ impl RunLogsArgs {
             .transpose()
             .map_err(|error| usage(format!("invalid execution reference: {error}")))?;
         Ok(NativeV2CliCommand::Logs(RunLogsCommand {
+            no_follow: self.no_follow,
+            tail: self.tail,
             run: self.run.into_selector()?,
             after: self.after.map(Cursor::new),
             execution,
@@ -964,20 +1042,7 @@ fn validate_template_delivery(
             "--no-pr-feedback requires pull-request or merge delivery",
         ));
     }
-    let supported = match template {
-        BuiltinGraphTemplate::SingleWorker => delivery == TemplateDelivery::None,
-        BuiltinGraphTemplate::SoftwareChange => delivery != TemplateDelivery::Comment,
-        BuiltinGraphTemplate::AutoResearch => {
-            matches!(delivery, TemplateDelivery::None | TemplateDelivery::Push)
-        }
-        BuiltinGraphTemplate::IssueReview => {
-            matches!(delivery, TemplateDelivery::None | TemplateDelivery::Comment)
-        }
-        BuiltinGraphTemplate::PrReview | BuiltinGraphTemplate::CodeReview => {
-            delivery == TemplateDelivery::Comment
-        }
-    };
-    if !supported {
+    if template.validate_delivery(delivery).is_err() {
         return Err(usage(format!(
             "delivery mode {} is not supported by --template {}",
             delivery,

@@ -98,6 +98,7 @@ pub(in crate::native_v2_cli) async fn prepare_benchmark<B: NativeV2CliBackend>(
     context: &CliExecutionContext<'_, B>,
 ) -> Result<PreparedRunRequest, NativeV2CliError> {
     let run = RunCommand {
+        requests: None,
         controller: local::LocalControllerMode::Detached,
         target: None,
         cwd: None,
@@ -134,6 +135,7 @@ pub(in crate::native_v2_cli) async fn prepare_benchmark<B: NativeV2CliBackend>(
         initial_input: Some(submission.input),
         review_source: None,
         environment: None,
+        deferred_provider_access: false,
     };
     prepare_validated_submission_with_environment(&run, resolved, context.environment, input).await
 }

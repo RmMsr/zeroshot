@@ -33,6 +33,9 @@ mod handle;
 mod output;
 mod remote;
 mod response;
+mod retry;
+pub use retry::RetryHint;
+pub(crate) use retry::RetrySettings;
 
 pub use handle::NodeHandle;
 pub use output::{AttachReceiveError, DurableOutput, LiveOutputSource, ReadOnlyAttach};
@@ -96,6 +99,8 @@ pub struct NodeRunRequest {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LiveOutputStream {
+    /// Trusted recovery state. None clears the wait for this execution.
+    ProviderRetry(Option<openengine_cluster_protocol::UnixTimestampMillis>),
     Output,
     Error,
     System,
@@ -141,6 +146,7 @@ pub enum DurableNodeEvent {
     /// One harness invocation has ended. `None` means that its measurement was lost.
     InvocationMeasured(Option<InvocationMeasurement>),
     DeliveryState(crate::native_v2_contract::DeliveryCheckpoint),
+    DeliveryProgress(Box<openengine_cluster_protocol::DeliveryStatus>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -165,6 +171,9 @@ pub enum NodeRunnerError {
     /// Confirmed native usage exhaustion, without a new public outcome code or reason.
     #[error("provider quota exhausted: {0}")]
     QuotaExhausted(String),
+    /// A classified provider failure leaving the adapter is terminal for this visit.
+    #[error("provider request failed: {1}")]
+    ProviderFailure(RetryHint, String),
     #[error("the remote node runtime connection was lost")]
     ConnectionLost,
     #[error("provider process cleanup could not be confirmed")]
@@ -252,6 +261,18 @@ pub struct DriverInvocation {
 }
 
 impl DriverInvocation {
+    pub(crate) fn response_context<'a>(
+        &'a self,
+        workspace: &'a std::path::Path,
+        control: &DriverControl,
+    ) -> response::AgentResponseContext<'a> {
+        response::AgentResponseContext {
+            software_worker: control.software_worker
+                || self.node.worker.as_str() == response::SOFTWARE_WORKER_REF,
+            filepaths: self.filepaths(workspace),
+        }
+    }
+
     pub(crate) fn filepaths<'a>(
         &'a self,
         workspace: &'a std::path::Path,
@@ -324,6 +345,12 @@ struct DeliveryPublication {
 
 #[derive(Clone)]
 pub struct DriverControl {
+    /// Derived from the frozen graph, including saved-profile worker qualification.
+    software_worker: bool,
+    recovery: retry::Recovery,
+    /// Explicitly admitted forge for a review node, including third-party registry bindings.
+    pub(crate) delivery_forge: Option<Arc<openengine_cluster_protocol::SourceForgeIdentity>>,
+    token_usage_observation: Arc<std::sync::Mutex<Option<TokenUsageDelta>>>,
     conversation_checkpoints: bool,
     restored_conversation: Arc<AtomicBool>,
     launch_attempted: Arc<AtomicBool>,
@@ -335,6 +362,23 @@ pub struct DriverControl {
 }
 
 impl DriverControl {
+    /// Replaces the current provisional observation. It may be corrected by the provider;
+    /// durable accounting still receives only reconciled deltas through record_token_usage.
+    pub(crate) fn observe_token_usage(&self, usage: Option<TokenUsageDelta>) {
+        *self
+            .token_usage_observation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = usage;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observed_token_usage(&self) -> Option<TokenUsageDelta> {
+        *self
+            .token_usage_observation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Whether the host requested conversation checkpoints for this run-scoped session.
     #[must_use]
     pub fn prepares_conversation_checkpoints(&self) -> bool {
@@ -362,6 +406,19 @@ impl DriverControl {
         self.delivery_state
             .as_ref()
             .map(|checkpoint| &checkpoint.state)
+    }
+
+    /// Publish an observation without granting the authority of a delivery checkpoint.
+    pub(crate) async fn record_delivery_progress(
+        &self,
+        status: openengine_cluster_protocol::DeliveryStatus,
+    ) -> Result<(), NodeRunnerError> {
+        self.durable_output
+            .send_terminal(
+                DurableNodeEvent::DeliveryProgress(Box::new(status)),
+                self.cancellation.clone(),
+            )
+            .await
     }
 
     /// Enqueue final metadata while cancellation cleanup continues draining output.
@@ -440,6 +497,9 @@ impl DriverControl {
     }
 
     pub async fn emit(&self, output: LiveOutput) -> Result<(), NodeRunnerError> {
+        if output.stream == LiveOutputStream::Output && !output.text.is_empty() {
+            self.provider_progress();
+        }
         self.send_durable(durable_output_event(output.clone()))
             .await?;
         let _ = self.live_output.send(output);
@@ -596,12 +656,14 @@ pub(crate) const AUXILIARY_EXECUTION_OFFSET: u64 =
 impl AuxiliaryRunnerFactory for NativeAuxiliaryRunnerFactory {
     fn fork(&self, admitted: &AdmittedRun) -> Result<Arc<dyn NodeRunner>, NodeRunnerError> {
         let runner: Arc<dyn NodeRunner> = Arc::new(NativeNodeRunner {
+            mcp: None,
             file_roots: self.file_roots.clone(),
             agent_context: self.agent_context.clone(),
             driver: self.driver.clone(),
             sessions: self.sessions.isolated(),
             capacity: self.capacity.clone(),
             auxiliary: true,
+            subscription_wait: false,
             auxiliary_stop: watch::channel(false).0,
             roles: NodeRolePlan::from_admitted(admitted)?,
             activity: ActivityRegistry::default(),
@@ -634,6 +696,7 @@ impl AuxiliaryRunnerFactory for NativeAuxiliaryRunnerFactory {
 
 #[derive(Clone)]
 pub struct NativeNodeRunner {
+    mcp: Option<Arc<crate::harnesses::mcp::Inventory>>,
     file_roots: watch::Sender<Vec<std::path::PathBuf>>,
     agent_context: Option<Arc<dyn AgentContextProvider>>,
     driver: Arc<dyn NodeDriver>,
@@ -641,11 +704,22 @@ pub struct NativeNodeRunner {
     roles: NodeRolePlan,
     capacity: Arc<tokio::sync::Semaphore>,
     auxiliary: bool,
+    subscription_wait: bool,
     auxiliary_stop: watch::Sender<bool>,
     activity: ActivityRegistry,
 }
 
 impl NativeNodeRunner {
+    pub(crate) fn with_mcp(mut self, inventory: crate::harnesses::mcp::Inventory) -> Self {
+        self.mcp = Some(Arc::new(inventory));
+        self
+    }
+
+    pub(crate) fn with_subscription_wait(mut self, enabled: bool) -> Self {
+        self.subscription_wait = enabled;
+        self
+    }
+
     #[must_use]
     pub fn with_file_inputs(mut self, roots: Vec<std::path::PathBuf>) -> Self {
         self.file_roots = watch::Sender::new(roots);
@@ -698,6 +772,7 @@ impl NativeNodeRunner {
         Ok(Self {
             file_roots: watch::Sender::new(Vec::new()),
             agent_context: None,
+            mcp: None,
             driver,
             sessions,
             roles: NodeRolePlan::from_admitted(admitted)?,
@@ -705,6 +780,7 @@ impl NativeNodeRunner {
                 admitted.runtime.effective_max_concurrency() as usize,
             )),
             auxiliary: false,
+            subscription_wait: true,
             auxiliary_stop: watch::channel(false).0,
             activity: ActivityRegistry::default(),
         })
@@ -782,6 +858,15 @@ impl NodeRunner for NativeNodeRunner {
 
     async fn start(&self, request: NodeRunRequest) -> Result<NodeHandle, NodeRunnerError> {
         let plan = self.roles.resolve(&request.invocation)?;
+        let mut request = request;
+        if let Some(inventory) = &self.mcp {
+            request.environment.mcp = inventory.select(
+                &request.invocation.reference.node,
+                request.invocation.binding.mcp(),
+            )?;
+        } else if self.auxiliary && !request.invocation.binding.mcp().is_empty() {
+            return Err(NodeRunnerError::InvalidRole);
+        }
         let permit = if self.auxiliary {
             let mut stop = self.auxiliary_stop.subscribe();
             tokio::select! {
@@ -808,6 +893,14 @@ impl NodeRunner for NativeNodeRunner {
             .register(&reference, cancel_sender.clone())
             .await?;
         let runtime = RunnerTaskRuntime {
+            delivery_forge: if plan.role == NodeRole::GitDelivery
+                && request.invocation.worker.as_str()
+                    != crate::native_v2_contract::GIT_DELIVERY_PUSH_WORKER_REF
+            {
+                self.roles.delivery_forge.clone()
+            } else {
+                None
+            },
             file_roots: self.file_roots.borrow().clone(),
             agent_context: self.agent_context.clone(),
             driver: self.driver.clone(),
@@ -815,15 +908,18 @@ impl NodeRunner for NativeNodeRunner {
         };
         let task_output = output_sender.clone();
         let auxiliary = self.auxiliary;
+        let subscription_wait = self.subscription_wait;
 
         let capacity = self.capacity.clone();
         tokio::spawn(async move {
             let task = RunnerTask {
+                software_worker: plan.software_worker,
                 request,
                 role: plan.role,
                 response: plan.response,
                 owner_slot: plan.provider_session_slot,
                 auxiliary,
+                subscription_wait,
                 cancellation: cancel_receiver,
                 output: task_output,
                 durable_output: durable_output_sender,
@@ -867,6 +963,7 @@ impl NodeRunner for NativeNodeRunner {
 }
 
 struct RunnerTaskRuntime {
+    delivery_forge: Option<Arc<openengine_cluster_protocol::SourceForgeIdentity>>,
     file_roots: Vec<std::path::PathBuf>,
     agent_context: Option<Arc<dyn AgentContextProvider>>,
     driver: Arc<dyn NodeDriver>,
@@ -874,11 +971,13 @@ struct RunnerTaskRuntime {
 }
 
 struct RunnerTask<'a> {
+    software_worker: bool,
     request: NodeRunRequest,
     role: NodeRole,
     response: NodeResponseContract,
     owner_slot: u64,
     auxiliary: bool,
+    subscription_wait: bool,
     cancellation: watch::Receiver<bool>,
     output: broadcast::Sender<LiveOutput>,
     durable_output: DurableEventSender,
@@ -908,7 +1007,11 @@ async fn execute(
             return Err(error);
         }
     };
-    let driver_result = runtime.driver.run(driver_invocation, control).await;
+    let driver_result = if is_agent {
+        retry::run_agent(runtime.driver.as_ref(), driver_invocation, control).await
+    } else {
+        runtime.driver.run(driver_invocation, control).await
+    };
     match driver_result {
         Ok(outcome) => {
             if response.validate_outcome(&outcome).is_err() {
@@ -931,6 +1034,10 @@ async fn execute(
 fn driver_control(runtime: &RunnerTaskRuntime, task: &RunnerTask<'_>) -> DriverControl {
     let delivery_state = task.request.delivery_state.clone();
     DriverControl {
+        software_worker: task.software_worker,
+        recovery: retry::Recovery::new(RetrySettings::from_env(task.subscription_wait)),
+        delivery_forge: runtime.delivery_forge.clone(),
+        token_usage_observation: Default::default(),
         conversation_checkpoints: runtime.sessions.prepares_conversations(),
         restored_conversation: Arc::default(),
         launch_attempted: Arc::default(),

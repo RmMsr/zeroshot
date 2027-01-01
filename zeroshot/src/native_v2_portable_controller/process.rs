@@ -163,9 +163,18 @@ pub(crate) async fn connect_answer_transport(
     use tokio::io::AsyncWriteExt;
     require_absolute(input_root)?;
     let ready = read_ready(paths)?;
-    let mut stream = super::transport::connect(&ready.socket)
-        .await
-        .map_err(PortableControllerError::Io)?;
+    let mut stream = tokio::time::timeout(
+        Duration::from_secs(1),
+        super::transport::connect(&ready.socket),
+    )
+    .await
+    .map_err(|_| {
+        PortableControllerError::Io(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "controller answer connection timed out",
+        ))
+    })?
+    .map_err(PortableControllerError::Io)?;
     let preface =
         serde_json::json!({"kind":"zeroshot.local-input-context/v1", "inputRoot":input_root});
     let mut bytes = serde_json::to_vec(&preface).map_err(|_| PortableControllerError::Bootstrap)?;
@@ -653,8 +662,8 @@ async fn serve_connection(
     let Ok(Ok(mut first)) = first else { return };
     // This private, version-specific first frame can queue before the stopped process wakes.
     // Public OECP still requires initialization. Older controllers reject this unknown method.
-    if serde_json::from_slice::<serde_json::Value>(&first)
-        .is_ok_and(|frame| frame["method"] == LOCAL_FORCE_METHOD)
+    if let Ok(frame) = serde_json::from_slice::<serde_json::Value>(&first)
+        && frame["method"] == LOCAL_FORCE_METHOD
     {
         use tokio::io::AsyncWriteExt;
         if let Ok(request) = serde_json::from_slice::<
@@ -664,7 +673,13 @@ async fn serve_connection(
         >(&first)
         {
             let response = match controller.queued_force(request.params).await {
-                Ok(result) => {
+                Ok(mut result) => {
+                    if frame["includeProviderRetries"] != true {
+                        result.status.omit_provider_retries();
+                    }
+                    if frame["includeDeliveryStatus"] != true {
+                        result.delivery_status = None;
+                    }
                     serde_json::json!({"jsonrpc":"2.0", "id":request.id, "result":result})
                 }
                 Err(error) => {

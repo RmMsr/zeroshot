@@ -3,24 +3,22 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use openengine_cluster_client::{
-    ClusterClient, RunSubscriptionClient, RunSubscriptionEvent, SubscriptionTransport,
-};
+use openengine_cluster_client::{RunSubscriptionClient, RunSubscriptionEvent, SubscriptionTransport};
 use openengine_cluster_protocol::{
     ConnectionDeleteRequest, ConnectionDeleteResult, ConnectionListRequest, ConnectionListResult,
     ConnectionMutationResult, ConnectionSetRequest, Stack, StackId, RunAttachEventNotification,
-    RunAttachParams, RunForceParams, RunListParams, RunConnectionRequirements,
+    RunAttachParams, RunForceParams, HostedRunListPageParams, RunConnectionRequirements,
     RunLogEventNotification, RunLogsParams, RunProfile, RunProfileDefaultRequest,
     RunProfileDefaultResult, RunProfileDeleteResult, RunProfileListRequest, RunProfileListResult,
-    RunProfileMutationResult, RunProfileSelector, RunProfileSetRequest, RunStatus, RunStatusParams,
+    RunProfileMutationResult, RunProfileSelector, RunProfileSetRequest, RunStatusParams,
     RunSubmitResult, RunWatchParams,
 };
 use tokio::sync::{mpsc, oneshot};
 
 use super::{
-    CliRunForceResult, CliRunListResult, CliRunStatus, CliRunStatusResult,
-    CliRunWatchEventNotification, CliSubscription, CliSubscriptionItem, NativeV2CliBackend,
-    NativeV2CliError, PreparedStackRequest, PreparedRunRequest, TargetAdd,
+    CliRunForceResult, CliRunListResult, CliRunStatusResult, CliRunWatchEventNotification,
+    CliSubscription, CliSubscriptionItem, NativeV2CliBackend, NativeV2CliError,
+    PreparedStackRequest, PreparedRunRequest, TargetAdd,
 };
 
 #[path = "oecp/errors.rs"]
@@ -30,6 +28,10 @@ use errors::{protocol as protocol_error, require_named_target, subscription as s
 #[path = "oecp/target_connector.rs"]
 mod target_connector;
 pub use target_connector::TargetConnector;
+
+#[path = "oecp/target_client.rs"]
+pub mod target_client;
+use target_client::TargetClient;
 
 pub struct BoxedSubscription<E> {
     inner: Box<dyn CliSubscription<E>>,
@@ -48,6 +50,9 @@ impl<E> CliSubscription<E> for BoxedSubscription<E>
 where
     E: Send,
 {
+    fn log_replay(&self) -> Option<openengine_cluster_protocol::RunLogsResult> {
+        self.inner.log_replay()
+    }
     async fn next(&mut self) -> Result<Option<CliSubscriptionItem<E>>, NativeV2CliError> {
         self.inner.next().await
     }
@@ -64,34 +69,11 @@ impl<C> NamedTargetCliBackend<C> {
     }
 }
 
-impl<C: TargetConnector> NamedTargetCliBackend<C> {
-    async fn capsule_status(
-        &self,
-        target: &str,
-        run_id: &openengine_cluster_protocol::RunId,
-        part_id: Option<&openengine_cluster_protocol::RunId>,
-    ) -> Result<Option<CliRunStatusResult>, NativeV2CliError> {
-        let selected = RunStatusParams {
-            run_id: run_id.clone(),
-            part_id: part_id.cloned(),
-        };
-        let status = self.connector.hosted_run_status(target, selected).await?;
-        if status
-            .as_ref()
-            .is_some_and(|status| &status.run_id != run_id)
-        {
-            return Err(NativeV2CliError::Protocol(
-                "hosted status returned a different run".to_owned(),
-            ));
-        }
-        Ok(status)
-    }
-}
-
 pub struct ChannelSubscription<E> {
     receiver: mpsc::Receiver<Result<CliSubscriptionItem<E>, NativeV2CliError>>,
     task: tokio::task::JoinHandle<()>,
     established: oneshot::Receiver<()>,
+    pub(super) replay: Arc<std::sync::OnceLock<openengine_cluster_protocol::RunLogsResult>>,
 }
 
 impl<E> ChannelSubscription<E> {
@@ -108,6 +90,7 @@ impl<E> ChannelSubscription<E> {
             receiver,
             task: tokio::spawn(produce(sender)),
             established,
+            replay: Arc::default(),
         }
     }
 
@@ -136,6 +119,9 @@ impl<E> CliSubscription<E> for ChannelSubscription<E>
 where
     E: Send,
 {
+    fn log_replay(&self) -> Option<openengine_cluster_protocol::RunLogsResult> {
+        self.replay.get().cloned()
+    }
     async fn next(&mut self) -> Result<Option<CliSubscriptionItem<E>>, NativeV2CliError> {
         self.receiver.recv().await.transpose()
     }
@@ -224,6 +210,14 @@ where
             .await
     }
 
+    async fn management(
+        &self,
+        target: &str,
+        request: crate::native_v2_cli::ManagementRequest,
+    ) -> Result<crate::native_v2_cli::ManagementResponse, NativeV2CliError> {
+        self.connector.management(target, request).await
+    }
+
     async fn delegation(
         &self,
         command: crate::native_v2_cli::DelegationCommand,
@@ -261,6 +255,16 @@ where
             .await
     }
 
+    async fn memory_export(
+        &self,
+        target: Option<&str>,
+        request: openengine_cluster_protocol::MemoryExportRequest,
+    ) -> Result<openengine_cluster_protocol::MemoryExportResponse, NativeV2CliError> {
+        self.connector
+            .memory_export(require_named_target(target)?, request)
+            .await
+    }
+
     async fn profile_list(
         &self,
         target: Option<&str>,
@@ -268,6 +272,20 @@ where
     ) -> Result<RunProfileListResult, NativeV2CliError> {
         self.connector
             .profile_list(require_named_target(target)?, request)
+            .await
+    }
+
+    async fn defers_provider_access(&self, target: &str) -> Result<bool, NativeV2CliError> {
+        self.connector.defers_provider_access(target).await
+    }
+
+    async fn validate_runtime_capabilities(
+        &self,
+        target: &str,
+        runtime: &openengine_cluster_protocol::RuntimePlan,
+    ) -> Result<(), NativeV2CliError> {
+        self.connector
+            .validate_runtime_capabilities(target, runtime)
             .await
     }
 
@@ -352,22 +370,11 @@ where
     async fn run_list(
         &self,
         target: Option<&str>,
-        params: RunListParams,
+        params: HostedRunListPageParams,
     ) -> Result<CliRunListResult, NativeV2CliError> {
-        let target = require_named_target(target)?;
-        if let Some(result) = self
-            .connector
-            .hosted_run_list(target, params.clone())
-            .await?
-        {
-            return Ok(result);
-        }
-        let transport = self.connector.connect(target, None).await?;
-        ClusterClient::new(transport.as_ref())
-            .run_list(params)
+        TargetClient::new(&self.connector, require_named_target(target)?)
+            .list(params)
             .await
-            .map(Into::into)
-            .map_err(protocol_error)
     }
 
     async fn run_status(
@@ -375,23 +382,9 @@ where
         target: Option<&str>,
         params: RunStatusParams,
     ) -> Result<CliRunStatusResult, NativeV2CliError> {
-        let target = require_named_target(target)?;
-        if let Some(result) = self
-            .connector
-            .hosted_run_status(target, params.clone())
-            .await?
-        {
-            return Ok(result);
-        }
-        let transport = self
-            .connector
-            .connect(target, Some(params.run_id.clone()))
-            .await?;
-        ClusterClient::new(transport.as_ref())
-            .run_status(params)
+        TargetClient::new(&self.connector, require_named_target(target)?)
+            .status(params)
             .await
-            .map(Into::into)
-            .map_err(protocol_error)
     }
 
     async fn run_watch(
@@ -399,21 +392,9 @@ where
         target: Option<&str>,
         params: RunWatchParams,
     ) -> Result<Self::Watch, NativeV2CliError> {
-        let target = require_named_target(target)?;
-        if let Some(result) = self
-            .connector
-            .hosted_run_watch(target, params.clone())
-            .await?
-        {
-            return Ok(result);
-        }
-        let transport = self
-            .connector
-            .connect(target, Some(params.run_id.clone()))
-            .await?;
-        Ok(BoxedSubscription::new(
-            spawn_watch(transport, params).established().await?,
-        ))
+        TargetClient::new(&self.connector, require_named_target(target)?)
+            .watch(params)
+            .await
     }
 
     async fn run_logs(
@@ -421,21 +402,9 @@ where
         target: Option<&str>,
         params: RunLogsParams,
     ) -> Result<Self::Logs, NativeV2CliError> {
-        let target = require_named_target(target)?;
-        if let Some(result) = self
-            .connector
-            .hosted_run_logs(target, params.clone())
-            .await?
-        {
-            return Ok(result);
-        }
-        let transport = self
-            .connector
-            .connect(target, Some(params.run_id.clone()))
-            .await?;
-        Ok(BoxedSubscription::new(
-            spawn_logs(transport, params).established().await?,
-        ))
+        TargetClient::new(&self.connector, require_named_target(target)?)
+            .logs(params)
+            .await
     }
 
     async fn run_attach(
@@ -443,16 +412,9 @@ where
         target: Option<&str>,
         params: RunAttachParams,
     ) -> Result<Self::Attach, NativeV2CliError> {
-        let target = require_named_target(target)?;
-        self.capsule_status(target, &params.run_id, params.part_id.as_ref())
-            .await?;
-        let transport = self
-            .connector
-            .connect(target, Some(params.run_id.clone()))
-            .await?;
-        Ok(BoxedSubscription::new(
-            spawn_attach(transport, params).established().await?,
-        ))
+        TargetClient::new(&self.connector, require_named_target(target)?)
+            .attach(params)
+            .await
     }
 
     async fn run_force(
@@ -460,23 +422,9 @@ where
         target: Option<&str>,
         params: RunForceParams,
     ) -> Result<CliRunForceResult, NativeV2CliError> {
-        let target = require_named_target(target)?;
-        if let Some(result) = self
-            .connector
-            .hosted_run_force(target, params.clone())
-            .await?
-        {
-            return Ok(result);
-        }
-        let transport = self
-            .connector
-            .connect(target, Some(params.run_id.clone()))
-            .await?;
-        ClusterClient::new(transport.as_ref())
-            .run_force(params)
+        TargetClient::new(&self.connector, require_named_target(target)?)
+            .force(params)
             .await
-            .map(Into::into)
-            .map_err(protocol_error)
     }
 
     async fn validate_resume_runtime(
@@ -521,8 +469,8 @@ where
         target: &str,
         params: openengine_cluster_protocol::RunExportWorkspaceParams,
     ) -> Result<super::WorkspaceExportStream, NativeV2CliError> {
-        self.connector
-            .hosted_run_export_workspace(target, params)
+        TargetClient::new(&self.connector, target)
+            .export_workspace(params)
             .await
     }
 
@@ -531,17 +479,9 @@ where
         target: Option<&str>,
         params: openengine_cluster_protocol::RunSteerParams,
     ) -> Result<openengine_cluster_protocol::RunSteerResult, NativeV2CliError> {
-        let target = require_named_target(target)?;
-        self.capsule_status(target, &params.run_id, params.part_id.as_ref())
-            .await?;
-        let transport = self
-            .connector
-            .connect_steering(target, params.run_id.clone())
-            .await?;
-        ClusterClient::new(transport.as_ref())
-            .run_steer(params)
+        TargetClient::new(&self.connector, require_named_target(target)?)
+            .steer(params)
             .await
-            .map_err(protocol_error)
     }
 
     async fn run_suspend(
@@ -549,39 +489,9 @@ where
         target: Option<&str>,
         params: openengine_cluster_protocol::RunSuspendParams,
     ) -> Result<CliRunStatusResult, NativeV2CliError> {
-        let target = require_named_target(target)?;
-        self.connector.validate_run_suspension(target).await?;
-        if let Some(status) = self
-            .connector
-            .hosted_run_status(target, params.clone())
-            .await?
-            && !matches!(
-                status.status,
-                CliRunStatus::Target(RunStatus::Running { .. })
-            )
-        {
-            return Err(NativeV2CliError::Remote {
-                code: "invalid_request".to_owned(),
-                message: "suspend requires a running run".to_owned(),
-                details: None,
-            });
-        }
-        if let Some(result) = self
-            .connector
-            .hosted_run_suspend(target, params.clone())
-            .await?
-        {
-            return Ok(result);
-        }
-        let transport = self
-            .connector
-            .connect_run_suspension(target, params.run_id.clone())
-            .await?;
-        ClusterClient::new(transport.as_ref())
-            .run_suspend(params)
+        TargetClient::new(&self.connector, require_named_target(target)?)
+            .suspend(params)
             .await
-            .map(Into::into)
-            .map_err(protocol_error)
     }
 
     async fn validate_request_ask(&self, target: Option<&str>) -> Result<(), NativeV2CliError> {
@@ -609,22 +519,9 @@ where
         target: Option<&str>,
         params: openengine_cluster_protocol::RunVectorsParams,
     ) -> Result<openengine_cluster_protocol::RunVectorsResult, NativeV2CliError> {
-        let target = require_named_target(target)?;
-        if let Some(result) = self
-            .connector
-            .hosted_run_vectors(target, params.clone())
-            .await?
-        {
-            return Ok(result);
-        }
-        let transport = self
-            .connector
-            .connect_run_vectors(target, params.run_id.clone())
-            .await?;
-        ClusterClient::new(transport.as_ref())
-            .run_vectors(params)
+        TargetClient::new(&self.connector, require_named_target(target)?)
+            .vectors(params)
             .await
-            .map_err(protocol_error)
     }
 
     async fn inbox_show(
@@ -632,22 +529,9 @@ where
         target: Option<&str>,
         params: openengine_cluster_protocol::InboxShowParams,
     ) -> Result<openengine_cluster_protocol::InboxShowResult, NativeV2CliError> {
-        let target = require_named_target(target)?;
-        if let Some(result) = self
-            .connector
-            .hosted_inbox_show(target, params.clone())
-            .await?
-        {
-            return Ok(result);
-        }
-        let transport = self
-            .connector
-            .connect_request_ask(target, Some(params.run_id.clone()))
-            .await?;
-        ClusterClient::new(transport.as_ref())
+        TargetClient::new(&self.connector, require_named_target(target)?)
             .inbox_show(params)
             .await
-            .map_err(protocol_error)
     }
 
     async fn inbox_list(
@@ -655,19 +539,9 @@ where
         target: Option<&str>,
         params: openengine_cluster_protocol::InboxListParams,
     ) -> Result<openengine_cluster_protocol::InboxListResult, NativeV2CliError> {
-        let target = require_named_target(target)?;
-        if let Some(result) = self
-            .connector
-            .hosted_inbox_list(target, params.clone())
-            .await?
-        {
-            return Ok(result);
-        }
-        let transport = self.connector.connect_request_ask(target, None).await?;
-        ClusterClient::new(transport.as_ref())
+        TargetClient::new(&self.connector, require_named_target(target)?)
             .inbox_list(params)
             .await
-            .map_err(protocol_error)
     }
 
     async fn run_vector(
@@ -675,22 +549,9 @@ where
         target: Option<&str>,
         params: openengine_cluster_protocol::RunVectorParams,
     ) -> Result<openengine_cluster_protocol::RunVectorResult, NativeV2CliError> {
-        let target = require_named_target(target)?;
-        if let Some(result) = self
-            .connector
-            .hosted_run_vector(target, params.clone())
-            .await?
-        {
-            return Ok(result);
-        }
-        let transport = self
-            .connector
-            .connect_run_vectors(target, params.run_id.clone())
-            .await?;
-        ClusterClient::new(transport.as_ref())
-            .run_vector(params)
+        TargetClient::new(&self.connector, require_named_target(target)?)
+            .vector(params)
             .await
-            .map_err(protocol_error)
     }
 
     async fn run_checkpoints(
@@ -698,22 +559,9 @@ where
         target: Option<&str>,
         params: openengine_cluster_protocol::RunCheckpointsParams,
     ) -> Result<openengine_cluster_protocol::RunCheckpointsResult, NativeV2CliError> {
-        let target = require_named_target(target)?;
-        if let Some(result) = self
-            .connector
-            .hosted_run_checkpoints(target, params.clone())
-            .await?
-        {
-            return Ok(result);
-        }
-        let transport = self
-            .connector
-            .connect_workspace_checkpoints(target, params.run_id.clone())
-            .await?;
-        ClusterClient::new(transport.as_ref())
-            .run_checkpoints(params)
+        TargetClient::new(&self.connector, require_named_target(target)?)
+            .checkpoints(params)
             .await
-            .map_err(protocol_error)
     }
 
     async fn resume_workspace_choice(
@@ -739,8 +587,8 @@ where
         &self,
         target: Option<&str>,
     ) -> Result<Option<openengine_cluster_protocol::HostedRecoveryVersion>, NativeV2CliError> {
-        self.connector
-            .hosted_recovery_version(require_named_target(target)?)
+        TargetClient::new(&self.connector, require_named_target(target)?)
+            .hosted_recovery_version()
             .await
     }
     async fn hosted_resume_v2(
@@ -748,8 +596,8 @@ where
         target: Option<&str>,
         params: openengine_cluster_protocol::HostedRunResumeParams,
     ) -> Result<openengine_cluster_protocol::HostedRunResumeResult, NativeV2CliError> {
-        self.connector
-            .hosted_resume_v2(require_named_target(target)?, params)
+        TargetClient::new(&self.connector, require_named_target(target)?)
+            .hosted_resume_v2(params)
             .await
     }
     async fn hosted_checkpoints_v2(
@@ -757,8 +605,8 @@ where
         target: Option<&str>,
         params: openengine_cluster_protocol::RunCheckpointsParams,
     ) -> Result<openengine_cluster_protocol::HostedRunCheckpointsResult, NativeV2CliError> {
-        self.connector
-            .hosted_checkpoints_v2(require_named_target(target)?, params)
+        TargetClient::new(&self.connector, require_named_target(target)?)
+            .hosted_checkpoints_v2(params)
             .await
     }
     async fn run_resume(
@@ -767,56 +615,9 @@ where
         params: openengine_cluster_protocol::RunResumeParams,
         _discard_workspace_changes: bool,
     ) -> Result<openengine_cluster_protocol::RunResumeResult, NativeV2CliError> {
-        let target = require_named_target(target)?;
-        if let Some(runtime) = &params.runtime {
-            self.connector
-                .validate_resume_runtime(target, runtime)
-                .await?;
-        }
-
-        if matches!(
-            params.from,
-            Some(
-                openengine_cluster_protocol::RunResumeFrom::Answer { .. }
-                    | openengine_cluster_protocol::RunResumeFrom::Expiry { .. }
-            )
-        ) {
-            self.connector.validate_request_ask(target).await?;
-        }
-
-        if let Some(result) = self
-            .connector
-            .hosted_run_resume(target, params.clone())
-            .await?
-        {
-            return Ok(result);
-        }
-        let transport = if matches!(
-            params.from.as_ref(),
-            Some(openengine_cluster_protocol::RunResumeFrom::Checkpoint { .. })
-        ) {
-            self.connector
-                .connect_workspace_checkpoints(target, params.run_id.clone())
-                .await?
-        } else {
-            self.connector
-                .connect_workspace_recovery(target, params.run_id.clone())
-                .await?
-        };
-        // Persist the authorized transition before dispatch. Any missing/invalid reply leaves it
-        // available for reconciliation with the next status, including after a client restart.
-        let previous_connections = self
-            .connector
-            .prepare_workspace_recovery_resume(target, &params)
-            .await?;
-        let result = ClusterClient::new(transport.as_ref())
-            .run_resume(params.clone())
+        TargetClient::new(&self.connector, require_named_target(target)?)
+            .resume(params)
             .await
-            .map_err(protocol_error)?;
-        self.connector
-            .workspace_recovery_resumed(target, &params, previous_connections)
-            .await?;
-        Ok(result)
     }
 
     async fn run_discard_workspace(
@@ -824,32 +625,9 @@ where
         target: Option<&str>,
         params: openengine_cluster_protocol::RunDiscardWorkspaceParams,
     ) -> Result<openengine_cluster_protocol::RunDiscardWorkspaceResult, NativeV2CliError> {
-        let target = require_named_target(target)?;
-        let run_id = params.run_id.clone();
-        let result = if let Some(result) = self
-            .connector
-            .hosted_run_discard_workspace(target, params.clone())
-            .await?
-        {
-            result
-        } else {
-            let transport = self
-                .connector
-                .connect_workspace_recovery(target, run_id.clone())
-                .await?;
-            ClusterClient::new(transport.as_ref())
-                .run_discard_workspace(params)
-                .await
-                .map_err(protocol_error)?
-        };
-        if result.run_id != run_id {
-            return Err(NativeV2CliError::Protocol(
-                "workspace discard returned a different run ID".to_owned(),
-            ));
-        }
-        self.connector
-            .revoke_workspace_recovery(target, &result.run_id)?;
-        Ok(result)
+        TargetClient::new(&self.connector, require_named_target(target)?)
+            .discard_workspace(params)
+            .await
     }
 }
 
@@ -885,6 +663,7 @@ where
         receiver,
         task,
         established,
+        replay: Arc::default(),
     }
 }
 
@@ -897,13 +676,16 @@ where
 {
     let (sender, receiver) = mpsc::channel(32);
     let (ready, established) = oneshot::channel();
+    let replay = Arc::new(std::sync::OnceLock::new());
+    let selected = replay.clone();
     let owner = params.run_id.clone();
     let task = tokio::spawn(async move {
         match RunSubscriptionClient::new(transport.as_ref())
             .run_logs(params)
             .await
         {
-            Ok((_result, mut stream)) => {
+            Ok((result, mut stream)) => {
+                let _ = selected.set(result);
                 let _ = ready.send(());
                 forward(&mut stream, sender, move |mut event| {
                     event.part_id = owner.clone();
@@ -920,6 +702,7 @@ where
         receiver,
         task,
         established,
+        replay,
     }
 }
 
@@ -955,6 +738,7 @@ where
         receiver,
         task,
         established,
+        replay: Arc::default(),
     }
 }
 

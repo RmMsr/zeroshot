@@ -50,6 +50,7 @@ pub(crate) mod publication_test_store;
 
 #[path = "native_v2_checkpoints.rs"]
 pub mod checkpoints;
+mod inbox;
 mod publication;
 
 pub(crate) fn pending_file_publication(
@@ -160,6 +161,8 @@ pub enum NativeV2SupervisorError {
     FilePublicationUnavailable,
     #[error("file publication failed: {0}")]
     FilePublication(std::io::Error),
+    #[error(transparent)]
+    InboxSync(#[from] crate::native_v2_request::inbox::InboxWaitSyncError),
     #[error("run is suspended")]
     Suspended,
     #[error("run was not found")]
@@ -204,7 +207,7 @@ pub struct NativeV2Supervisor {
     conversations_initialized: Arc<Mutex<bool>>,
     conversation_notices: Arc<Mutex<BTreeSet<(NodeName, &'static str)>>>,
     drive_turn: Arc<Mutex<()>>,
-    branch_turn: Arc<Mutex<()>>,
+    branch_turn: Arc<Mutex<AdmittedAnswers>>,
     branch_changed: Arc<tokio::sync::Notify>,
     suspend_turn: Arc<Mutex<()>>,
     steering_closed: Arc<Mutex<bool>>,
@@ -212,6 +215,8 @@ pub struct NativeV2Supervisor {
     suspend_signal: watch::Sender<bool>,
     wall_clock: crate::native_v2_wait::WallClock,
     wait_threshold: Option<Duration>,
+    request_grace: Duration,
+    request_inbox: Option<Arc<dyn crate::native_v2_hosting::HostedWorkspaceStorage>>,
 }
 
 impl NativeV2Supervisor {
@@ -249,6 +254,8 @@ impl NativeV2Supervisor {
             suspend_signal: watch::channel(false).0,
             wall_clock: Arc::new(crate::native_v2_runner::current_timestamp),
             wait_threshold: None,
+            request_grace: Duration::ZERO,
+            request_inbox: None,
         }
     }
 
@@ -346,6 +353,12 @@ impl NativeV2Supervisor {
     #[must_use]
     pub fn with_wait_threshold(mut self, threshold: Option<Duration>) -> Self {
         self.wait_threshold = threshold;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_request_grace(mut self, grace: Duration) -> Self {
+        self.request_grace = grace;
         self
     }
 
@@ -564,6 +577,9 @@ impl NativeV2Supervisor {
         if self.force_requested.load(Ordering::Acquire) || snapshot.force_stop_requested {
             drop(turn);
             return self.terminalize_force(&mut active.tasks).await.map(Some);
+        }
+        if self.sync_inbox_frontier(snapshot, false).await? {
+            return Ok(None);
         }
         let reduction = reduce(&program.admitted, snapshot)?;
         let voids = void_decisions(&reduction.decisions);
@@ -846,11 +862,17 @@ impl NativeV2Supervisor {
             .map(|_| ())
     }
 
-    async fn cleanup_runtime(&self, exit: RunRuntimeExit) -> Result<(), RuntimeCleanupUnavailable> {
-        match &self.runtime_cleanup {
-            Some(cleanup) => cleanup.cleanup(exit).await,
-            None => Ok(()),
+    async fn cleanup_runtime(&self, exit: RunRuntimeExit) -> Result<(), NativeV2SupervisorError> {
+        // Failure to acknowledge retired waits must never strand a disposable runtime.
+        let retirement = if self.request_inbox.is_some() && exit != RunRuntimeExit::Suspended {
+            Box::pin(self.retire_inbox_frontier()).await
+        } else {
+            Ok(())
+        };
+        if let Some(cleanup) = &self.runtime_cleanup {
+            cleanup.cleanup(exit).await?;
         }
+        retirement
     }
 
     async fn load(&self) -> Result<StoredRun, NativeV2SupervisorError> {
@@ -1009,6 +1031,9 @@ pub(crate) use runtime::{
 pub use environment::{RunEnvironment, RunEnvironmentError};
 pub(crate) use environment::{ConnectionResolutionError, DynamicConnectionPlan, RunConnectionResolver};
 use runtime::*;
+
+// While a host retries an accepted answer, the original capsule still owns its delivery.
+pub(crate) type AdmittedAnswers = BTreeSet<openengine_cluster_protocol::VectorId>;
 
 mod branches;
 pub(crate) use branches::branch_answer_events;
