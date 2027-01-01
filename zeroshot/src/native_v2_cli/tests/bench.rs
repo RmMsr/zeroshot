@@ -319,10 +319,10 @@ fn bench_compare(values: &[&str]) -> Result<BenchCompareArgs, String> {
 
 #[test]
 fn bench_history_takes_a_scenario() {
-    for (arguments, json) in [(&["fix"][..], false), (&["fix", "--json"], true)] {
+    for (arguments, as_text) in [(&["fix"][..], false), (&["fix", "--as-text"], true)] {
         let expected = BenchHistoryArgs {
             scenario: "fix".to_owned(),
-            json,
+            as_text,
         };
         assert_eq!(bench_history(arguments).assert_value(), expected);
     }
@@ -338,7 +338,6 @@ fn bench_compare_looks_back_seven_days_unless_told_otherwise() {
         scenario: "fix".to_owned(),
         experiment: experiment.map(str::to_owned),
         window,
-        json: false,
         as_text: false,
     };
     for (options, arguments) in [
@@ -353,15 +352,9 @@ fn bench_compare_looks_back_seven_days_unless_told_otherwise() {
             expected(Some("terser prompt"), 7),
         ),
     ] {
-        let formats = [
-            (&[][..], false, false),
-            (&["--json"], true, false),
-            (&["--as-text"], false, true),
-        ];
-        for (format, json, as_text) in formats {
+        for (format, as_text) in [(&[][..], false), (&["--as-text"], true)] {
             let parsed = bench_compare(&[&["fix"], options, format].concat());
             let arguments = BenchCompareArgs {
-                json,
                 as_text,
                 ..arguments.clone()
             };
@@ -371,10 +364,18 @@ fn bench_compare_looks_back_seven_days_unless_told_otherwise() {
 }
 
 #[test]
-fn bench_compare_prints_only_one_format() {
-    for formats in [["--json", "--as-text"], ["--as-text", "--json"]] {
-        let error = bench_compare(&[&["fix"][..], &formats].concat()).assert_error();
-        for expected in ["cannot be used with", "--json", "--as-text"] {
+fn bench_history_and_compare_have_no_json_option() {
+    for formats in [
+        &["--json"][..],
+        &["--json", "--as-text"],
+        &["--as-text", "--json"],
+    ] {
+        let arguments = [&["fix"][..], formats].concat();
+        for error in [
+            bench_history(&arguments).assert_error(),
+            bench_compare(&arguments).assert_error(),
+        ] {
+            let expected = "unexpected argument '--json'";
             assert!(error.contains(expected), "{formats:?}: {error}");
         }
     }
