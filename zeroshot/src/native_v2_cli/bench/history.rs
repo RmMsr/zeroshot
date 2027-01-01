@@ -12,6 +12,7 @@ use super::grading::{GraderKind, GradingResult};
 use super::measurements::{Amount, MEASUREMENTS};
 use super::parts::{self, Agreement, PartValue, PartValues, value_agreement};
 use super::place::Place;
+use super::run::{parse_experiment, parse_tag};
 use super::sample::{Outcome, Role, Sample, StoredSample, StoredSamples, Unreadable};
 use super::scenario;
 use super::text::ListedPart;
@@ -26,9 +27,28 @@ pub struct BenchHistoryArgs {
     /// Name of the scenario, as `bench list` shows it.
     #[arg(value_name = "SCENARIO", value_parser = scenario::parse_name)]
     pub scenario: String,
+    /// List only the samples of this experiment.
+    #[arg(long, value_name = "NAME", value_parser = parse_experiment)]
+    pub experiment: Option<String>,
+    /// List only the samples that carry this tag with exactly this value. Can be given only once.
+    #[arg(long, value_name = "KEY=VALUE", value_parser = parse_tag)]
+    pub tag: Option<(String, String)>,
     /// Print the human-readable history with rounded values instead of JSON.
     #[arg(long)]
     pub as_text: bool,
+}
+
+impl BenchHistoryArgs {
+    fn selects(&self, sample: &Sample) -> bool {
+        let experiment = self.experiment.as_ref().is_none_or(|name| {
+            sample.role == Role::Experiment && sample.experiment.as_ref() == Some(name)
+        });
+        let tag = self
+            .tag
+            .as_ref()
+            .is_none_or(|(key, value)| sample.tags.get(key) == Some(value));
+        experiment && tag
+    }
 }
 
 /// Creates the future in a frame of its own, which costs every other command no native stack.
@@ -45,7 +65,7 @@ pub(super) fn execute(
         if stored.samples.is_empty() && stored.unreadable.is_empty() {
             Place::find().await?.existing_scenario_file(name)?;
         }
-        let history = History::new(name, stored)?;
+        let history = History::selected(arguments, stored)?;
         Answer::new(!arguments.as_text, &history, History::text)
     })
 }
@@ -56,7 +76,7 @@ pub(super) struct History {
     /// Oldest first.
     samples: Vec<Entry>,
     unreadable: Vec<Unreadable>,
-    /// What to do when there is no sample.
+    /// What to do when no sample is listed.
     #[serde(skip_serializing_if = "Option::is_none")]
     hint: Option<String>,
 }
@@ -158,6 +178,27 @@ struct Track {
 }
 
 impl History {
+    /// The history of only those samples that match every filter, as if there were no others.
+    fn selected(
+        arguments: &BenchHistoryArgs,
+        mut stored: StoredSamples,
+    ) -> Result<Self, NativeV2CliError> {
+        let scenario = &arguments.scenario;
+        let any_stored = !stored.samples.is_empty();
+        stored
+            .samples
+            .retain(|stored| arguments.selects(&stored.sample));
+        let none_matches = any_stored && stored.samples.is_empty();
+        let mut history = Self::new(scenario, stored)?;
+        if none_matches {
+            history.hint = Some(format!(
+                "no stored sample matches the filter; run `zeroshot bench history {scenario}` to \
+                 list all of them"
+            ));
+        }
+        Ok(history)
+    }
+
     pub(super) fn new(scenario: &str, stored: StoredSamples) -> Result<Self, NativeV2CliError> {
         let mut samples: Vec<Entry> = Vec::with_capacity(stored.samples.len());
         let mut past: Option<Past> = None;

@@ -160,6 +160,7 @@ fn measured_samples_are_listed_and_compared() {
         ],
     );
     assert_contains(&errors, &["skipped", skipped]);
+    filters_select_the_listed_samples(&fixture, ([&oldest, &older, newest], changed));
 
     let arguments = ["compare", "fix", "--experiment", "terse prompt"];
     let comparison = document(&fixture, &arguments);
@@ -208,6 +209,40 @@ fn measured_samples_are_listed_and_compared() {
             "nodes.worker.resolvedModels",
         ],
     );
+}
+
+/// `tagged` are the samples with the tag `build=1`, `experiment` is the one of `terse prompt`. A
+/// record that cannot be read is stored beside them.
+fn filters_select_the_listed_samples(fixture: &Fixture, (tagged, experiment): ([&str; 3], &str)) {
+    let by_experiment = ["--experiment", "terse prompt"];
+    let by_tag = ["--tag", "build=1"];
+    let both = [by_experiment, by_tag].concat();
+    for (filter, expected) in [
+        (&by_experiment[..], &[experiment][..]),
+        (&by_tag, &tagged),
+        (&both, &[]),
+        (&["--experiment", "terse"], &[]),
+        (&["--tag", "build=2"], &[]),
+        (&["--tag", "build="], &[]),
+    ] {
+        let arguments = [&["history", "fix"], filter].concat();
+        let history = document(fixture, &arguments);
+        assert_eq!(ids(&history["samples"]), expected, "{filter:?}");
+        // The change since the baseline has no listed sample to refer to.
+        for sample in history["samples"].as_array().assert_value() {
+            assert_eq!(sample["conditionsChange"], Value::Null, "{filter:?}");
+        }
+        let unreadable = history["unreadable"].as_array();
+        assert_eq!(unreadable.map(Vec::len), Some(1), "{filter:?}");
+        let (plain, errors) = shown(fixture, &[&arguments[..], &["--as-text"]].concat());
+        for id in tagged.iter().chain([&experiment]) {
+            assert_eq!(plain.contains(id), expected.contains(id), "{plain}");
+        }
+        assert_contains(&errors, &["skipped"]);
+        if expected.is_empty() {
+            assert_contains(&plain, &["0 samples", "`zeroshot bench history fix`"]);
+        }
+    }
 }
 
 #[test]
@@ -338,6 +373,8 @@ fn the_scenario_file_defines_the_task_but_not_the_history() {
     for command in ["history", "compare"] {
         assert_eq!(refused(&fixture, &[command, "absent"]), missing);
     }
+    let filtered = ["history", "absent", "--tag", "build=1"];
+    assert_eq!(refused(&fixture, &filtered), missing);
     let (empty, _) = shown(&fixture, &["history", "fix", "--as-text"]);
     assert_contains(&empty, &["0 samples", "`zeroshot bench run fix`"]);
     let empty = document(&fixture, &["history", "fix"]);
@@ -359,6 +396,11 @@ fn the_scenario_file_defines_the_task_but_not_the_history() {
     fs::remove_file(&file).assert_value();
     let history = document(&fixture, &["history", "fix"]);
     assert_eq!(history["samples"].as_array().map(Vec::len), Some(2));
+    let unmatched = ["history", "fix", "--experiment", "unknown"];
+    let unmatched = document(&fixture, &unmatched);
+    assert_eq!(unmatched["samples"], json!([]));
+    let hint = unmatched["hint"].as_str().assert_value();
+    assert_contains(hint, &["`zeroshot bench history fix`"]);
 }
 
 #[test]
