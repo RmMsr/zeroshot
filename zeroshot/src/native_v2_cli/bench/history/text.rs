@@ -6,7 +6,7 @@ use crate::native_v2_cli::bench::grading::GraderKind;
 use crate::native_v2_cli::bench::measurements::MEASUREMENTS;
 use crate::native_v2_cli::bench::sample::Role;
 use crate::native_v2_cli::bench::text::{
-    INCOMPLETE, UNCERTAIN, UNKNOWN, amount, count, escape, grading_result, outcome, padded,
+    INCOMPLETE, UNCERTAIN, UNKNOWN, amount, count, escape, grading_result, mark, outcome, padded,
     part_rows, part_value, quoted, short_digest, table, time,
 };
 
@@ -141,8 +141,7 @@ fn measurement_lines(samples: &[Entry]) -> Vec<String> {
                     || UNKNOWN.to_owned(),
                     |value| amount(measurement.unit, value.0),
                 );
-                let mark = if reading.incomplete { "*" } else { "" };
-                format!("{label} {value}{mark}")
+                format!("{label} {value}{}", mark(reading.incomplete))
             })
             .collect();
         let width = cells.iter().map(|cell| cell.width()).max().unwrap_or(0);

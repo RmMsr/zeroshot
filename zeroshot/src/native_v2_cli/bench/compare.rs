@@ -8,11 +8,12 @@ use serde::Serialize;
 
 use super::Answer;
 use super::grade::scenario_error;
-use super::measurements::{Amount, Contrast, MEASUREMENTS, Sides, Unit, few_samples};
+use super::measurements::{Amount, Contrast, MEASUREMENTS, Sides, Unit, few_samples, two_groups};
 use super::place::Place;
 use super::run::parse_experiment;
 use super::sample::{Outcome, Sample, StoredSample, StoredSamples, Unreadable};
 use super::scenario;
+use super::terminal::Style;
 use super::text::count;
 use crate::native_v2_cli::NativeV2CliError;
 use crate::native_v2_cli::support::invalid;
@@ -21,6 +22,14 @@ use crate::native_v2_cli::support::invalid;
 mod conditions;
 #[path = "compare/gradings.rs"]
 mod gradings;
+#[path = "compare/graph.rs"]
+mod graph;
+#[path = "compare/line.rs"]
+mod line;
+#[path = "compare/notes.rs"]
+mod notes;
+#[path = "compare/rows.rs"]
+mod rows;
 #[path = "compare/selection.rs"]
 mod selection;
 #[path = "compare/text.rs"]
@@ -53,8 +62,10 @@ pub struct BenchCompareArgs {
 }
 
 /// Creates the future in a frame of its own, which costs every other command no native stack.
+/// `is_terminal` tells whether the answer is written to a terminal on stdout.
 pub(super) fn execute(
     arguments: &BenchCompareArgs,
+    is_terminal: bool,
 ) -> Pin<Box<dyn Future<Output = Result<Answer, NativeV2CliError>> + '_>> {
     Box::pin(async move {
         let name = &arguments.scenario;
@@ -74,7 +85,9 @@ pub(super) fn execute(
             now: now()?,
         };
         let comparison = Comparison::new(&request, stored)?;
-        Answer::new(!arguments.as_text, &comparison, Comparison::text)
+        Answer::new(!arguments.as_text, &comparison, |comparison| {
+            comparison.text(&Style::of_stdout(is_terminal))
+        })
     })
 }
 
@@ -165,6 +178,7 @@ impl Comparison {
             .map_err(|problem| with_unreadable(request, problem, unreadable.len()))?;
         let outcome = OutcomeContrast::of(&selected);
         let samples = selected.map(|side| side.iter().map(ListedSample::from).collect::<Vec<_>>());
+        let measurements = measurements(&selected);
         Ok(Self {
             scenario: request.scenario.to_owned(),
             scenario_digest: request.digest.clone(),
@@ -181,9 +195,9 @@ impl Comparison {
                 .filter_map(|(side, samples)| few_samples(side, samples.len()))
                 .collect(),
             samples,
-            notes: notes(&outcome.sides),
+            notes: notes(&outcome.sides, &measurements),
             outcome,
-            measurements: measurements(&selected),
+            measurements,
             conditions: ConditionsContrast::of(&selected)?,
             gradings: GradingsContrast::of(&selected)?,
             unreadable,
@@ -204,7 +218,7 @@ fn with_unreadable(request: &Request<'_>, problem: String, unreadable: usize) ->
     ))
 }
 
-fn notes(outcomes: &Sides<Outcomes>) -> Vec<String> {
+fn notes(outcomes: &Sides<Outcomes>, measurements: &[MeasurementContrast]) -> Vec<String> {
     let failed = outcomes.named().into_iter().filter_map(|(side, outcomes)| {
         let failed = outcomes.samples - outcomes.succeeded;
         (failed > 0).then(|| {
@@ -215,11 +229,16 @@ fn notes(outcomes: &Sides<Outcomes>) -> Vec<String> {
             )
         })
     });
+    let grouped = measurements.iter().flat_map(|measured| {
+        let named = (measured.measurement, measured.unit);
+        two_groups(named, &measured.contrast.sides)
+    });
     std::iter::once(
-        "differences are the median of the compared side minus the median of the baseline"
+        "Differences are the median of the compared side minus the median of the baseline."
             .to_owned(),
     )
     .chain(failed)
+    .chain(grouped)
     .collect()
 }
 

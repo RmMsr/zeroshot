@@ -93,7 +93,8 @@ mod update;
 
 pub use execution::{
     RunFailure, execute_native_v2_cli, try_execute_native_v2_preflight,
-    try_execute_native_v2_static, try_execute_native_v2_static_with_terminal,
+    try_execute_native_v2_preflight_with_terminal, try_execute_native_v2_static,
+    try_execute_native_v2_static_with_terminal,
 };
 pub use parser::{Cli, parse_native_v2_args};
 

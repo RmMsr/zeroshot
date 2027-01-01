@@ -11,10 +11,10 @@ use thiserror::Error;
 use zeroshot_engine::native_v2_cli::local::{LOCAL_CONTROLLER_MODE, LocalCliBackend};
 use zeroshot_engine::native_v2_cli::oecp::NamedTargetCliBackend;
 use zeroshot_engine::native_v2_cli::{
-    execute_native_v2_cli, parse_native_v2_args, try_execute_native_v2_preflight, serve_local_acp,
-    try_execute_native_v2_static_with_terminal, AcpServeError, CtrlCDetachSignal,
-    NativeV2CliBackend, NativeV2CliCommand, NativeV2CliDiagnostic, NativeV2CliError, BenchCommand,
-    QueuedOutput, ERROR_FORMAT_ENV, JSON_ERROR_FORMAT,
+    execute_native_v2_cli, parse_native_v2_args, serve_local_acp,
+    try_execute_native_v2_preflight_with_terminal, try_execute_native_v2_static_with_terminal,
+    AcpServeError, BenchCommand, CtrlCDetachSignal, NativeV2CliBackend, NativeV2CliCommand,
+    NativeV2CliDiagnostic, NativeV2CliError, QueuedOutput, ERROR_FORMAT_ENV, JSON_ERROR_FORMAT,
 };
 use zeroshot_engine::native_v2_portable_controller::{
     PortableControllerError, guard_controller_process, record_unloaded_startup_failure,
@@ -106,7 +106,7 @@ async fn execute_public_command(
     if try_execute_native_v2_static_with_terminal(&command, output, is_terminal)?.is_some() {
         return Ok(());
     }
-    if try_execute_native_v2_preflight(&mut command, output)
+    if try_execute_native_v2_preflight_with_terminal(&mut command, output, is_terminal)
         .await?
         .is_some()
     {

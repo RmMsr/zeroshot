@@ -133,6 +133,13 @@ fn bench_history_and_compare_help_name_json_as_the_default_and_text_as_the_choic
         assert_prose(&help, &[&default, &choice]);
         assert!(!help.contains("--json"), "{help}");
     }
+    assert_prose(
+        &successful_stdout(&["bench", "compare", "--help"]),
+        &[
+            "the median, the majority range and the full range of both sides",
+            "the single value of each sample is only in the json document",
+        ],
+    );
 }
 
 #[test]

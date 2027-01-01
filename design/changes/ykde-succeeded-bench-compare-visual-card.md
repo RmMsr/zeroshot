@@ -1,15 +1,24 @@
 ---
-started_at:        # ISO UTC timestamp of started work
-updated_at:        # ISO UTC timestamp of last action
-issue_url:         # Optional link to a source issue
-requested_reviews: # full, code-quality, end-to-end or none; empty takes the configured default
-merge_url:         # Optional link to the delivery's merge request / pull request
-runner_type:       # Runner type (e.g. zeroshot)
-runner_instance:   # Optional runner-internal identifier (never a plain host name)
-runner_reference:  # Unique identifier inside the runner
-runner_attempts:   # How often the change was handed to a runner
-runner_seconds:    # Sum of duration the runners worked from start to finish
-runner_stats:      # Runner and version, token usage in total and per attempt
+started_at: 2026-12-31T21:34:26Z
+updated_at: 2027-01-01T10:27:21Z
+issue_url:
+requested_reviews:
+merge_url: https://github.com/RmMsr/zeroshot/pull/15
+runner_type: zeroshot
+runner_instance:
+runner_reference: zeroshot:01a2d0af-c57c-7932-973f-e279934397b6
+runner_attempts: 6
+runner_seconds: 16006
+runner_stats:
+  runner: zeroshot 17.7.0
+  tokens: {input: 1507, output: 1104675, cache_read: 90278762, cache_creation: 14113136}
+  attempts:
+    - {seconds: 3920, tokens: {input: 261, output: 269059, cache_read: 24418337, cache_creation: 2382162}}
+    - {seconds: 3233, tokens: {input: 472, output: 276491, cache_read: 20297950, cache_creation: 3311625}}
+    - {seconds: 2793, after: "review findings: 0 high, 2 medium", tokens: {input: 236, output: 183318, cache_read: 15271488, cache_creation: 2735282}}
+    - {seconds: 1290, tokens: {input: 96, output: 55107, cache_read: 2952283, cache_creation: 966443}}
+    - {seconds: 3035, after: conflicts with with-intent-factory, tokens: {input: 220, output: 150694, cache_read: 12921221, cache_creation: 2380225}}
+    - {seconds: 1735, after: conflicts with with-intent-factory, tokens: {input: 222, output: 170006, cache_read: 14417483, cache_creation: 2337399}}
 ---
 The readable benchmark comparison is a visual card
 

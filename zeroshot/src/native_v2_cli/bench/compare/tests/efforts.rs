@@ -2,8 +2,21 @@
 use super::*;
 
 const PART: &str = "nodes.worker.effort";
+/// How the note names it.
+const NOTED: &str = "nodes.worker.effort (harness default)";
 const UNCONFIRMED: &str =
-    "cannot be confirmed as equal, because a value is unknown or left to the harness";
+    "Cannot be confirmed as equal, because a value is unknown or left to the harness: ";
+
+/// The parts in the note about those that nobody can confirm, with what stands in brackets behind them.
+fn noted(text: &str) -> Vec<&str> {
+    let notes = notes_of(text);
+    let mut parts = notes
+        .iter()
+        .filter_map(|note| note.strip_prefix(UNCONFIRMED));
+    let listed = parts.next().map(|parts| parts.split(", ").collect());
+    assert_eq!(parts.next(), None, "{text}");
+    listed.unwrap_or_default()
+}
 
 /// A sample with these agent nodes.
 fn nodes(nodes: Value) -> Value {
@@ -132,12 +145,20 @@ fn a_harness_default_is_equal_only_when_everything_behind_it_is() {
                 "compared": [state("harness_default", 1)]})
         );
         assert_eq!(listed_efforts(&document, "differences").len(), 0);
-        assert_contains(
-            &text,
-            &[UNCONFIRMED, PART, "harness default  harness default"],
-        );
+        assert!(noted(&text).contains(&NOTED), "{text}");
+        assert!(!above_notes(&text).contains(PART), "{text}");
         assert!(!text.contains("nothing differs"), "{text}");
     }
+}
+
+#[test]
+fn the_note_tells_a_harness_default_from_an_unknown_value() {
+    let version = || one(json!({"harnessVersion": null}));
+    let (_, text) = pair(version(), version());
+    let expected = "Cannot be confirmed as equal, because a value is unknown or left to the harness: \
+                    nodes.worker.effort (harness default), nodes.worker.harnessVersion";
+    assert_eq!(notes_of(&text).last(), Some(&expected), "{text}");
+    assert_eq!(noted(&text), [NOTED, "nodes.worker.harnessVersion"]);
 }
 
 #[test]
@@ -183,10 +204,7 @@ fn a_mixed_baseline_counts_a_harness_default_once() {
     let effort = part(&document["conditions"]["unconfirmed"], PART).assert_value();
     assert_eq!(effort["baseline"], json!([state("harness_default", 3)]));
     assert_eq!(effort["compared"], json!([state("harness_default", 1)]));
-    assert_contains(
-        &text,
-        &["nodes.worker.effort  harness default  harness default\n"],
-    );
+    assert_eq!(noted(&text), [NOTED]);
 }
 
 fn three(changes: [Value; 3]) -> Value {
@@ -205,22 +223,24 @@ fn one_row_stands_for_all_agent_nodes_that_are_alike() {
     let unknown = || json!({"resolvedModels": null});
     let effort = |effort: &str| json!({ "effort": effort });
     let all = |changes: Value| three([changes.clone(), changes.clone(), changes]);
-    for (list, experimental, row) in [
+    const ROW: &str = "effort (all 3 agent nodes)";
+    const NOTED_ROW: &str = "effort (all 3 agent nodes) (harness default)";
+    for (list, experimental, rows) in [
+        ("unconfirmed", all(unknown()), &[][..]),
         (
-            "unconfirmed",
-            all(unknown()),
-            "harness default  harness default",
+            "differences",
+            all(effort("high")),
+            &["            harness default     high"],
         ),
-        ("differences", all(effort("high")), "harness default  high"),
     ] {
         let (document, text) = pair(all(unknown()), experimental);
         assert_eq!(listed_efforts(&document, list), THREE);
-        let rows: Vec<_> = text
+        let shown: Vec<_> = text
             .lines()
-            .filter_map(|line| line.trim_start().strip_prefix("effort (all 3 agent nodes)"))
-            .map(str::trim)
+            .filter_map(|line| line.strip_prefix(ROW))
             .collect();
-        assert_eq!(rows, [row], "{text}");
+        assert_eq!(shown, rows, "{text}");
+        assert_eq!(noted(&text).contains(&NOTED_ROW), rows.is_empty(), "{text}");
         assert!(!text.contains(".effort"), "{text}");
         // The number of agent nodes is only for the text.
         assert_eq!(
@@ -276,9 +296,20 @@ fn nodes_that_are_not_all_alike_keep_their_own_rows() {
         assert_eq!(listed_efforts(&document, "differences"), differences);
         assert_eq!(listed_efforts(&document, "unconfirmed"), unconfirmed);
         assert!(!text.contains("agent nodes)"), "{text}");
-        for part in differences.iter().chain(unconfirmed) {
-            assert_eq!(text.matches(&format!(" {part} ")).count(), 1, "{text}");
-        }
+        let above = above_notes(&text);
+        let rows = |part: &&&str| above.lines().any(|line| line.starts_with(**part));
+        assert!(differences.iter().all(|part| rows(&part)), "{text}");
+        let in_note: Vec<_> = noted(&text)
+            .into_iter()
+            .filter(|part| part.contains(".effort"))
+            .collect();
+        let expected: Vec<_> = unconfirmed
+            .iter()
+            .map(|part| format!("{part} (harness default)"))
+            .collect();
+        assert_eq!(in_note, expected, "{text}");
+        let listed = differences.len() + unconfirmed.len();
+        assert_eq!(text.matches(".effort").count(), listed, "{text}");
     }
 }
 
@@ -338,9 +369,9 @@ fn a_grader_names_the_efforts_that_its_fingerprint_does_not_confirm() {
         assert_eq!(parts.len(), unknown, "{parts:?}");
         assert!(!group["unknownParts"].to_string().contains("effort"));
         assert_eq!(group.get("efforts"), None);
-        let shown = text
-            .lines()
-            .find_map(|line| line.strip_prefix("    cannot be confirmed as equal: "));
+        let shown = text.lines().find_map(|line| {
+            line.strip_prefix("review cccccccccccc: cannot be confirmed as equal: ")
+        });
         assert_eq!(shown, line, "{text}");
     }
 }

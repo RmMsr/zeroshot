@@ -54,17 +54,36 @@ impl SubmissionInput {
 
 /// Executes commands that need no target registry, credentials, or controller state.
 /// Retains parsed file definitions on the command for subsequent execution.
-pub async fn try_execute_native_v2_preflight(
+pub fn try_execute_native_v2_preflight(
     command: &mut NativeV2CliCommand,
     output: &mut impl Write,
-) -> Result<Option<CliOutcome>, NativeV2CliError> {
-    let environment = |name: &str| std::env::var_os(name);
-    try_execute_native_v2_preflight_with_environment(command, output, &environment).await
+) -> impl Future<Output = Result<Option<CliOutcome>, NativeV2CliError>> {
+    try_execute_native_v2_preflight_with_terminal(command, output, false)
 }
 
-pub(crate) async fn try_execute_native_v2_preflight_with_environment<F>(
+/// Executes the same commands with an explicit output destination capability.
+/// Callers writing to stdout supply its terminal status.
+pub fn try_execute_native_v2_preflight_with_terminal(
     command: &mut NativeV2CliCommand,
     output: &mut impl Write,
+    is_terminal: bool,
+) -> impl Future<Output = Result<Option<CliOutcome>, NativeV2CliError>> {
+    preflight(command, output, is_terminal, |name| std::env::var_os(name))
+}
+
+#[cfg(test)]
+pub(crate) fn try_execute_native_v2_preflight_with_environment(
+    command: &mut NativeV2CliCommand,
+    output: &mut impl Write,
+    environment: impl Fn(&str) -> Option<OsString>,
+) -> impl Future<Output = Result<Option<CliOutcome>, NativeV2CliError>> {
+    preflight(command, output, false, environment)
+}
+
+async fn preflight<F>(
+    command: &mut NativeV2CliCommand,
+    output: &mut impl Write,
+    is_terminal: bool,
     environment: F,
 ) -> Result<Option<CliOutcome>, NativeV2CliError>
 where
@@ -78,7 +97,7 @@ where
         return super::super::update::execute(output).await.map(Some);
     }
     if let NativeV2CliCommand::Bench(command) = command
-        && let Some(answer) = super::super::bench::execute(command).await?
+        && let Some(answer) = super::super::bench::execute(command, is_terminal).await?
     {
         match answer {
             Answer::Json(result) => write_json(output, &result)?,

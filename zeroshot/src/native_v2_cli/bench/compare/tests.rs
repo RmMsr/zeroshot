@@ -35,7 +35,21 @@ fn compare(
 fn compared(experiment: Option<&str>, samples: Vec<StoredSample>) -> (Value, String) {
     let comparison = compare(&request(experiment), samples).assert_value();
     let document = serde_json::to_value(&comparison).assert_value();
-    (document, comparison.text())
+    (document, comparison.text(&Style::default()))
+}
+
+/// The lines below the title of the last section.
+fn notes_of(text: &str) -> Vec<&str> {
+    let mut lines = text
+        .lines()
+        .skip_while(|line| !line.starts_with("── Notes "));
+    assert!(lines.next().is_some(), "{text}");
+    lines.collect()
+}
+
+/// Everything above the title of the last section.
+fn above_notes(text: &str) -> &str {
+    text.split_once("── Notes ").assert_value().0
 }
 
 fn refused(request: &Request<'_>, samples: Vec<StoredSample>) -> String {
@@ -92,6 +106,8 @@ fn state(state: &str, samples: usize) -> Value {
     json!({"state": state, "samples": samples})
 }
 
+#[path = "tests/card.rs"]
+mod card;
 #[path = "tests/efforts.rs"]
 mod efforts;
 
@@ -135,7 +151,7 @@ mod selecting {
         assert_eq!(ids(&document["samples"]["compared"]), [id(1)]);
         let mode = json!({"kind": "experiment", "name": "terse prompt"});
         assert_eq!(document["mode"], mode);
-        assert_contains(&text, &["experiment \"terse prompt\"", "within 7 days"]);
+        assert_contains(&text, &["experiment \"terse prompt\"", "last 7 days"]);
     }
 
     #[test]
@@ -169,8 +185,14 @@ mod selecting {
         assert_eq!(ids(&document["samples"]["baseline"]), [id(2), id(3)]);
         assert_eq!(ids(&document["samples"]["compared"]), [id(4)]);
         assert_eq!(document["mode"], json!({"kind": "drift"}));
-        assert_contains(&text, &["drift of the newest baseline sample"]);
-        assert_contains(&text, &["Warning: the compared side has only 1 sample;"]);
+        assert_contains(
+            &text,
+            &[
+                "○ BASELINE  earlier baselines, last 7 days · 2 samples, 2 succeeded\n",
+                "● COMPARED  newest baseline sample · 1 sample, 1 succeeded\n",
+                "\nWarning: the compared side has only 1 sample;",
+            ],
+        );
     }
 
     #[test]
@@ -291,7 +313,7 @@ mod measuring {
     use super::*;
 
     #[test]
-    fn medians_are_compared_and_every_value_is_shown() {
+    fn medians_are_compared_and_only_the_document_has_every_value() {
         let took = |millis: u64| json!({"/wallTimeMs": millis});
         let (document, text) = compared(
             EXPERIMENT,
@@ -318,15 +340,14 @@ mod measuring {
         assert_contains(
             &text,
             &[
-                "median of the compared side minus the median of the baseline",
-                "1m 40s - 5m 00s",
-                "2 of 2",
-                "1m 40s, 5m 00s",
-                "-1m 40s (-50.0%)",
-                "0ms (n/a)",
-                "unknown on both sides: time.totalMs,",
+                "\nDifferences are the median of the compared side minus the median of the baseline.\n",
+                "  1m 40s - 5m 00s\n",
+                "-1m 40s",
+                "  -50.0%\n",
+                "\nUnknown on both sides: time.totalMs,",
             ],
         );
+        assert!(!text.contains("1m 40s, 5m 00s"), "{text}");
     }
 
     #[test]
@@ -356,10 +377,11 @@ mod measuring {
         assert_contains(
             &text,
             &[
-                "4,000, 1,000*, unknown",
-                "1,000 - 4,000*",
-                "+2,500* (+100.0%)",
-                "* incomplete",
+                "         2,500*",
+                "  1,000 - 4,000*  2 of 3 known\n",
+                "        +2,500*",
+                "  +100.0%\n",
+                "\n* incomplete",
             ],
         );
     }
@@ -390,10 +412,11 @@ mod measuring {
         assert_contains(
             &text,
             &[
-                "1 of 2 succeeded (50.0%); failed: too\\u{1b} long (1)",
-                "-50.0 percentage points",
-                "Note: the baseline contains 1 failed run,",
-                "Note: the compared side contains 1 failed run,",
+                "2 samples, 1 succeeded, 1 failed\n",
+                "1 sample, 0 succeeded, 1 failed\n",
+                "  failed: too\\u{1b} long\n",
+                "\nthe baseline contains 1 failed run,",
+                "\nthe compared side contains 1 failed run,",
             ],
         );
         assert!(!text.contains('\u{1b}'), "{text:?}");
@@ -414,7 +437,10 @@ mod measuring {
             let (document, text) = compared(EXPERIMENT, samples);
             let warnings = document["warnings"].as_array().assert_value();
             assert_eq!(warnings.len(), warned.len(), "{warnings:?}");
-            assert_eq!(text.matches("Warning:").count(), warned.len(), "{text}");
+            let warnings = notes_of(&text);
+            let warnings = warnings.iter().filter(|note| note.starts_with("Warning: "));
+            assert_eq!(warnings.count(), warned.len(), "{text}");
+            assert!(!above_notes(&text).contains("Warning"), "{text}");
             assert_contains(&text, warned);
         }
     }
@@ -456,7 +482,7 @@ mod starting_conditions {
                 "compared": [known(json!("0.156.0"), 1)],
             }])
         );
-        assert_contains(&text, &["0.155.0 (2 of 3), 0.156.0 (1 of 3)  0.156.0\n"]);
+        assert_contains(&text, &["  0.155.0 (2 of 3), 0.156.0 (1 of 3)  0.156.0\n"]);
     }
 
     #[test]
@@ -474,7 +500,10 @@ mod starting_conditions {
                 "compared": [known(json!(["opus-a", "opus-b"]), 1)],
             }])
         );
-        assert_contains(&text, &["resolvedModels  opus-a    opus-a + opus-b\n"]);
+        assert_contains(
+            &text,
+            &["\nnodes.worker.resolvedModels           opus-a              opus-a + opus-b\n"],
+        );
 
         // Unknown may be the same model, and so may two samples of which neither knows it.
         for baseline in [one, sample(1, json!({RESOLVED: null}))] {
@@ -488,6 +517,8 @@ mod starting_conditions {
                 json!([state("unknown", 1)])
             );
             assert!(!text.contains("nothing differs"), "{text}");
+            assert!(!above_notes(&text).contains("resolvedModels"), "{text}");
+            assert_contains(&text, &["value is unknown: nodes.worker.resolvedModels\n"]);
         }
     }
 
@@ -555,7 +586,16 @@ mod starting_conditions {
                 "compared": [known(json!("0.155.0"), 1)],
             }])
         );
-        assert_contains(&text, &["not present", "cannot be confirmed as equal"]);
+        assert_contains(&text, &["not present"]);
+        // The effort of the second node is a difference, so nothing here is left to the harness.
+        assert_eq!(
+            notes_of(&text).last(),
+            Some(
+                &"Cannot be confirmed as equal, because a value is unknown: \
+                 nodes.worker.harnessVersion"
+            )
+        );
+        assert!(!above_notes(&text).contains("nodes.worker.harnessVersion"));
     }
 
     #[test]
@@ -587,7 +627,14 @@ mod starting_conditions {
                 state("unknown", 1)
             )])
         );
-        assert_contains(&text, &["not part of the fingerprint", "1\\u{1b}"]);
+        assert_contains(
+            &text,
+            &[
+                "\ntags.build                            1\\u{1b}             not present\n\
+                 host.cores                            4                   8\n",
+                "because a value is unknown: host.cpuModel\n",
+            ],
+        );
     }
 
     #[test]
@@ -616,8 +663,8 @@ mod starting_conditions {
                 host.assert_value()["baseline"],
                 json!([state("unknown", 1), known(json!("Linux"), 1)])
             );
-            let unknown = format!("conditions unknown for 1 sample of the baseline: {}", id(1));
-            assert_contains(&text, &[&unknown]);
+            let unknown = format!("Conditions unknown for 1 sample of the baseline: {}", id(1));
+            assert!(notes_of(&text).contains(&unknown.as_str()), "{text}");
 
             // Without any known side, nothing may read as equal.
             let samples = vec![samples[0].clone(), experiment(3, json!({}))];
@@ -681,11 +728,14 @@ mod grading {
         assert_contains(
             &text,
             &[
-                "check bbbbbbbbbbbb  [\"npm\", \"test\"]",
-                "100.0%, 50.0%",
-                "-75.0 percentage points",
-                "passed; failed with exit code 1",
-                "the baseline of this grader has only 2 samples",
+                "\ncheck bbbbbbbbbbbb  [\"npm\", \"test\"]\n\
+                 \x20 passed            mean  per sample\n\
+                 \x20 baseline         75.0%  100.0%, 50.0%\n\
+                 \x20 compared          0.0%  0.0%\n\
+                 \x20 delta            -75.0 percentage points\n\
+                 results\n",
+                "passed; failed with exit code 1\n",
+                "\nWarning: check bbbbbbbbbbbb: the baseline of this grader has only 2 samples",
             ],
         );
     }
@@ -723,8 +773,8 @@ mod grading {
         assert_contains(
             &text,
             &[
-                "review cccccccccccc",
-                "1 high, 0 medium, 2 low; 4 high, 0 medium, 2 low",
+                "\nreview cccccccccccc  ",
+                "  1 high, 0 medium, 2 low; 4 high, 0 medium, 2 low\n",
             ],
         );
     }
@@ -774,9 +824,10 @@ mod grading {
             &text,
             &[
                 "only one side has results: check dddddddddddd",
-                "2 samples of the baseline without a grading result",
-                "`zeroshot bench grade SAMPLE --like OTHER-SAMPLE`",
+                "\nGradings are not compared for 2 samples of the baseline without a grading result: ",
+                "\n`zeroshot bench grade SAMPLE --like OTHER-SAMPLE`",
             ],
         );
+        assert!(!above_notes(&text).contains("without a grading result"));
     }
 }

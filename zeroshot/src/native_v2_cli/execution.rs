@@ -55,8 +55,8 @@ use attach::{RoutedAttach, follow_attach};
 pub(crate) use context::CliExecutionContext;
 pub use failure::RunFailure;
 pub use submission::{
-    try_execute_native_v2_preflight, try_execute_native_v2_static,
-    try_execute_native_v2_static_with_terminal,
+    try_execute_native_v2_preflight, try_execute_native_v2_preflight_with_terminal,
+    try_execute_native_v2_static, try_execute_native_v2_static_with_terminal,
 };
 pub(super) use benchmark::{ObservedEnd, RunEnd, RunObserver, wait_for_run_end};
 pub(super) use submission::read_json;

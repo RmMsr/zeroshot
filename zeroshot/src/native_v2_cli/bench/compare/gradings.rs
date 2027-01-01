@@ -7,7 +7,7 @@ use serde::Serialize;
 use crate::native_v2_cli::NativeV2CliError;
 use crate::native_v2_cli::bench::grading::{GraderKind, Grading, GradingConditions, GradingResult};
 use crate::native_v2_cli::bench::measurements::{
-    Amount, Contrast, Reading, Sides, Statistics, few_samples,
+    Amount, Contrast, Reading, Sides, Statistics, Unit, few_samples, two_groups,
 };
 use crate::native_v2_cli::bench::parts::{Agreement, PartValue, PartValues, agreement, unknown_parts};
 use crate::native_v2_cli::bench::sample::StoredSample;
@@ -276,13 +276,22 @@ impl Group {
             GraderKind::Check => Quality::Passed(Passed::of(&samples)),
             GraderKind::Review => Quality::Findings(Box::new(Findings::of(&samples))),
         };
-        let warnings = samples
+        let mut warnings: Vec<_> = samples
             .named()
             .into_iter()
             .filter_map(|(side, samples)| {
                 few_samples(&format!("{side} of this grader"), samples.len())
             })
             .collect();
+        if let Quality::Findings(findings) = &quality {
+            let grouped = findings
+                .rows()
+                .into_iter()
+                .flat_map(|(severity, contrast)| {
+                    two_groups((severity, Unit::Count), &contrast.sides)
+                });
+            warnings.extend(grouped);
+        }
         Self {
             configuration,
             samples,
