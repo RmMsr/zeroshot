@@ -187,13 +187,15 @@ impl SampleFolder {
 
     /// Creates the record, or replaces it with more about the same run. It follows the patch, so a
     /// folder with a record is complete, except that only a second record has the delivery. Another
-    /// command may have graded the sample in between, which stays.
-    pub(super) fn store(&self, sample: &mut Sample) -> Result<(), NativeV2CliError> {
+    /// command may have graded the sample in between, which stays. Answers with the whole record.
+    pub(super) fn store(&self, sample: &mut Sample) -> Result<Value, NativeV2CliError> {
         let _lock = self.lock()?;
         if self.is_complete() {
             sample.gradings = self.read()?.1.gradings;
         }
-        self.write(sample)
+        let record = serde_json::to_value(&*sample)?;
+        self.write(sample)?;
+        Ok(record)
     }
 
     /// Adds a grading and answers with the whole record. Everything else in it stays as it is stored,

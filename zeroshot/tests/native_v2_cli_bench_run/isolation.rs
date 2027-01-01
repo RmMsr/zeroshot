@@ -136,10 +136,13 @@ fn a_partial_clone_without_the_start_commit_says_how_to_fetch_it() {
     }
     fixture.scenario("fix", serde_json::json!({}));
 
-    let problem = fixture.refused(&["fix"]);
+    // The warm-up needs the same checkout, so it is no stage that started either.
+    for options in [&["fix"][..], &["fix", "--warmup"]] {
+        let problem = fixture.refused(options);
 
-    assert!(
-        problem.contains("git fetch --refetch --no-filter"),
-        "{problem}"
-    );
+        assert!(
+            problem.contains("git fetch --refetch --no-filter"),
+            "{problem}"
+        );
+    }
 }

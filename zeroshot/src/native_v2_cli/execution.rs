@@ -58,7 +58,7 @@ pub use submission::{
     try_execute_native_v2_preflight, try_execute_native_v2_static,
     try_execute_native_v2_static_with_terminal,
 };
-pub(super) use benchmark::{RunEnd, wait_for_run_end};
+pub(super) use benchmark::{ObservedEnd, RunEnd, RunObserver, wait_for_run_end};
 pub(super) use submission::read_json;
 pub(super) use submission::benchmark::{
     BenchmarkSubmission, BenchmarkWork, BenchmarkWorkflow, WorkflowSource, another_run,
@@ -1369,7 +1369,10 @@ fn watched_outcome(status: &CliRunStatus) -> Option<CliOutcome> {
     }
 }
 
-fn write_json(output: &mut impl Write, value: &impl Serialize) -> Result<(), NativeV2CliError> {
+pub(super) fn write_json(
+    output: &mut impl Write,
+    value: &impl Serialize,
+) -> Result<(), NativeV2CliError> {
     serde_json::to_writer(&mut *output, value)?;
     output.write_all(b"\n")?;
     output.flush()?;
