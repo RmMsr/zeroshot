@@ -8,7 +8,7 @@ use std::time::Instant;
 use openengine_cluster_protocol::{
     RunTitle, SourceForgeBaseUrl, SourceForgeProviderId, SourceRevisionId,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::checkout::{Checkout, ResultRequest};
 use super::conditions::Conditions;
@@ -19,6 +19,7 @@ use super::grader::{Configuration, GraderRequest, PreparedGrader, Subject};
 use super::host::Host;
 use super::local_run::{EndedRun, Interrupt, Preflight, PreflightRequest, Session, remove};
 use super::place::Place;
+use super::progress::{Progress, Stage};
 use super::sample::{self, Measured, Outcome, Role, Sample, SampleFolder, SampledScenario};
 use super::scenario::{self, Scenario};
 use super::workflow::{Overrides, RuntimeOverride};
@@ -191,6 +192,9 @@ struct Benchmark {
 
 /// Creates the large future in a frame of its own. In the dispatcher it would take native stack from
 /// every other command.
+///
+/// Writing to `output` must not wait for a reader, as with `QueuedOutput`: the same task follows and
+/// times the runs and stops them on Ctrl-C. Only flushing may wait, which happens once at the end.
 pub(in crate::native_v2_cli) fn run<'a, B, S, W>(
     arguments: BenchRunArgs,
     context: &'a CliExecutionContext<'_, B>,
@@ -216,16 +220,24 @@ where
     S: DetachSignal,
     W: Write,
 {
+    let interrupt = Interrupt::new(signal, NO_SAMPLE);
+    let mut session = Session::new(context.backend, interrupt, Progress::stream(output));
+    let measured = measure(arguments, context, &mut session).await;
+    session.progress.finish(measured)
+}
+
+async fn measure<B: NativeV2CliBackend>(
+    arguments: BenchRunArgs,
+    context: &CliExecutionContext<'_, B>,
+    session: &mut Session<'_, B>,
+) -> Result<CliOutcome, NativeV2CliError> {
     let tags = arguments.unique_tags()?;
     arguments.refuse_overridden_baseline()?;
-    let mut session = Session::new(context.backend, Interrupt::new(signal, NO_SAMPLE));
     let benchmark = session.interrupt.or(prepare(&arguments, context)).await?;
     if arguments.warmup {
-        eprintln!("zeroshot: warm-up run, not measured");
-        benchmark.warm_up(&mut session).await?;
+        benchmark.warm_up(session).await?;
     }
-    eprintln!("zeroshot: measured run");
-    let run = benchmark.perform(&mut session).await?;
+    let run = benchmark.perform(&Stage::Measured, session).await?;
     let conditions = session
         .conditions(&benchmark.planned, &run.run_id, run.end.breakdown.as_ref())
         .await;
@@ -263,7 +275,7 @@ where
         gradings: Vec::new(),
     };
     let measured = MeasuredRun { run, sample };
-    benchmark.conclude(measured, &mut session, output).await?;
+    benchmark.conclude(measured, session).await?;
     Ok(CliOutcome::Finished)
 }
 
@@ -376,9 +388,11 @@ impl From<NativeV2CliError> for Ungraded {
 
 impl Benchmark {
     /// Runs the scenario once in a checkout of its own. An error means that certainly no run was
-    /// admitted, and then the checkout is gone.
+    /// admitted, and then the checkout is gone. The stage starts when the checkout is ready, so a
+    /// repository that cannot give one is refused without any event.
     async fn perform<B: NativeV2CliBackend>(
         &self,
+        stage: &Stage<'_>,
         session: &mut Session<'_, B>,
     ) -> Result<EndedRun, NativeV2CliError> {
         let checkout = Checkout::reserve(&self.place.checkouts)?;
@@ -387,6 +401,7 @@ impl Benchmark {
             remove(&checkout);
             return Err(error);
         }
+        session.progress.started(stage);
         session.perform(&self.request, checkout).await
     }
 
@@ -396,7 +411,7 @@ impl Benchmark {
         &self,
         session: &mut Session<'_, B>,
     ) -> Result<(), NativeV2CliError> {
-        let run = self.perform(session).await;
+        let run = self.perform(&Stage::Warmup, session).await;
         match &run {
             Ok(run) => {
                 if let Outcome::Failed { reason } = &run.end.outcome {
@@ -421,14 +436,13 @@ impl Benchmark {
     }
 
     /// Collects the result, stores the sample, delivers the result, grades it and prints the sample.
-    /// The sample is stored before the remote is contacted and before the grader starts, so nothing
+    /// Once the sample is stored it is printed too, whatever fails after that. The sample is stored before the remote is contacted and before the grader starts, so nothing
     /// that ends this command from then on loses it, and again with what was delivered. The checkout
     /// stays when the result could not be collected completely, or when the run may still write to it.
     async fn conclude<B: NativeV2CliBackend>(
         &self,
         measured: MeasuredRun,
         session: &mut Session<'_, B>,
-        output: &mut impl Write,
     ) -> Result<(), NativeV2CliError> {
         let MeasuredRun { run, mut sample } = measured;
         let kept = |problem: String| {
@@ -446,11 +460,10 @@ impl Benchmark {
             sample.branch = Some(branch.clone());
             sample.head_commit = Some(head.clone());
         }
-        folder
+        let mut record = folder
             .store(&mut sample)
             .map_err(|error| kept(error.to_string()))?;
         let mut problems = Vec::new();
-        let mut graded = None;
         if let Ok((branch, head)) = &collected {
             remove(&run.checkout);
             let result = CollectedResult {
@@ -460,22 +473,29 @@ impl Benchmark {
                 run: &run.run_id,
                 outcome: &sample.outcome,
             };
-            let delivered = self
-                .deliver(&result, &mut session.interrupt, &mut sample.delivery)
-                .await;
+            let delivered = self.deliver(&result, session, &mut sample.delivery).await;
             if sample.delivery != Delivery::default() {
                 sample.wall_time_ms = sample.wall_time_ms.saturating_add(sample.delivery.time_ms);
-                folder.store(&mut sample).map_err(|error| {
-                    delivery_not_stored(&sample, (&error, delivered.as_ref().err()))
-                })?;
+                match folder.store(&mut sample) {
+                    Ok(stored) => record = stored,
+                    Err(error) => {
+                        let stored = folder.read().map_or(record, |(stored, _)| stored);
+                        session.progress.sample(folder.path(), &stored);
+                        let problem = delivered.as_ref().err();
+                        return Err(delivery_not_stored(&sample, (&error, problem)));
+                    }
+                }
             }
             if let Err(problem) = delivered {
                 problems.push(format!("the delivery is incomplete: {problem}"));
             }
             match self.grade((&folder, &sample), session).await {
-                Ok(record) => graded = record,
-                Err(Ungraded { record, problem }) => {
-                    graded = record;
+                Ok(graded) => record = graded.unwrap_or(record),
+                Err(Ungraded {
+                    record: graded,
+                    problem,
+                }) => {
+                    record = graded.unwrap_or(record);
                     problems.push(format!(
                         "it has no quality result: {problem}; {}",
                         retry_hint(&sample.id, "")
@@ -483,16 +503,7 @@ impl Benchmark {
                 }
             }
         }
-        let record = match graded {
-            Some(record) => record,
-            None => serde_json::to_value(&sample)?,
-        };
-        serde_json::to_writer(
-            &mut *output,
-            &json!({ "path": folder.path(), "sample": record }),
-        )?;
-        writeln!(output)?;
-        output.flush()?;
+        session.progress.sample(folder.path(), &record);
         let (branch, _) = collected.map_err(|problem| {
             kept(format!(
                 "stored sample {} without its result: {problem}",
@@ -582,17 +593,17 @@ impl Benchmark {
 
     /// Delivers the result as requested. `delivery` holds what was confirmed, also after an error.
     /// Someone who interrupted the run gets its sample at once, and that is no failure.
-    async fn deliver(
+    async fn deliver<B: NativeV2CliBackend>(
         &self,
         result: &CollectedResult<'_>,
-        interrupt: &mut Interrupt<'_>,
+        session: &mut Session<'_, B>,
         delivery: &mut Delivery,
     ) -> Result<(), String> {
         let Some(destination) = &self.destination else {
             return Ok(());
         };
         let branch = result.branch;
-        if interrupt.received() {
+        if session.interrupt.received() {
             eprintln!(
                 "zeroshot: the run was interrupted, so its result stays on the local branch \
                  {branch}. {}",
@@ -600,11 +611,15 @@ impl Benchmark {
             );
             return Ok(());
         }
-        eprintln!("zeroshot: delivering {branch} to {}", destination.remote());
+        session.progress.started(&Stage::Delivery {
+            sample_id: result.sample,
+            branch,
+            remote: destination.remote(),
+        });
         let clock = Instant::now();
         let delivered = tokio::select! {
             biased;
-            () = interrupt.wait() => Err(destination.interrupted(branch)),
+            () = session.interrupt.wait() => Err(destination.interrupted(branch)),
             delivered = destination.deliver(result, delivery) => delivered,
         };
         delivery.time_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);

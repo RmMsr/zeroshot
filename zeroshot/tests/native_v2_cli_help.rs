@@ -107,6 +107,20 @@ fn schema_help_explains_formats_and_admission_boundary() {
 }
 
 #[test]
+fn bench_run_help_describes_the_stream() {
+    assert_prose(
+        &successful_stdout(&["bench", "run", "--help"]),
+        &[
+            "streams newline-delimited json (ndjson) to stdout",
+            "`stage_started`",
+            "the same lines as a foreground `zeroshot run`",
+            "the last line holds the `path` and the `sample`",
+            "written whenever a sample was stored",
+        ],
+    );
+}
+
+#[test]
 fn bench_history_and_compare_help_name_json_as_the_default_and_text_as_the_choice() {
     for (command, readable) in [("history", "history"), ("compare", "comparison")] {
         let help = successful_stdout(&["bench", command, "--help"]);

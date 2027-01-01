@@ -11,6 +11,7 @@ use super::grader::{Configuration, GraderRequest, PreparedGrader, Subject};
 use super::grading::{Grading, GradingConditions, GradingResult};
 use super::local_run::{Interrupt, Session};
 use super::place::Place;
+use super::progress::Progress;
 use super::sample::{Sample, SampleFolder};
 use super::scenario::{self, FETCH_HINT, GRADER_FIELD, LoadError, Scenario};
 use crate::active_memory::hooks::native::shell_quote;
@@ -94,7 +95,7 @@ where
         signal,
         "interrupted before the grader started; nothing was stored",
     );
-    let mut session = Session::new(context.backend, interrupt);
+    let mut session = Session::new(context.backend, interrupt, Progress::text());
     let job = session.interrupt.or(prepare(&arguments, context)).await?;
     let subject = Subject {
         place: &job.place,

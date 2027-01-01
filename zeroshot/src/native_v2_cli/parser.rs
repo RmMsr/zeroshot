@@ -13,8 +13,8 @@ use files::FileCliCommand;
 /// Enforce your team's QA process on coding agents: run the graph you define locally or on named
 /// Zeroshot targets.
 ///
-/// Single-result commands write JSON. Foreground `run`, `watch`, `logs`, and `attach` stream
-/// newline-delimited JSON (NDJSON).
+/// Single-result commands write JSON. Foreground `run`, `bench run`, `watch`, `logs`, and `attach`
+/// stream newline-delimited JSON (NDJSON).
 #[derive(Debug, Parser)]
 #[command(
     name = "zeroshot",

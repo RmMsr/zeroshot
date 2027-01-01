@@ -8,7 +8,7 @@ use openengine_cluster_testkit::assertions::AssertValue;
 use openengine_cluster_testkit::fixture::write_executable;
 use serde_json::{Value, json};
 
-use super::fixture::{Fixture, Stored};
+use super::fixture::{Fixture, Stored, only_events};
 use super::untouched;
 
 const URL: &str = "https://git.example.invalid/acme/widgets.git";
@@ -96,6 +96,19 @@ fn assert_received_only(remote: &Path, stored: &Stored) {
     assert_eq!(received(remote), [format!("refs/heads/{branch} {head}")]);
     assert_eq!(stored.sample["delivery"]["remoteBranch"], branch);
     assert_eq!(stored.sample["delivery"]["pullRequest"], Value::Null);
+}
+
+/// The delivery was reported when it started, and to which remote.
+fn assert_told(stored: &Stored, remote: &str) {
+    let delivery = json!({
+        "event": "stage_started",
+        "stage": "delivery",
+        "sampleId": stored.text("id"),
+        "branch": stored.text("branch"),
+        "remote": remote,
+    });
+    let measured = json!({"event": "stage_started", "stage": "measured"});
+    assert_eq!(stored.stages(), [&measured, &delivery]);
 }
 
 fn assert_undelivered(stored: &Stored) {
@@ -248,8 +261,7 @@ fn assert_pushed_to_the_fork(settings: &[(&str, &str)]) {
 
     assert_received_only(&fork, &stored);
     assert_eq!(published.received(), Vec::<String>::new(), "{settings:?}");
-    let progress = format!("delivering {} to {FORK_URL}", stored.text("branch"));
-    assert!(stored.errors.contains(&progress), "{}", stored.errors);
+    assert_told(&stored, FORK_URL);
 }
 
 #[test]
@@ -338,8 +350,7 @@ fn the_upstream_decides_between_several_usable_remotes() {
     let stored = fixture.sampled(&["--push"]);
 
     published.assert_received_only(&stored);
-    let progress = format!("delivering {} to {URL}", stored.text("branch"));
-    assert!(stored.errors.contains(&progress), "{}", stored.errors);
+    assert_told(&stored, URL);
 }
 
 #[test]
@@ -403,6 +414,7 @@ fn an_interrupted_run_is_not_pushed() {
     stored.assert_failed("force_stopped");
     assert_undelivered(&stored);
     assert_eq!(stored.sample["delivery"]["timeMs"], 0);
+    assert_eq!(stored.stages().len(), 1, "{:?}", stored.events);
     assert_eq!(published.received(), Vec::<String>::new());
     let hint = "stays on the local branch";
     assert!(stored.errors.contains(hint), "{}", stored.errors);
@@ -452,13 +464,15 @@ until [ -e released ] || [ $waited = 100 ]; do sleep 0.1; waited=$((waited + 1))
         let output = started.finish();
 
         assert!(!output.status.success(), "{output:?}");
-        assert!(output.stdout.is_empty(), "{output:?}");
-        let [folder] = fixture.stored().try_into().assert_value();
-        let sample = fs::read(folder.join("sample.json")).assert_value();
-        let sample: Value = serde_json::from_slice(&sample).assert_value();
+        let events = only_events(&output);
+        let last = events.last().assert_value();
+        let sample = fixture.only_sample();
         assert_eq!(sample["outcome"]["status"], "succeeded", "{sample}");
         let undelivered = json!({"remoteBranch": null, "pullRequest": null, "timeMs": 0});
         assert_eq!(sample["delivery"], undelivered);
+        // Whoever finds these lines can find the sample.
+        assert_eq!(last["stage"], "delivery", "{last}");
+        assert_eq!(last["sampleId"], sample["id"], "{last}");
         let branch = sample["branch"].as_str().assert_value();
         assert_eq!(fixture.git(&["rev-parse", branch]), sample["headCommit"]);
         assert_eq!(fixture.checkouts(), Vec::<PathBuf>::new());
@@ -479,8 +493,9 @@ fn a_delivery_that_cannot_be_stored_is_told_instead() {
 
     let [folder] = fixture.stored().try_into().assert_value();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).assert_value();
-    assert!(!output.status.success(), "{output:?}");
-    let errors = String::from_utf8(output.stderr).assert_value();
+    // The last line holds the record as it is stored.
+    let stored = Stored::incomplete(&output);
+    let errors = &stored.errors;
     let [branch] = fixture.result_branches().try_into().assert_value();
     for part in [
         "lacks its delivery",
@@ -491,7 +506,5 @@ fn a_delivery_that_cannot_be_stored_is_told_instead() {
     }
     assert!(!errors.contains("checkout"), "{errors}");
     assert_eq!(fixture.checkouts(), Vec::<PathBuf>::new());
-    let sample = fs::read(folder.join("sample.json")).assert_value();
-    let sample: Value = serde_json::from_slice(&sample).assert_value();
-    assert_eq!(sample["delivery"]["remoteBranch"], Value::Null);
+    assert_undelivered(&stored);
 }

@@ -113,9 +113,9 @@ belong to you and not to the checkout, and it does not replace the admission che
 zeroshot bench run status-json
 ```
 
-The command starts a local run of the scenario, waits for its end and stores one sample. It prints
-the sample and its folder as one JSON document when it is done. Progress goes to stderr, including
-the run ID, so you can follow the run with `zeroshot watch RUN_ID` in another terminal.
+The command starts a local run of the scenario, waits for its end and stores one sample. Meanwhile it
+[streams its progress](#follow-the-progress) to stdout as newline-delimited JSON (NDJSON). The last line
+holds the sample and its folder. Warnings and errors go to stderr.
 
 | Option                          | Effect                                                                                                                    |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
@@ -137,6 +137,57 @@ repeat a run.
 
 The warm-up is a complete run with its own token costs. It leaves no sample, branch or patch. If it
 fails, the command reports that and still performs the measured run.
+
+### Follow the progress
+
+Each line of stdout is one JSON object, written as soon as something happens. With `--warmup`, `--push`
+and a [review as grader](#grade-the-result), the stream looks like this, shortened:
+
+```{ .text .docs-wide }
+{"event":"stage_started","stage":"warmup"}
+{"runId":"0199f3…01","stage":"warmup"}
+{"recordedAt":…,"subscriptionId":"…","runId":"0199f3…01",…,"cursor":"…","status":{"phase":"running",…},"stage":"warmup"}
+{"event":"stage_started","stage":"measured"}
+{"runId":"0199f3…02"}
+{"recordedAt":…,"subscriptionId":"…","runId":"0199f3…02",…,"cursor":"…","status":{"phase":"running",…}}
+{"recordedAt":…,"subscriptionId":"…","runId":"0199f3…02",…,"cursor":"…","status":{"phase":"finished",…}}
+{"event":"stage_started","stage":"delivery","sampleId":"0199f4…03","branch":"zeroshot-bench/…","remote":"https://…"}
+{"event":"stage_started","stage":"grading","sampleId":"0199f4…03"}
+{"runId":"0199f4…04","stage":"grading"}
+{"recordedAt":…,"subscriptionId":"…","runId":"0199f4…04",…,"cursor":"…","status":{"phase":"finished",…},"stage":"grading"}
+{"path":"…/benchmarks/status-json/0199f4…03","sample":{…}}
+```
+
+| Line          | How to recognise it                | Meaning                                                            |
+| ------------- | ---------------------------------- | ------------------------------------------------------------------ |
+| Stage start   | `event` is `stage_started`         | `stage` begins: `warmup`, `measured`, `delivery` or `grading`      |
+| Run submitted | `runId` without `status`           | The run has started; follow it with `zeroshot watch RUN_ID`        |
+| Run status    | `runId` with `cursor` and `status` | A status event, in the format of `zeroshot run`                    |
+| Result        | `path` and `sample`                | The last line, whenever a sample was stored: its folder and record |
+
+- The lines of the measured run are exactly those of a foreground `zeroshot run`. The lines of the
+  warm-up and of a review also have a `stage`, `warmup` or `grading`.
+- A stage that does not take place has no line. A check command has only the start of its stage; what
+  it writes goes to stderr.
+- If a submission fails but the run may have started all the same, the line with only its `runId` is
+  missing. stderr has the ID, and so do the status events.
+- If the command can no longer follow the events of a run, it says so on stderr, waits for the end of
+  the run and measures it as usual.
+
+To get only the sample, take the last line:
+
+```console
+zeroshot bench run status-json | tail -n 1
+```
+
+A pipeline has the exit code of its last command. In Bash, set `set -o pipefail` first to see that the
+benchmark failed. Then check that the line has a `sample`, because without one it is only the last event.
+
+Ctrl-C in a terminal also ends `tail`, before the last line arrives. The sample of the stopped run is then
+only in the [state folder](#read-a-sample), and the exit code of `bench run` is not 0.
+
+A slow reader affects neither the benchmark nor its measurements nor Ctrl-C. The command ends only when its
+last lines have been read or the pipe is closed.
 
 ### Try another profile or runtime
 
@@ -1291,9 +1342,13 @@ measured run, or the run changed nothing, which gives no pull request. Scripts s
 `delivery.remoteBranch` and `delivery.pullRequest`.
 
 - **Ctrl-C during the measured run** force-stops the run and stores its sample as `failed`, with the
-  exit code 0. Press it once and wait for the output. The result is neither pushed nor graded; stderr
-  names the commands to do that yourself.
-- **Ctrl-C before that**, for example during the warm-up, stops and cleans up without a sample.
+  exit code 0. Press it once and wait for the last line. The result is neither pushed nor graded; stderr
+  names the commands to do that yourself. The last status event can still show a running run, so read the
+  outcome in the `sample`.
+- **Ctrl-C before that**, for example during the warm-up, stops and cleans up without a sample. The
+  stream then ends without a line that has `path` and `sample`.
+- **stdout is closed**, for example by `| head -n 1`: the benchmark goes on and the sample is stored,
+  delivered and graded as usual. stderr has a warning, and the exit code is not 0.
 - **The delivery fails or you press Ctrl-C during it**: the sample is stored and printed with what was
   confirmed until then, and the exit code is not 0. The result is on the local branch. The message
   names the cause and the `git push` command to deliver it yourself. A failed delivery does not prevent
@@ -1305,15 +1360,16 @@ measured run, or the run changed nothing, which gives no pull request. Scripts s
   and `headCommit` set to `null`, the exit code is not 0, and the temporary checkout stays. See
   [the reasons and what to do](#when-the-result-cannot-be-collected).
 - **The command itself is killed during a run**: the run continues without anyone to store its sample.
-  Stop it with [`zeroshot force-stop RUN_ID`](observe-and-control.md#stop-only-with-explicit-intent)
-  and delete its checkout in the `zeroshot-worktrees/benchmarks` folder beside the state folder.
+  Its run ID is in the lines that were already written. Stop it with
+  [`zeroshot force-stop RUN_ID`](observe-and-control.md#stop-only-with-explicit-intent) and delete its
+  checkout in the `zeroshot-worktrees/benchmarks` folder beside the state folder.
 - **The command itself is killed during the delivery**: the run has ended, so there is nothing to stop.
-  The sample is stored, but without a confirmed delivery: `remoteBranch` and `pullRequest` are `null`
-  and `timeMs` is 0. The remote may have received the branch or the pull request all the same, so look
-  there before you push the local branch yourself.
-- **The command itself is killed during the grading**: the sample is stored without this grading. A
-  review continues like any other run, so stop it as described above. Delete the checkout, then grade the
-  sample again.
+  The sample is stored, but without a confirmed delivery; the start of the stage names its `sampleId`.
+  `remoteBranch` and `pullRequest` are `null` and `timeMs` is 0. The remote may have received the branch
+  or the pull request all the same, so look there before you push the local branch yourself.
+- **The command itself is killed during the grading**: the sample is stored without this grading; the
+  start of the stage names its `sampleId`. A review continues like any other run, so stop it as described
+  above. Delete the checkout, then grade the sample again.
 
 ### When the result cannot be collected
 

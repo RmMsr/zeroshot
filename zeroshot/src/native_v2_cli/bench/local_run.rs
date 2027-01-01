@@ -3,20 +3,22 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::pin::Pin;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use openengine_cluster_protocol::{
     RunForceParams, RunId, RunStatus, RunStatusParams, SourceRevisionId, TerminalResult,
     TokenUsage, UnixTimestampMillis,
 };
 use serde_json::Value;
+use tokio::time::Instant;
 
 use super::checkout::Checkout;
 use super::conditions::Conditions;
 use super::delivery::{DeliveryLevel, reason};
 use super::place::Place;
+use super::progress::Progress;
 use super::sample::{Outcome, total_usage};
-use crate::native_v2_cli::execution::{RunEnd, another_run, wait_for_run_end};
+use crate::native_v2_cli::execution::{ObservedEnd, RunEnd, another_run, wait_for_run_end};
 use crate::native_v2_cli::local::native_forge::{self, LocalLogins};
 use crate::native_v2_cli::support::invalid;
 use crate::native_v2_cli::{
@@ -194,11 +196,16 @@ pub(super) struct End {
 pub(super) struct Session<'a, B> {
     pub(super) backend: &'a B,
     pub(super) interrupt: Interrupt<'a>,
+    pub(super) progress: Progress<'a>,
 }
 
 impl<'a, B: NativeV2CliBackend> Session<'a, B> {
-    pub(super) fn new(backend: &'a B, interrupt: Interrupt<'a>) -> Self {
-        Self { backend, interrupt }
+    pub(super) fn new(backend: &'a B, interrupt: Interrupt<'a>, progress: Progress<'a>) -> Self {
+        Self {
+            backend,
+            interrupt,
+            progress,
+        }
     }
 
     /// Runs the request once in the filled `checkout`. An error means that certainly no run was
@@ -216,12 +223,12 @@ impl<'a, B: NativeV2CliBackend> Session<'a, B> {
                 return Err(error);
             }
         };
-        let observed = {
+        let ObservedEnd { end: observed, at } = {
             let signal = self.interrupt.wait();
             tokio::pin!(signal);
-            wait_for_run_end(backend, &run_id, signal).await
+            wait_for_run_end(backend, &run_id, signal, &mut self.progress).await
         };
-        let mut wall_time = clock.elapsed();
+        let mut wall_time = at.duration_since(clock);
         if observed == RunEnd::Interrupted {
             eprintln!("zeroshot: interrupted; stopping run {}", run_id.as_str());
         }
@@ -273,8 +280,7 @@ impl<'a, B: NativeV2CliBackend> Session<'a, B> {
         let id = run_id.as_str();
         match submitted {
             Ok(receipt) => {
-                let id = receipt.run_id.as_str();
-                eprintln!("zeroshot: run {id} started; follow it with `zeroshot watch {id}`");
+                self.progress.submitted(&receipt);
                 Ok((receipt.run_id, started_at, clock))
             }
             Err(error) if is_absent(backend, &run_id).await => Err(error),
